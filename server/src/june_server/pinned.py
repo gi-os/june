@@ -265,9 +265,9 @@ class Pinned:
                 return False, problem.message
             return True, f"Changed your {LABEL[field]}."
 
-        # Instructions need Face ID (tier ``auth``) and so a signature even from a device that has no keys yet:
-        # the stricter reading, since an unsigned approval never checks the tier.
-        made = intents.parts(KIND, field, lambda: content_of(field, self.text(field), new), always_signed=field == "instructions")
+        # Instructions are tier ``auth``: Face ID, as soon as the owner's app signs. Until then an app that has no keys
+        # approves unsigned, as it does for every other ``auth`` kind (signing.py), and signed only ends that.
+        made = intents.parts(KIND, field, lambda: content_of(field, self.text(field), new), at_least="auth" if field == "instructions" else None)
         self.proposals.add(proposal, action=run, intent=made)
         if stale and stale != proposal.id:
             self.proposals.expire(stale)  # a newer change replaces the one still waiting

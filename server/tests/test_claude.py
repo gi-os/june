@@ -1221,13 +1221,13 @@ def test_work_meetings_stay_off_claude_unless_you_allow_them(on_claude, fake_cla
     assert "work" not in state.withheld_for(None)
 
 
-def test_ask_june_gets_the_pinned_texts_that_may_go_to_claude(on_claude, fake_claude):
+def test_ask_june_does_not_carry_the_pinned_texts(on_claude, fake_claude):
     from test_mcp import pair, said
 
-    june(on_claude).pinned.owner_edit({"instructions": "Answer in French.", "profile": "I track my health and my sleep closely."})
+    june(on_claude).pinned.owner_edit({"instructions": "Answer in French.", "profile": "I live above the bakery on Elm Street."})
     token = pair(on_claude)
-    fake_claude.replies.append("Oui.")
+    fake_claude.replies.append("Maya likes tea.")
     said(on_claude, token, "ask_june", question="Who is Maya?")
     prompt = json.dumps(fake_claude.calls[-1].body)
-    assert "Answer in French." in prompt  # the owner's wish goes with the answer that goes to Claude
-    assert "track my health" not in prompt and "Their profile stays at home" in prompt  # what touches never-send stays home
+    # The tool token can't read them (GET /settings/pinned is 403 for it), so what answers it doesn't get them either.
+    assert "Answer in French." not in prompt and "Elm Street" not in prompt
