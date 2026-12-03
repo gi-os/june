@@ -1310,6 +1310,20 @@ class State:
 
         return ask
 
+    async def _await_approval(self, run, asked: dict) -> str:
+        """A Desk approval's answer, waited for no longer than its proposal lives (an hour for one that costs money):
+        past that it has expired, nothing can approve it, and it counts as a no, so the task doesn't wait for ever."""
+        proposal_id = asked.get("proposal_id")
+        expires = self.proposals.get(proposal_id).expires_at if proposal_id and self.proposals.has(proposal_id) else None
+        if expires is None:
+            return await run.ask(asked)
+        try:
+            return await asyncio.wait_for(run.ask(asked), max(0.0, (expires - clock.now()).total_seconds()))
+        except TimeoutError:
+            self.proposals.expire(proposal_id)
+            run.emit("status", {"status": "working"})
+            return "deny"
+
     def _desk_proposal(self, run, data: dict, kind: str = "command.run", folder: str = "", target: str = "") -> None:
         """A Desk approval is a proposal too (contract 0.10): the app approves it with ``POST /proposals/{id}``,
         signed, and its ``proposal_id`` is on the approval event. Approving the proposal answers the task; so
@@ -2829,7 +2843,7 @@ class State:
                 if value:
                     asked[key] = value
             self._desk_proposal(run, asked, kind, folder, target)  # the same approval as a proposal the phone signs
-            decision = await run.ask(asked)
+            decision = await self._await_approval(run, asked)
             if self._tightened(brain, withheld):
                 return "deny"  # the OK came after your settings got stricter: nothing happens, and the task stops at its next step
             return decision

@@ -369,3 +369,27 @@ def test_an_update_that_sends_a_key_somewhere_new_asks():
     moved = parse(MANIFEST.replace('host = "api.library.example.org"\nwhy = "Your loans"\naccount = "card"',
                                    'host = "api.library.example.org"\nwhy = "Your loans"\naccount = "card"\n\n[[hosts]]\nhost = "files.library.example.org"\nwhy = "Covers"\naccount = "card"'))  # fmt: skip
     assert "send the key of card to files.library.example.org in Authorization" in more_reach(reach(old), reach(moved))
+
+
+def test_a_desk_approval_that_expires_is_a_no_and_the_task_goes_on(settings):
+    import asyncio
+    from types import SimpleNamespace
+
+    from june_server import clock
+    from june_server.state import State
+    from june_server.uploads import Uploads
+
+    state = State(settings, Uploads(settings.server.data_dir))
+    emitted = []
+
+    async def never(asked):  # nobody answers
+        await asyncio.Event().wait()
+
+    run = SimpleNamespace(task=SimpleNamespace(id="task_43"), ask=never, emit=lambda name, data: emitted.append((name, data)))
+    asked = {"id": "apr_43_1", "title": "Use pay_fine in Library", "command": "Library: pay_fine {}", "cost": {"amount": "2.40", "currency": "USD"}}
+    state._desk_proposal(run, asked, "app.spend", "", "app_0a1b2c3d/pay_fine@card-1")
+    proposal = state.proposals.get(asked["proposal_id"])
+    proposal.expires_at = clock.now() + dt.timedelta(seconds=0.3)
+    said = asyncio.run(asyncio.wait_for(state._await_approval(run, asked), 10))
+    assert said == "deny" and state.proposals.get(proposal.id).status == "expired"
+    assert emitted[-1] == ("status", {"status": "working"})
