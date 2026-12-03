@@ -38,7 +38,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from urllib.parse import urlsplit
 
-from . import clock
+from . import clock, gate
 from .brain import rounds_for
 from .models import MemoryRef, SourceRef, ToolLine
 
@@ -74,34 +74,6 @@ READ_ONLY = {
     "search_memory", "read_file", "list_files", "read_skill", "what_i_can_do", "search_messages", "read_message",
     "calendar", "browser_open", "browser_read", "browser_scroll", "browser_back",
 }  # fmt: skip
-_GIT_WRITES = {"add", "commit", "restore", "switch", "checkout"}
-# ``git branch`` only lists, unless it is given a name or one of these.
-_BRANCH_WRITES = {"-d", "-D", "-m", "-M", "-c", "-C", "-f", "-u", "--delete", "--move", "--copy", "--force",
-                  "--set-upstream-to", "--unset-upstream", "--edit-description", "--track", "--no-track"}  # fmt: skip
-_BRANCH_LISTS = {"-l", "--list"}  # with these, a word after them is a pattern to list, not a new branch
-_BRANCH_VALUES = {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"}  # fmt: skip
-
-
-def _git_writes(words: list[str]) -> bool:
-    """Whether one ``git ...`` line (already a safe one) writes: add, commit, a switch, or a branch made or changed."""
-    if words[:1] != ["git"] or len(words) < 2:
-        return False
-    sub, rest = words[1], words[2:]
-    if sub in _GIT_WRITES:
-        return True
-    if sub != "branch":
-        return False
-    if any(word.split("=", 1)[0] in _BRANCH_WRITES for word in rest):
-        return True
-    if _BRANCH_LISTS & set(rest):
-        return False
-    names, words = [], iter(rest)
-    for word in words:
-        if word in _BRANCH_VALUES:
-            next(words, None)  # the commit or pattern it takes
-        elif not word.startswith("-"):
-            names.append(word)
-    return bool(names)  # a name makes a branch
 
 # --- does a message ask for facts, and does a reply state them -------------------------------------------
 
@@ -195,7 +167,7 @@ def rejected(name: str, args: dict | None, result: str) -> bool:
 
 def changes(state, name: str, args: dict | None) -> bool:
     """Whether a tool call changed something, or may have: everything but a read. A run_command is a read only when
-    it is one of the safe basics, and not local git that writes."""
+    it is one of the safe basics and the gate counts it as one (``gate.safe_kind``), not local git that writes."""
     if name in READ_ONLY:
         return False
     if name == "scheduled":
@@ -204,7 +176,7 @@ def changes(state, name: str, args: dict | None) -> bool:
         command = str((args or {}).get("command", "")).strip()
         if not command or not state.commands.is_safe(command):
             return True  # an approval card, or something that ran: either way, not Claude's to do again
-        return any(_git_writes(part.split()) for part in state.commands.parts(command))
+        return gate.safe_kind(command) != "command.safe"  # the gate's own answer: one parser for "does git write"
     return True
 
 
@@ -323,10 +295,13 @@ class Watch:
             self._may = False  # asked once a turn: the answer won't change in the middle of it
         return self.helper is not None
 
-    def saw(self, call: dict, result: str, line: ToolLine | None = None) -> str:
-        """Note a tool's result: what it read, if it worked. The second failure of the same tool hands the turn to
-        Claude, or, when Claude may not take it, tells the model to stop repeating itself."""
+    def saw(self, call: dict, result: str, line: ToolLine | None = None, proposal=None) -> str:
+        """Note a tool's result: what it read, if it worked. A card it opened (``proposal``) is a change, whatever
+        the tool: even a read can wait for an OK when the owner's policy asks. The second failure of the same tool
+        hands the turn to Claude, or, when Claude may not take it, tells the model to stop repeating itself."""
         self.used += 1
+        if proposal is not None:
+            self.changed = True
         name = (call.get("function") or {}).get("name", "")
         args = _arguments(call)
         if not rejected(name, args, result):  # a call turned away ran nothing, so it changed nothing

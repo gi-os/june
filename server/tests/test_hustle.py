@@ -444,6 +444,8 @@ def test_what_i_can_do_says_when_the_gate_is_paused(home):
     state.gate.sentinel.pause("away for the weekend")
     text = capabilities.summary(state, {"brain": state.local_brain}, [])
     assert "- paused (away for the weekend): reading still works, everything else waits until they resume" in text
+    in_cloud = capabilities.summary(state, {"withheld": state.withheld_for(state.cloud_brain())}, [])
+    assert "- paused: reading still works" in in_cloud and "weekend" not in in_cloud  # their own words stay home
 
 
 def test_a_policy_file_that_cant_be_read_stops_what_i_can_do_with_the_reason(home, fake_model):
@@ -483,6 +485,7 @@ def test_a_call_turned_away_changed_nothing(home, fake_model, fake_claude):
         ("git branch", False), ("git branch -a", False), ("git branch -v", False), ("git branch --list fix-1", False), ("git branch --list fix-*", True),
         ("git branch --contains main", False), ("git branch new-idea", True), ("git branch -d old-idea", True),
         ("git branch -m old new", True), ("git status && git branch", False), ("git switch main", True),
+        ("git branch --unset-up", True), ("git branch --set-up=origin/main", True),  # git takes a shortened option
     ],
 )
 def test_listing_branches_is_a_read(home, command, writes):
@@ -502,3 +505,12 @@ def test_a_skill_whose_steps_start_like_a_refusal_is_a_good_read(home, fake_mode
     assert not watch.failures and watch.helper is None
     missing = watch.saw(tool_call("read_skill", {"name": "nope"}), "No skill by that name. You have: gpu-check.")
     assert watch.failures["read_skill"] == 1 and missing.startswith("No skill")
+
+
+def test_a_card_opened_by_a_read_keeps_the_turn_at_home(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    june(home).gate.sentinel.set_verdict("command.safe", "ask")  # the owner wants an OK even for reads
+    fake_model.replies += [{"tool_calls": [tool_call("run_command", {"command": "git branch", "why": "list them"}, "call_g")]}, BROKEN, BROKEN]
+    reply = done(send(home, text="which branches are there?", agent="auto"))
+    assert reply["where"] == "local" and fake_claude.calls == []
+    assert len(reply["proposals"]) == 1  # one card, not a second one from Claude

@@ -824,7 +824,7 @@ class State:
             for call in calls:
                 check()
                 result, line, chip, proposal = await self._use_tool(call, text, turn=turn)
-                result = watch.saw(call, result, line)
+                result = watch.saw(call, result, line, proposal)
                 prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
                 if line:
                     tools.append(line)
