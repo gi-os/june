@@ -89,6 +89,8 @@ ARRIVING_IN_OTHER_PULL_REQUESTS |= {
     ("GET", "/glance"),
     ("PUT", "/live/{}"),
     ("DELETE", "/live/{}"),
+    # Places on a map (0.12, PR for the server follows).
+    ("GET", "/map/places"),
 }
 
 
