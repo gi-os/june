@@ -74,8 +74,8 @@ class Group:
         return max((self.loosest, *(KINDS[kind].floor for kind in self.kinds)), key=ORDER.__getitem__)
 
 
-# The groups in contract 0.10, in its order. Only kinds the server has are listed: the 0.11 additions that need
-# something this server doesn't have yet (drafts, research, app install, jobs that change) are left out.
+# The groups in contract 0.10 and 0.11, in the contract's order. Only kinds the server has are listed: the 0.11
+# additions that need something this server doesn't have yet (research, app install, jobs that change) are left out.
 #
 # ``jobs`` starts at Just do it here, where the contract's table says Ask me: today ``schedule_task`` runs at once
 # (and refuses itself after outside text), and an ask on an agent tool has no card to answer it. See the pull request.
@@ -87,6 +87,7 @@ GROUPS: tuple[Group, ...] = (
     # reminders, so Never for Reminders stops both.
     Group("reminders", "Reminders", "Add and complete reminders", ("reminder.write", "reminders.add", "reminders.done"), "allow", stays_home=True),
     Group("mail_filing", "File and label mail", "Move and label mail in your inbox", ("mail.file",), "ask", stays_home=True),
+    Group("drafts", "Save drafts to your mail", "Put a draft in your own Drafts folder", ("mail.draft",), "allow", stays_home=True),
     Group("calendar", "Calendar", "Add and change events", ("calendar.write",), "ask"),
     Group("apps", "Make and change her apps", "Build and edit her own small apps", ("app.write",), "ask"),
     Group("jobs", "Plan work for later", "Schedule tasks that start on their own", ("job.create",), "allow"),
@@ -154,6 +155,7 @@ class Autonomy:
         self.adopted = ""  # when the settings took over what the policy file held, if they did
         self._choices: dict[str, str] = {}
         self._money: dict[str, Decimal] = {}
+        self._send_mail = False  # sending mail is its own switch, off until the owner turns it on (a policy.change)
         self._lock = threading.RLock()
         self.exists = False
         self._load()
@@ -196,6 +198,9 @@ class Autonomy:
                 if name not in MONEY_NAMES or amount is None:
                     raise ValueError(f"money: {name}")
                 self._money[name] = amount
+            if not isinstance(raw.get("send_mail", False), bool):
+                raise ValueError("send_mail")
+            self._send_mail = raw.get("send_mail", False)
             self.adopted = str(raw.get("adopted") or "")
         except (ValueError, TypeError, AttributeError) as problem:
             self._choices, self._money = {}, {}
@@ -212,6 +217,8 @@ class Autonomy:
         if self.problem:
             raise ApiError(503, "unavailable", "June can't read her autonomy settings, so she can't change them. Fix or delete autonomy.json first.")
         saved = {"groups": dict(sorted(self._choices.items())), "money": {name: plain(amount) for name, amount in sorted(self._money.items())}}
+        if self._send_mail:
+            saved["send_mail"] = True
         if self.adopted:
             saved["adopted"] = self.adopted
         try:
@@ -236,6 +243,12 @@ class Autonomy:
         group = group_of(kind)
         return self.choice(group.id) if group is not None else None
 
+    @property
+    def send_mail(self) -> bool:
+        """Whether June may send mail at all. Off unless the owner turned it on; an unreadable file leaves it off."""
+        with self._lock:
+            return self._send_mail and not self.problem
+
     def money(self, name: str) -> Decimal | None:
         """The owner's own amount for ``per_day``, ``per_purchase`` or ``just_do_it``, or None when not set here."""
         with self._lock:
@@ -243,11 +256,15 @@ class Autonomy:
 
     # --- changing them (the service decides whether it may) ---
 
-    def set(self, choices: dict[str, str] | None = None, money: dict[str, Decimal | None] | None = None) -> None:
+    def set(
+        self, choices: dict[str, str] | None = None, money: dict[str, Decimal | None] | None = None, send_mail: bool | None = None,
+    ) -> None:
         """Keep these choices and amounts (None clears an amount). All or nothing: a failed save changes nothing."""
         with self._lock:
-            was = (dict(self._choices), dict(self._money))
+            was = (dict(self._choices), dict(self._money), self._send_mail)
             try:
+                if send_mail is not None:
+                    self._send_mail = bool(send_mail)
                 for name, choice in (choices or {}).items():
                     self._choices[name] = choice
                 for name, amount in (money or {}).items():
@@ -257,7 +274,7 @@ class Autonomy:
                         self._money[name] = amount
                 self._save()
             except BaseException:
-                self._choices, self._money = was
+                self._choices, self._money, self._send_mail = was
                 raise
 
     # --- taking over a policy file ---
@@ -442,7 +459,7 @@ class AutonomyService:
                 saved_card=bool(self.settings.actions.pay_with_saved_card),
             ),
             signed_only=self.devices.moving.signed_only,
-            send_mail=False,  # this server sends no mail of its own yet (see the pull request)
+            send_mail=self.store.send_mail,
         )
 
     def _now(self) -> dict[str, Any]:
@@ -451,6 +468,7 @@ class AutonomyService:
         found: dict[str, Any] = {f"group:{group.id}": self.effective(group) for group in GROUPS}
         found.update({name: caps[name] for name in MONEY_NAMES})
         found["signed_only"] = self.devices.moving.signed_only
+        found["send_mail"] = self.store.send_mail
         return found
 
     # --- changing them ---
@@ -486,8 +504,8 @@ class AutonomyService:
                 wanted[name] = amount
             if body.money.saved_card is not None and body.money.saved_card != bool(self.settings.actions.pay_with_saved_card):
                 raise invalid("money.saved_card: not something this server can change from here yet. It is set in the config.")
-        if body.send_mail:
-            raise invalid("send_mail: this server sends no mail of its own yet")
+        if body.send_mail is not None:
+            wanted["send_mail"] = body.send_mail
         if body.signed_only is not None:
             wanted["signed_only"] = body.signed_only
         return wanted
@@ -496,8 +514,10 @@ class AutonomyService:
         """Whether going from ``now`` to ``new`` makes June do more (True), less (False), or changes nothing (None)."""
         if key.startswith("group:"):
             return None if ORDER[new] == ORDER[now] else ORDER[new] < ORDER[now]
-        if key == "signed_only":
-            return None if bool(new) == bool(now) else not new
+        if key in ("signed_only", "send_mail"):
+            if bool(new) == bool(now):
+                return None
+            return bool(new) if key == "send_mail" else not new  # sending on, or signed only off, is June doing more
         # An amount. ``new`` is what the owner's setting becomes; what holds then also depends on the config and the file.
         after = self.sentinel.caps_if(**{key: new})[key]
         if key == "just_do_it":  # a higher limit lets grants spend more; none at all lets them spend nothing
@@ -545,6 +565,8 @@ class AutonomyService:
             self._fold_profile()
             self.store.set(choices, money)
             self.sentinel.drop_from_file([kind for group_id in choices for kind in BY_ID[group_id].kinds], caps=list(money))
+        if "send_mail" in changes:
+            self.store.set(send_mail=bool(changes["send_mail"]))
         if "signed_only" in changes:
             self.devices.moving.set_signed_only(bool(changes["signed_only"]), self.devices)
         for key, value in changes.items():
@@ -607,6 +629,8 @@ class AutonomyService:
                 lines.append((key, group.label, f"{SHOWN_AS[now[key]]} to {SHOWN_AS[new]}"))
             elif key == "signed_only":
                 lines.append((key, "Signed only", "off"))
+            elif key == "send_mail":
+                lines.append((key, "Sending mail", "off to on"))
             else:
                 was, after = now[key], new
                 lines.append((key, MONEY_LABELS[key], f"{plain(was) if was is not None else 'no limit'} to {plain(after) if after is not None else 'no limit'} {self.currency}"))
