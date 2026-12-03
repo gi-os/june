@@ -9,9 +9,9 @@ Updated 2026-12-01. "Today" means `main` at that date, plus what the Sentinel pu
 | Muse | June | State |
 |---|---|---|
 | The agent and the owner's data live in a locked-down VM | June runs as the owner's own macOS account on the Mac mini, with a Docker option | **Gap.** `server/deploy/dedicated-user.sh` (separate account) and `june_server/sandbox.py` (commands in Seatbelt) are the practical next steps; see [Isolation](#isolation) |
-| The mail connector strips one-time codes, reset and login links | `june_server/redact.py` removes them, plus card numbers, keys, private keys, passwords | **Built, not yet applied.** The mail and Messages ingest and `importer.clean` must call it |
-| A "Sentinel" controls every action that leaves the VM | `june_server/sentinel.py`: policy, limits, pause, hash-chained audit log | **Built, not yet wired in.** Call sites are listed [below](#where-the-sentinel-is-called) |
-| Single-use card numbers | None. A purchase is an approval card; the browser (browser PR) hands checkout to the owner | **Gap**, see [Spending](#8-runaway-spending) |
+| The mail connector strips one-time codes, reset and login links | `june_server/redact.py` removes them, plus card numbers, keys, private keys, passwords | **Partly applied.** Web pages, tool server answers and every log line go through it; the mail and Messages ingest and `importer.clean` must still call it |
+| A "Sentinel" controls every action that leaves the VM | `june_server/sentinel.py`: policy, limits, pause, hash-chained audit log | **Wired in** through `june_server/gate.py`: every tool June's model calls passes it. Call sites are listed [below](#where-the-sentinel-is-called) |
+| Single-use card numbers | None. By default June hands checkout to the owner in her browser. With `pay_with_saved_card` on, she fills a saved card after one approval, only with both caps set | **Gap**, see [Spending](#8-runaway-spending) |
 | Approvals for sensitive actions | Proposals: decided once, tied to a revision; browser approvals (browser PR) tied to the exact element and page | **Partly.** A stolen token can still approve; see [Stolen phone](#2-a-stolen-phone-or-token) |
 
 ## Rules every change follows
@@ -25,7 +25,7 @@ Updated 2026-12-01. "Today" means `main` at that date, plus what the Sentinel pu
 7. **Tokens are scoped, hashed and revocable** by the owner from a terminal and from the phone. A token made for Claude Code cannot approve anything.
 8. **The public address answers as little as possible.** Only what a cloud service must reach (`/mcp`, `/oauth`, `/.well-known`) is on the tunnel.
 9. **Anything that can run away has a limit**: actions per hour, money per day, model calls per day, and one switch that pauses all of it.
-10. **Fail closed.** An unreadable policy file pauses June. A log that cannot be written stops her acting. A kind of action nobody has heard of needs approval.
+10. **Fail closed.** An unreadable policy file stops June, reading included. A log that cannot be written stops her acting. A kind of action nobody has heard of needs approval.
 11. **Say what happened.** Every outward action is in the audit log; everything June learns is in Learned with an undo.
 12. **This repo is public.** No personal data, hostnames, addresses or keys, ever (`AGENTS.md`, `tools/privacy-check`, `tests/test_public_repo.py`).
 
@@ -35,13 +35,16 @@ Updated 2026-12-01. "Today" means `main` at that date, plus what the Sentinel pu
 
 Text from the web, mail, Messages, calendar invites, Desk task results, files and MCP results tries to make June call a tool.
 
-**Today (browser PR):** page text carries an untrusted banner. A turn that browsed cannot `save_skill` or `write_file`. Browser clicks and typing on anything that is not a plain link or search wait for approval, pinned to the element and page. Commands outside a short read-only list wait for approval (`main`). Passwords never reach the model (browser PR). The MCP server's note-splitting model has no tools.
+**Today:** every tool passes the Sentinel through `gate.py`. Page text and tool server answers are redacted and fenced as data. A turn that read a page, a tool server's answer or an approved command's output is tainted: it cannot `save_skill`, `write_file` or `remember` without asking, and any address June composes (another site, a query, another path on the same site, a search) waits for approval. A link on the page, followed as it is, still goes at once. Browser clicks and typing on anything that is not a plain link or search wait for approval, pinned to the element and page. Commands outside a short read-only list wait for approval (`main`). Passwords never reach the model (browser PR). The MCP server's note-splitting model has no tools.
 
 **Missing:**
-- After a page is read, June can still open any public URL, so she can put memory in a query string. `remember`, `search_memory`, `read_file` and the safe commands also stay open. (Review comment on the browser PR.)
+- After outside text, `search_memory`, `read_file` and the safe commands stay open: they only read, and what they return can go out only through a step that asks.
 - `write_file` needs no approval, and an approved `sh x.sh` shows only the command, not the script June wrote. The approval card must show the script, or a script June wrote this session must always ask.
 - Facts and skills that came from outside go into later prompts unmarked, so a poisoned one steers June later. Mail and Messages text is not redacted before the model.
-- Nothing is fenced as data yet (`redact.fence`), and no tool call is checked by the Sentinel.
+- Mail and Messages text is not fenced yet (`redact.fence`); a file June reads does not taint the turn, since the gate cannot tell where it came from.
+- A link on the page, followed as it is, goes at once even after a page was read, so the choice of link is a slow side channel (one click per letter, up to the 300 navigations an hour). A small limit on link-follows per host once the turn is tainted would close most of it.
+- A write the owner's settings say to ask about (the `strict` profile, say) has no card yet: `remember`, `save_skill`, `write_file` and the agent tools are refused with "it waits" instead. Commands and the browser do get a card.
+- A `draft` after outside text goes at once and can revise a draft the owner already read. Nothing sends on a real server yet; asking would also block "reply to this mail", so it waits for the send path.
 - Links in a message June writes are not stripped.
 
 ### 2. A stolen phone or token
@@ -64,7 +67,7 @@ What answers on the public address (`server.public_url`), and what should:
 | `/mcp`, `/oauth/*`, `/.well-known/oauth-*` | Claude's cloud (cannot reach a private network) | Public. Token or phone approval | Public |
 | `/v1/pair`, `/pair` | The phone, once, at home | Public if the tunnel forwards everything | **Closed except during a pairing window**, and only from the home network or Tailscale |
 | `/v1/*` (the app), `/v1/call` | The phone | Public if the tunnel forwards everything | **Private** (Tailscale), or public only behind Cloudflare Access with a service token |
-| `/docs`, `/redoc`, `/openapi.json` | A developer | On unless `docs = false` | Off whenever `public_url` is set |
+| `/docs`, `/redoc`, `/openapi.json` | A developer | Off whenever `public_url` is set; otherwise on unless `docs = false` | Off whenever `public_url` is set |
 | `/healthz` | The container | Public, says only `ok` | Fine |
 
 **Recommendation.** Two hostnames. A public tunnel hostname whose `cloudflared` ingress lists only `/mcp`, `/oauth/*` and `/.well-known/*` and answers `404` for everything else. The phone uses Tailscale (always-on VPN on the iPhone) for `/v1`. The trade-off: the phone needs the Tailscale app connected, so there is no "works anywhere with no VPN". Tailscale on iOS reconnects on its own and costs nothing, and the app already accepts Tailscale addresses.
@@ -91,7 +94,7 @@ OAuth on the tunnel: registration is open on purpose. Limit it further by allowi
 **Missing:**
 - The Claude Code device token is a full app token (see [stolen token](#2-a-stolen-phone-or-token)). Scope it.
 - MCP reads ignore `privacy.never_send` and `cloud: never`.
-- For the MCP *client* when it lands: an allow-list of servers, each added by the owner (`mcp.connect` always asks); tool descriptions hashed at approval and re-approved when they change (tool poisoning, "rug pull"); results fenced and redacted; each call through `mcp.call` (asks by default; the owner allows read-only tools by pattern); no server gets another's secrets; no stdio server runs outside the sandbox.
+- For the MCP *client*: an allow-list of servers, each added by the owner (`mcp.connect` always asks); tool descriptions hashed at approval and re-approved when they change (tool poisoning, "rug pull"); no server gets another's secrets; no stdio server runs outside the sandbox. Done: results are fenced and redacted, and each call passes the gate as `mcp.call` (asks), or `mcp.trusted` for a tool the owner set to run at once.
 - A skill from outside (`skill.install`) always asks, and shows its full text.
 
 ### 5. Malware on the Mac mini
@@ -111,7 +114,7 @@ Verified on `main`, each reachable by a prompt-injected model with no approval:
 
 **Today:** the public-repo test and `tools/privacy-check` stop committed secrets; skills are scanned; commands do not inherit the server's environment; the browser never returns a password.
 
-**Missing:** logs: the pairing code and link are logged and printed; call `redact.install_log_redaction()` at start-up. Prompts: mail, Messages and web text are not redacted. Wiki: `importer.clean_fact` removes brackets only, so a one-time code or card number in a fact is stored. API key: file in the data folder; use the Keychain. Backups: the browser profile and `secrets/` must stay out of them.
+**Missing:** logs: the pairing code and link are printed (every log line goes through `redact` since `create_app` calls `install_log_redaction()`). Prompts: mail and Messages text is not redacted (web pages and tool server answers are). Wiki: `importer.clean_fact` removes brackets only, so a one-time code or card number in a fact is stored. API key: file in the data folder; use the Keychain. Backups: the browser profile and `secrets/` must stay out of them.
 
 ### 7. Supply chain
 
@@ -126,12 +129,12 @@ Verified on `main`, each reachable by a prompt-injected model with no approval:
 
 ### 8. Runaway spending
 
-**Today:** every purchase is an approval card; the browser (browser PR) hands checkout to the owner; `daily_spending_cap` blocks approvals past it.
+**Today:** June hands checkout to the owner in her browser (`[actions] pay_with_saved_card = false`, the default). With it on, a card saved in Bitwarden goes in only after one approval, and only when `daily_spending_cap` and `per_purchase_cap` are both set; the gate checks both when the card is made and again when it runs. Every purchase is an approval card.
 
 **Missing:**
 - Proposals without a `cost` skip the cap. A browser click that pays but is not recognised as checkout is such a proposal.
-- Model calls have no budget. A loop of check-ins on the Claude brain can run 1440 calls a day. Sentinel `model.background` limits them; the Anthropic console limit is the backstop, and the owner should set one.
-- Per-kind rate limits and a pause: built into the Sentinel.
+- The caps are bare numbers: a purchase in another currency is weighed as if it were in the cap's. Add a cap currency and refuse others.
+- Model calls have only the Sentinel's rate. The worker and check-ins ask for `model.background` before each call (120 an hour, and none while paused); the Anthropic console limit is the backstop, and the owner should set one.
 - **Single-use cards** (Muse's approach): when a purchase is approved, the server asks a card issuer for a one-use virtual card locked to the merchant and capped at the approved total, fills it into the page, and it closes after the charge. June then never holds or sees a real card number. Needs an issuer account; the Sentinel's `purchase` kind and cap are the place it plugs in.
 
 ## The Sentinel
@@ -150,38 +153,38 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | Part | What it does |
 |---|---|
 | Policy | `allow`, `ask` or `deny` per kind, from `<data_dir>/sentinel.json`. Defaults match today. Floors: `purchase`, `payment`, `browser.checkout`, `browser.signin`, `mail.send`, `message.send`, `mcp.connect`, `skill.install`, `secret.read` cannot be set to `allow`; `config.write` cannot leave `deny`. Rules match a kind and a target pattern. Profile `strict` asks before every write |
-| Taint | `tainted=True` turns `allow` into `ask` for `file.write`, `skill.write` and `memory.write` |
+| Taint | `tainted=True` turns `allow` into `ask` for `file.write`, `skill.write`, `memory.write`, `browser.search`, `mcp.trusted`, and `command.run` and `mcp.call` when the owner allowed them. The gate also asks for any address June composes once the turn is tainted |
 | Limits | A rate per kind (`command.run` 60 an hour, `purchase` 5 a day, and so on). Past it, `deny` |
-| Spending | The larger of the audit log's total and the proposals' total must stay under `daily_spending_cap` and any `per_purchase_cap`. Bad or negative costs are refused |
-| Pause | `python -m june_server.sentinel pause "why"`. Acting kinds are denied; reads (`memory.read`, `file.read`, `command.safe`, `mail.read`, `messages.read`, `calendar.read`, `browser.read`) still work. It lasts across restarts and is read on every check, so a terminal can pause a running server. It is its own file (`<data_dir>/paused.json`), so it works, and survives, when the policy file is damaged or replaced; only `resume` lifts it |
+| Spending | The larger of the audit log's total and the proposals' total must stay under `daily_spending_cap` and any `per_purchase_cap` (from `[actions]`, or the policy file). Checked when the card is made and again when it runs. Bad or negative costs are refused |
+| Pause | `python -m june_server.sentinel pause "why"`. Acting kinds are denied, a running Desk task stops at its next step, and background model calls wait; reads (`memory.read`, `file.read`, `command.safe`, `mail.read`, `messages.read`, `calendar.read`, `browser.read`) still work. It lasts across restarts and is read on every check, so a terminal can pause a running server. It is its own file (`<data_dir>/paused.json`), so it works, and survives, when the policy file is damaged or replaced; only `resume` lifts it |
 | Audit | `<data_dir>/audit.jsonl`, mode 600, append-only. Per line: when, kind, target, why, verdict, rule, approval, result, amount. Never a secret (everything goes through `redact`; URLs lose user, query and fragment). Each line holds the hash of the line before it. `python -m june_server.sentinel verify` finds an edited, added or removed line. A cut-off *end* cannot be seen from inside the chain, so copy the head hash (`status`) somewhere else daily |
-| Fail closed | A damaged policy file pauses June. A log that cannot be written denies acting kinds. Unknown kinds ask |
+| Fail closed | A damaged policy file, or any entry or name in it that can't be read, stops June, reading included (its rules may close reads, so a pause is not enough). A config cap that isn't an amount refuses every purchase. A log that cannot be written denies acting kinds, and an approved action does not start. A card checks the policy, pause and caps again when it runs. Unknown kinds ask |
 
 ### Where the Sentinel is called
 
-Not wired yet: these files belong to other sessions.
+`june_server/gate.py` is the one door. `gate.act(kind, target, detail, turn, hand)` checks, turns `ask` into the approval the caller has (a Desk task's approval, or a card in chat whose action calls `gate.do`), checks the pause and caps again when it runs, carries out the hand and records it. Only `gate.py` calls an executor (a command, a file, skill or fact write, a browser click, typing or form fill, an MCP call); `tests/test_gate.py` fails otherwise, and fails if a tool in `brain.TOOLS` has no kind in `gate.TOOL_KINDS`. `create_app` makes the Sentinel once (`app.state.sentinel`) and calls `redact.install_log_redaction()`.
 
 | Where | Kind | Notes |
 |---|---|---|
-| `state.py` `_use_tool`: `search_memory` | `memory.read` | |
-| `_use_tool`: `remember` | `memory.write` | `tainted` if the turn read outside text |
-| `_use_tool`: `save_skill` | `skill.write` | |
-| `_use_tool`: `write_file` | `file.write` | Show the script on any approval that runs it |
+| `state.py` `_use_tool`: `search_memory`, `read_skill` | `memory.read` | |
+| `_use_tool`: `remember` | `memory.write` | Asks once the turn is tainted |
+| `_use_tool`: `save_skill` | `skill.write` | Asks once the turn is tainted |
+| `_use_tool`: `write_file` | `file.write` | Asks once the turn is tainted. Show the script on any approval that runs it (missing) |
 | `_use_tool`: `read_file`, `list_files` | `file.read`, `file.list` | |
-| `state.py` `_run_command`, `commands.py` | `command.safe` or `command.run` | Check again inside the `run()` closure, after approval |
-| `proposals.py` `_do`, before `action()` | the proposal's kind | The re-check; then `record` the result |
-| `routes/proposals.py` `decide` | `record(..., approval=id, by=device name)` | `spent=` the cost; `may_spend` reads `sentinel.spent_today()` |
-| `state.py` browser tools (`browser_open`, link follow, back) | `browser.navigate` | Ask after a page was read, for another host or any query |
-| browser click, type, submit | `browser.click`, `browser.type`, `browser.submit` | Enforce inside `click_marked` and `type_marked` |
-| `_sign_in`, `fill_login`; `passwords.py` | `browser.signin`; `secret.read` | |
-| checkout hand-off and any click with a price | `browser.checkout` or `purchase`, with `cost` | |
-| downloads, uploads, popups | `browser.download`, `browser.upload` | Denied or asked, never silent |
-| `connect/tools.py` `remember`, `tell_june` | `memory.write`, `tainted=True`, source `mcp` | `ask_june`, `search_memory`, `read_page` are `memory.read` |
-| MCP client (Claude brain branch) | `mcp.call` target `server/tool`; `mcp.connect` | Results are tainted |
-| Claude brain / check-ins / worker loops | `model.background` | Before each unattended model call |
-| `worker` jobs | `job.create` at creation; every step passes its own kind | A job's input decides `tainted` |
-| mail, Messages send paths | `mail.send`, `message.send` | Always ask |
-| `app.py` `create_app` | `app.state.sentinel = Sentinel.from_settings(...)` and `redact.install_log_redaction()` | Two lines |
+| `_run_command` | `command.safe` (a read), `command.workspace` (local git that changes the workspace: not while paused, and what the owner set for `command.safe` applies too) or `command.run` | Checked again inside the card's action, after approval. An approved command's output is redacted, fenced and taints the turn |
+| browser open, back, a link on the page | `browser.navigate` | Asks for an address June composed once the turn is tainted, unless it is the page she is on |
+| browser click, type, submit, search | `browser.click`, `browser.type`, `browser.submit`, `browser.search` | Checked again inside `click_marked` and `type_marked` steps, after approval |
+| `_sign_in` | `browser.signin` | Checked again before the password is fetched |
+| `_pay`, any click with a price | `browser.checkout`, with `cost` | Only with `pay_with_saved_card`, and both caps set; otherwise checkout goes to the owner |
+| `browser_ask_for_help` | `owner.ask` | |
+| `_mcp_tool`, `_mcp_run` | `mcp.call`, or `mcp.trusted` for a tool the owner set to run at once | Results are redacted, fenced, and taint the turn. Once the turn is tainted, even a trusted tool asks |
+| agent tools (`agent_tools.py`): `search_messages`, `read_message`, `calendar` | `mail.read`, `messages.read`, `calendar.read` | Reading mail or Messages taints the turn (`turn["read"]`) |
+| agent tools: `draft` | `draft.write` | A draft only the owner can send |
+| agent tools: `remind_me`, `schedule_task`, `scheduled` with `cancel` | `job.create`, `job.cancel` | Allowed, as today; `agent_tools.py` refuses them once the turn is tainted. A scheduled Desk task's own steps pass the gate when it runs |
+| `worker._ask`, `checkins._run` | `model.background` | Before each unattended model call |
+| `_work_on` (Desk) | none of its own | Stops at its next step while paused |
+
+Not wired yet (other people's files): `proposals.py` `_do` and `routes/proposals.py` `decide` (`record(..., approval=id, by=device name)`); `connect/tools.py` `remember`, `tell_june` (`memory.write`, tainted, source `mcp`); `mcp.connect`; downloads and uploads (`browser.download`, `browser.upload`); `schedule.py` starting a Desk task (`model.background`; a paused June stops it at its first step); mail and Messages sends (`mail.send`, `message.send`).
 
 ### Contract change needed (to draft)
 
