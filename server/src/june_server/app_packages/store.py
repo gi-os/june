@@ -103,6 +103,7 @@ class Record:
     runs: list = field(default_factory=lambda: ["", 0])  # [day, background runs that day]
     last_run: str = ""
     problem: str = ""
+    skipped: str = ""  # a catalog version the owner rolled back from: the catalog sync doesn't put it in again by itself
 
     def account(self, account_id: str) -> AccountRecord | None:
         return next((account for account in self.accounts if account.id == account_id), None)
@@ -297,6 +298,7 @@ class Store:
             shutil.rmtree(folder / "package")
             shutil.copytree(last / "package", folder / "package")
             shutil.rmtree(last)
+            current.skipped = current.version
             for key in ("version", "digest", "pins", "tool_defs", "reach", "hosts", "held", "name"):
                 setattr(current, key, old.get(key, getattr(current, key)))
             current.updated_at = self._now().isoformat()
@@ -314,15 +316,26 @@ class Store:
             self._forget_old()
             return aside
 
+    def taken(self, aside: Path) -> bool:
+        """Whether an app removed to ``aside`` can't come back: its id, or its package under another id (installed again
+        since), is live. One package is installed once."""
+        install_id = aside.name.split(".", 1)[0]
+        if self.folder(install_id).exists():
+            return True
+        package_id = self._json(aside / "app.json").get("package_id", "")
+        return bool(package_id) and self.by_package(package_id) is not None
+
     def put_back(self, aside: Path) -> Record:
-        """Undo a remove: the package, state, cache, settings and modes come back. Accounts must sign in again."""
+        """Undo a remove: the package, state, cache, settings and modes come back. Accounts must sign in again, and its
+        links from notes, ended with the remove, are made again on cards of their own."""
         with self._lock:
             install_id = aside.name.split(".", 1)[0]
             folder = self.folder(install_id)
-            if folder.exists():
+            if self.taken(aside):
                 raise FileExistsError(install_id)
             aside.rename(folder)
             record = self.get(install_id)
+            record.links = []
             for account in record.accounts:
                 account.status, account.detail = "needs_sign_in", ""
             record.updated_at = self._now().isoformat()

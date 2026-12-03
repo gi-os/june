@@ -1745,20 +1745,19 @@ class State:
         Roll back after an update (while it is still that version). The owner's tap is the approval."""
 
         def put_back(args: dict) -> None:
-            self.packages.put_back(str(args.get("id", "")), str(args.get("aside", "")))
+            self.packages.put_back(str(args.get("id", "")), str(args.get("aside", "")))  # refused when it's installed again
 
         async def remove(args: dict) -> None:
             if not self.packages.store.has(str(args.get("id", ""))):
                 raise ApiError(409, "conflict", "It's already gone")
             await self.packages.remove(str(args["id"]))
 
-        def roll_back(args: dict) -> None:
-            install_id = str(args.get("id", ""))
-            if not self.packages.store.has(install_id) or self.packages.store.get(install_id).version != args.get("version"):
-                raise ApiError(409, "conflict", "It changed since, so this can't be undone")
-            self.packages.roll_back(install_id)
+        async def roll_back(args: dict) -> None:
+            await self.packages.take_back_update(str(args.get("id", "")), str(args.get("version", "")))
 
-        self.activity.on_undo("package.put_back", put_back, available=lambda args: not self.packages.store.has(str(args.get("id", ""))))
+        self.activity.on_undo(
+            "package.put_back", put_back, available=lambda args: self.packages.can_put_back(str(args.get("id", "")), str(args.get("aside", ""))),
+        )
         self.activity.on_undo("package.remove", remove, available=lambda args: self.packages.store.has(str(args.get("id", ""))))
         self.activity.on_undo(
             "package.roll_back", roll_back,

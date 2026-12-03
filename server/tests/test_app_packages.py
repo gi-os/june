@@ -904,3 +904,59 @@ def test_a_run_that_ends_after_its_app_was_removed_keeps_nothing(tmp_path):
 
     install_id, notes = play(scenario)
     assert notes == [] and not rig.packages.store.folder(install_id).exists() and rig.packages.store.ids() == []
+
+
+def test_put_back_is_refused_once_the_package_is_installed_again_and_its_links_are_made_again(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        first = await rig.install(write_app(tmp_path / "library"))
+        record = rig.packages.store.get(first)
+        record.links = [{"id": "lnk_example", "to": f"{first}/renew_loan"}]
+        rig.packages.store.save(record)
+        removed = await rig.packages.remove(first)
+        aside = removed["undo"]["args"]["aside"]
+        again = await rig.install(write_app(tmp_path / "library-again"))
+        refused = None
+        try:
+            rig.packages.put_back(first, aside)
+        except ApiError as problem:
+            refused = problem
+        offered = rig.packages.can_put_back(first, aside)
+        await rig.packages.remove(again)
+        back = rig.packages.put_back(first, aside)
+        return first, again, refused, offered, back
+
+    first, again, refused, offered, back = play(scenario)
+    assert refused is not None and refused.status == 409 and offered is False  # one package is installed once
+    assert back.install_id == first and back.links == []  # its links ended with the remove: they're made again
+    assert [record.install_id for record in rig.packages.store.all()] == [first]
+
+
+def test_taking_back_an_update_stops_its_tools_room_and_holds_that_version_off(tmp_path):
+    rig = make_rig(tmp_path)
+    stopped: list = []
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1"))
+        newer = write_app(tmp_path / "v2", manifest=bumped("1.0.1"))
+        proposal = (await rig.packages.update(install_id, newer, "outside"))["proposal"]
+        assert (await rig.approve(proposal.id)).startswith("done")
+        stop = rig.packages.runtime.stop
+
+        async def watched(which=None):
+            stopped.append(which)
+            await stop(which)
+
+        rig.packages.runtime.stop = watched
+        record = await rig.packages.take_back_update(install_id, "1.0.1")
+        again = None
+        try:
+            await rig.packages.take_back_update(install_id, "1.0.1")  # it isn't on 1.0.1 any more
+        except ApiError as problem:
+            again = problem
+        return install_id, record, again
+
+    install_id, record, again = play(scenario)
+    assert record.version == "1.0.0" and record.skipped == "1.0.1" and install_id in stopped
+    assert again is not None and again.status == 409

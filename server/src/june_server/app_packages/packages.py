@@ -257,6 +257,8 @@ class Packages:
             newest = index.latest(record.package_id)
             if newest is None or newest.key() <= tuple(int(n) for n in record.version.split(".")):
                 continue
+            if newest.version == record.skipped:  # the owner rolled back from this one: only a newer one goes in by itself
+                continue
             try:
                 done = await self.update(record.install_id, self.catalog.package(newest).folder, "catalog", newest.reviewed)
             except Exception as problem:  # one app's broken update (rolled back already) never stops the others
@@ -719,6 +721,19 @@ class Packages:
         self.proposals.add(proposal, action=approved, intent=intents.parts("app.install", record.install_id, "".join(f"{line}\n" for line in lines), at_least="auth"))
         return proposal
 
+    def can_put_back(self, install_id: str, aside: str) -> bool:
+        folder = self.store.root / ".removed" / aside
+        return aside.startswith(f"{install_id}.") and "/" not in aside and folder.is_dir() and not self.store.taken(folder)
+
+    async def take_back_update(self, install_id: str, version: str) -> Record:
+        """What June Did's Roll back: the version before ``version``, while the app is still on it. Its tools room
+        stops, so the next call starts the code it rolled back to, and the catalog doesn't put ``version`` in again."""
+        if not self.store.has(install_id) or self.store.get(install_id).version != version:
+            raise ApiError(409, "conflict", "It changed since, so this can't be undone")
+        record = self.roll_back(install_id)
+        await self.runtime.stop(install_id)
+        return record
+
     def roll_back(self, install_id: str) -> Record:
         record = self.store.roll_back(install_id)
         if record is None:
@@ -733,6 +748,8 @@ class Packages:
         folder = self.store.root / ".removed" / aside
         if not folder.is_dir():
             raise ApiError(409, "conflict", "This can't be put back any more")  # gone after 7 days
+        if self.store.taken(folder):
+            raise ApiError(409, "conflict", "It's installed again")
         try:
             return self.store.put_back(folder)
         except FileExistsError:
