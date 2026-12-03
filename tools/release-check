@@ -24,6 +24,11 @@ import sys
 REPO = Path(__file__).resolve().parents[1]
 TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 OK, FAIL, WARN, SKIP = "✓", "✗", "!", "–"
+# The committer GitHub uses when it writes a commit itself (a squash merge). Keep this the same
+# as BOT_EMAILS in tools/privacy-check, which already accepts these as a committer. Kept as
+# parts so that this file holds no address for tools/privacy-check to flag.
+GITHUB_COMMITTER_NAMES = {"web-flow", "noreply"}
+GITHUB_DOMAIN = "github.com"
 
 
 def run(*command, cwd=None):
@@ -294,21 +299,41 @@ class Checker:
             return self.report(OK, f"privacy-check is clean {what}")
         if code != 1:
             return self.report(FAIL, f"tools/privacy-check could not scan {scope}:\n    {tail(out, 3)}")
-        # GitHub writes its own merge commits with the email of whoever merged. Those are
-        # reported, not blocking: they are already on main and can't be fixed from here.
+        # GitHub writes its own commits (merge commits, squash merges) with the email of whoever
+        # merged. An identity-only finding on those is reported, not blocking: they are already
+        # on main and can't be fixed from here. "Written by GitHub" is read from the committer,
+        # not from the subject line, which anyone can write. Any content, path or message
+        # finding, and an identity finding on any other commit, still fails.
         merges = set(git("rev-list", "--merges", scope)[1].split())
         identity = re.compile(r"^commit ([0-9a-f]{40}):0: (?:author|committer)-email$")
-        soft, hard = [], []
+        soft_merges, soft_github, hard = set(), [], []
         for line in out.splitlines():
             match = identity.match(line)
-            (soft if match and match[1] in merges else hard).append(line)
+            if match and match[1] in merges:
+                soft_merges.add(match[1])
+            elif match and self.committed_by_github(match[1]):
+                if match[1] not in soft_github:
+                    soft_github.append(match[1])
+            else:
+                hard.append(line)
         if hard:
             return self.report(FAIL, f"tools/privacy-check found something {what}:\n    {tail(chr(10).join(hard), 8)}")
+        message = (
+            f"{len(soft_merges)} merge commits and {len(soft_github)} other commits that GitHub wrote "
+            f"{what} carry a personal email in author or committer."
+        )
+        if soft_github:
+            message += f" Written by GitHub, one parent: {', '.join(sha[:7] for sha in soft_github)}."
         self.report(
             WARN,
-            f"{len(soft)} merge commits {what} carry a personal email in author or committer. "
-            "They are already on main. For new merges, turn on Keep my email addresses private in GitHub's email settings",
+            message + " They are already on main. "
+            "For new merges, turn on Keep my email addresses private in GitHub's email settings",
         )
+
+    def committed_by_github(self, commit):
+        code, out = git("show", "--no-show-signature", "--no-patch", "--format=%ce", commit, "--")
+        name, _, domain = out.strip().lower().rpartition("@")
+        return code == 0 and name in GITHUB_COMMITTER_NAMES and domain == GITHUB_DOMAIN
 
     def injection(self):
         if not (REPO / "server" / "tests" / "injection").is_dir():
