@@ -20,9 +20,10 @@ from helpers import fails
 from phone import Phone
 from june_server import brain, clock, gate
 from june_server.app import create_app
-from june_server.autonomy import BY_ID, GROUPS, Autonomy, group_of
+from june_server.autonomy import BY_ID, GROUPS, Autonomy, AutonomyPatch, GroupChoice, group_of
 from june_server.config import ActionSettings
 from june_server.sentinel import KINDS, ORDER, Sentinel
+from test_browser import browsing, call as tool_call, tool  # noqa: F401 (fixture)
 from test_agent_tools import home, use  # noqa: F401 (fixture)
 from test_local_model import fake_model  # noqa: F401 (fixture)
 from test_real_server import frozen, real_settings  # noqa: F401 (fixtures)
@@ -479,3 +480,91 @@ def test_the_command_line_says_when_the_settings_override_a_verdict(tmp_path, ca
     assert "Change her own files is Ask me in Settings" in printed and "changes nothing" in printed
     assert terminal.main(["--config", str(config), "allow", "browser.search"]) == 0
     assert "Note:" not in capsys.readouterr().out  # a kind in no group is the file's
+
+
+# --- what the pull request's review found ------------------------------------------------------------------
+
+
+def test_a_room_request_follows_browse_and_click_and_asks_nobody_after_outside_text(tmp_path):
+    import asyncio
+
+    from june_server.rooms import Activity, GatePolicy
+
+    door = Sentinel(tmp_path)
+    door.autonomy = Autonomy(tmp_path / "autonomy.json")
+    policy = GatePolicy(gate.Gate(door))
+
+    def ask(who="browser"):
+        return asyncio.run(policy("cdn.example", 443, "CONNECT", None, who=who))[0].value
+
+    door.autonomy.set({"browsing": "ask"})
+    assert ask() == "allow"  # the step that opened the page was asked about; the proxy has nobody to ask for each request it makes
+    door.autonomy.set({"browsing": "deny"})
+    assert ask() == "deny"
+    door.autonomy.set({"browsing": "ask"})
+    policy.begin(Activity("browser", "a page", {"tainted": "page"}, set(), escalates=True))
+    assert ask() == "deny"  # a new host after outside text is still refused
+
+
+def test_forms_set_to_just_do_it_type_without_a_card_until_the_turn_has_read_a_page(browsing):
+    client, june, fake = browsing
+    june.gate.sentinel.autonomy.set({"forms": "allow"})
+    result, line, _, proposal = tool(client, june, "browser_type", ref="e4", text="hello")
+    assert proposal is None and fake.typed == [("e4", "hello", False)]  # Just do it: no card
+    june.gate.sentinel.autonomy.set({"forms": "ask"})
+    _, _, _, proposal = tool(client, june, "browser_type", ref="e4", text="hello again")
+    assert proposal is not None and fake.typed == [("e4", "hello", False)]  # Ask me: a card, as before
+
+
+def test_an_approval_that_is_applying_cannot_overwrite_a_choice_made_since(server, phone):
+    patch(phone, {"groups": [{"id": "forms", "choice": "deny"}]})
+    proposal = patch(phone, {"groups": [{"id": "forms", "choice": "ask"}]}).json()["proposal"]
+    service = server.app.state.autonomy_service
+    live = service._pending[1]
+    server.app.state.june.proposals.get(proposal["id"]).status = "approved"  # approved a moment ago, not applied yet
+    patch(phone, {"groups": [{"id": "forms", "choice": "deny"}]})  # a stricter choice arrives in between
+    assert "group:forms" not in live  # the approval on its way no longer holds it
+    assert service._approved(proposal["id"], live)[0] is True
+    assert group(phone, "forms")["choice"] == "deny"
+
+
+def test_clearing_a_limit_the_policy_file_supplies_applies_at_once(server, phone):
+    (server.app.state.settings.server.data_dir / "sentinel.json").write_text(json.dumps({"just_do_it_cap": "25"}))
+    assert phone.get(URL).json()["money"]["just_do_it"]["amount"] == "25"
+    cleared = done(patch(phone, {"money": {"just_do_it": None}}))
+    assert "just_do_it" not in cleared["autonomy"]["money"] and "proposal" not in cleared
+    assert "just_do_it_cap" not in json.loads((server.app.state.settings.server.data_dir / "sentinel.json").read_text())
+
+
+def test_asking_for_what_shows_makes_the_whole_group_so_when_the_file_tightens_one_kind(server, phone):
+    patch(phone, {"groups": [{"id": "forms", "choice": "deny"}]})
+    proposal = patch(phone, {"groups": [{"id": "forms", "choice": "allow"}]}).json()["proposal"]
+    phone.approve(proposal["id"])
+    finished(phone, proposal["id"])
+    (server.app.state.settings.server.data_dir / "sentinel.json").write_text(json.dumps({"verdicts": {"browser.type": "ask"}}))
+    assert group(phone, "forms")["choice"] == "ask"  # one kind is stricter, so that is what shows
+    assert verdict(server, "browser.submit")[0] == "allow"  # while the others are still Just do it
+    answer = done(patch(phone, {"groups": [{"id": "forms", "choice": "ask"}]}))
+    assert "proposal" not in answer
+    assert [verdict(server, kind)[0] for kind in ("browser.type", "browser.submit", "browser.download")] == ["ask", "ask", "ask"]
+
+
+def test_what_a_policy_file_said_about_job_create_still_holds_for_reminders(tmp_path):
+    only_file = Sentinel(tmp_path)
+    only_file.autonomy = Autonomy(tmp_path / "autonomy.json")
+    only_file.set_verdict("job.create", "deny")  # written by hand after the settings: reminders used to be job.create
+    assert only_file.check_now("reminder.write", "x").verdict == "deny"
+    folder = tmp_path / "old"
+    folder.mkdir()
+    (folder / "sentinel.json").write_text(json.dumps({"verdicts": {"job.create": "deny"}}))
+    older = Sentinel(folder)
+    older.autonomy = Autonomy.open(folder, older)  # carried over: both groups take it, and the file lets go of it
+    assert older.autonomy.choice("reminders") == older.autonomy.choice("jobs") == "deny"
+    assert older.check_now("reminder.write", "x").verdict == "deny"
+
+
+def test_an_amount_with_a_huge_exponent_or_too_many_places_is_refused_before_anything_is_written_out(phone):
+    for amount in ("1e999999999", "1E+400", "100.1234567", "99999999999999"):
+        fails(patch(phone, {"money": {"per_day": {"amount": amount, "currency": "USD"}}}), 422, "invalid_request")
+    set_one = done(patch(phone, {"money": {"per_day": {"amount": "1000000.25", "currency": "USD"}}}))  # a cap where there was none: stricter
+    assert set_one["autonomy"]["money"]["per_day"]["amount"] == "1000000.25" and "proposal" not in set_one

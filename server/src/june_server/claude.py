@@ -367,18 +367,23 @@ class ClaudeBrain:
         with the whole text and any tool calls."""
         body = self._request(messages, tools, choice, max_tokens)
         self._within_budget()
-        stopped = False
+        stopped, opened, counted = False, None, False
         try:
             async with self._open(body) as stream:
+                opened = stream
                 async for event in stream:
                     if event.type == "text" and event.text:
                         yield "text", event.text
                     elif event.type == "message_stop":
                         stopped = True
                 final = await stream.get_final_message()
+                self._count(final)
+                counted = True
         except (anthropic.AnthropicError, ValueError) as problem:
             raise self._problem(problem) from None
-        self._count(final)
+        finally:
+            if not counted:  # an interrupted reply (a call the owner talked over) still used what it used so far
+                self._count(getattr(opened, "current_message_snapshot", None))
         if not stopped:
             raise ModelError("Claude's answer was cut off.")  # a tool input that stopped halfway can still look complete
         yield "message", self._assemble(final, tools)
@@ -389,16 +394,21 @@ class ClaudeBrain:
         """One turn, not shown as it goes: Claude's message, which may ask for tools."""
         body = self._request(messages, tools, choice, max_tokens)
         self._within_budget()
-        stopped = False
+        stopped, opened, counted = False, None, False
         try:
             async with self._open(body) as stream:
+                opened = stream
                 async for event in stream:
                     if event.type == "message_stop":
                         stopped = True
                 final = await stream.get_final_message()
+                self._count(final)
+                counted = True
         except (anthropic.AnthropicError, ValueError) as problem:
             raise self._problem(problem) from None
-        self._count(final)
+        finally:
+            if not counted:
+                self._count(getattr(opened, "current_message_snapshot", None))
         if not stopped:
             raise ModelError("Claude's answer was cut off.")
         return self._assemble(final, tools)

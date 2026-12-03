@@ -109,12 +109,22 @@ def strictest(*choices: str) -> str:
     return max(choices, key=ORDER.__getitem__)
 
 
+MOST_DIGITS, MOST_DECIMALS = 12, 6  # a sum of money is never bigger than this, or finer: nothing is ever expanded past it
+
+
 def amount_of(value: Any) -> Decimal | None:
+    """A sum of money from text: a plain amount of 0 or more. An exponent that would make it huge ("1e99999999") is
+    refused before anything is written out."""
     try:
         amount = Decimal(str(value).strip())
     except (InvalidOperation, ValueError):
         return None
-    return amount if amount.is_finite() and amount >= 0 else None
+    if not amount.is_finite() or amount < 0:
+        return None
+    exponent = amount.as_tuple().exponent
+    if amount.adjusted() >= MOST_DIGITS or (isinstance(exponent, int) and exponent < -MOST_DECIMALS):
+        return None
+    return amount
 
 
 def plain(amount: Decimal) -> str:
@@ -275,7 +285,9 @@ class Autonomy:
             self._save()  # nothing to carry over: mark the settings as begun
             return
         for group in GROUPS:
-            said = strictest(*(self._file_verdict(policy, kind) or KINDS[kind].default for kind in group.kinds))
+            # Reminders used to pass the gate as ``job.create``: what the file said about that still holds for them.
+            kinds = (*group.kinds, "job.create") if group.id == "reminders" else group.kinds
+            said = strictest(*(self._file_verdict(policy, kind) or KINDS[kind].default for kind in kinds))
             said = strictest(said, group.floor)
             if said != group.start:
                 self._choices[group.id] = said
@@ -526,6 +538,10 @@ class AutonomyService:
                     loose[key] = new
                 elif direction is False:
                     strict[key] = new
+                elif key.startswith("group:") and ORDER[new] > ORDER[self.store.choice(key.removeprefix("group:"))]:
+                    # What shows is the strictest of the group's kinds, because the policy file makes one of them stricter.
+                    # Asking for that same choice makes the whole group so, and takes the file's entry out.
+                    strict[key] = new
                 # A stricter value for a key also ends any wait for a looser one on it, and so does asking for what it is already.
             if self.store.problem and (strict or loose):
                 raise ApiError(503, "unavailable", "June can't read her autonomy settings, so she can't change them. Fix or delete autonomy.json first.")
@@ -573,17 +589,18 @@ class AutonomyService:
 
     def _wait_on(self, loose: dict[str, Any], touched: set[str], by: str) -> Proposal | None:
         """A ``policy.change`` that holds ``loose``, with what an earlier one still held that this change doesn't touch.
-        The older one is withdrawn: one waits at a time, so approving it can never undo a later, stricter choice."""
+        The older one is withdrawn: one waits at a time, so approving it can never undo a later, stricter choice. One
+        that was approved a moment ago and isn't applied yet loses the keys this change touches too: it applies the rest."""
         old = self._pending
-        old_changes = dict(old[1]) if old is not None else {}
-        if old is not None and not self._waiting(old[0]):
-            old_changes = {}
-        keep = {key: value for key, value in old_changes.items() if key not in touched}
-        merged = {**keep, **loose}
-        if old is not None and self._waiting(old[0]):
-            if merged == old[1]:
-                return self.proposals.get(old[0])  # the same wait: the same proposal
-            self.proposals.expire(old[0])
+        merged = dict(loose)
+        if old is not None:
+            if self._waiting(old[0]):
+                merged = {**{key: value for key, value in old[1].items() if key not in touched}, **loose}
+                if merged == old[1]:
+                    return self.proposals.get(old[0])  # the same wait: the same proposal
+                self.proposals.expire(old[0])
+            for key in touched:  # an approval can slip in just before the expiry: it reads these live changes when it runs
+                old[1].pop(key, None)
         self._pending = None
         if not merged:
             return None
@@ -629,7 +646,7 @@ class AutonomyService:
             can_undo=True,
             status="waiting",
         )
-        stored = dict(changes)
+        stored = changes  # the live changes: a later change takes keys out of them before an approval applies them
 
         async def approved() -> tuple[bool, str]:
             return await asyncio.to_thread(self._approved, proposal.id, stored)

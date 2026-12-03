@@ -160,6 +160,11 @@ class GatePolicy:
             return Verdict.ALLOW, ""
         if decision.denied:
             return Verdict.DENY, decision.reason
+        if decision.needs_approval and decision.rule == "setting" and not new:
+            # Browse and click is set to Ask me: the step that started this (an open page, an approved command) was asked
+            # about already, and the proxy has nobody to ask for each request it makes. After outside text the rule is
+            # ``taint`` and the refusal below still applies.
+            return Verdict.ALLOW, ""
         self.gate.sentinel.record("net.fetch", target, "refused: nobody to ask", ref=decision.id)
         if new:
             return Verdict.DENY, (
