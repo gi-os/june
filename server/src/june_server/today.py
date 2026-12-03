@@ -31,6 +31,7 @@ class TodayCards:
         self._watchers: set[asyncio.Queue] = set()
         self._delay = delay
         self._jobs: set[asyncio.Task] = set()
+        self.stream = None  # stream.Stream: Keep and Not now on the cards June brings up herself
         self._track = 0
         self._place = 0
 
@@ -117,6 +118,8 @@ class TodayCards:
             raise not_found("Action")
         if action.kind != "server":
             raise ApiError(422, "invalid_request", f"A `{action.kind}` action is not done by the server")
+        if card.stream is not None and action_id in ("act_keep", "act_not_now") and self.stream is not None:
+            return self.stream.press(card_id, action_id)
         changed = card.model_copy(deep=True)
         if action_id == "act_play_pause":
             # The bar stood somewhere when the button was pressed: say where, and when.
@@ -152,6 +155,8 @@ class TodayCards:
             return
         if proposal.status != "done":
             return
+        if card.stream is not None and self.stream is not None:
+            self.stream.proposal_done(card)  # taking what a card offered is Keep
         changed = card.model_copy(deep=True)
         changed.actions = []
         changed.body = proposal.result
