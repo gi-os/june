@@ -449,7 +449,8 @@ class State:
             style_connect=self.connect_style,
             more_sources=self.services.sources,
             suggested_sources=self.connectors.suggested_sources,
-            connector_sources=lambda: [*self.connectors.connected_sources(), *self.outlook.connected_sources()],
+            # Outlook is listed whenever it is set up, off too: nothing suggests it, so this is where it can be connected.
+            connector_sources=lambda: [*self.connectors.connected_sources(), *self.outlook.sources()],
             reader=self.inbox,
             offer_style=not self.on_claude,
         )

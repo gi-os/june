@@ -494,6 +494,11 @@ class Settings:
                 # A notes service's tools must never reach a brain: its Work meetings follow the Work space's rules.
                 if server.url and same_address(server.url, service.url):
                     raise ValueError(f"[[mcp.servers]] {server.name!r} is the notes service {service.id}: list it in one place only")
+        if self.outlook.client_id and any(entry.id == "con_outlook" for entry in self.connectors.add):
+            raise ValueError(
+                "[outlook] and [[connectors.add]] 'con_outlook' are both set, and Outlook uses that id: "
+                "give the [[connectors.add]] entry another id, or leave [outlook] client_id empty"
+            )
         for entry in self.connectors.add:
             # A connector's tools reach the brains, so it can't also be a notes service (its Work rules) or a tool server (its own approvals).
             for other in (*(s.url for s in self.meeting_services), *(s.url for s in self.mcp.servers if s.url)):

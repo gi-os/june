@@ -96,6 +96,7 @@ class Outlook:
         self._pending: _Pending | None = None
         self._lock: asyncio.Lock | None = None
         self.generation = 0  # which sign-in this is: an old OK can't act on a new one
+        self._outs = 0  # sign-outs so far: an answer from Microsoft that arrives after one is dropped, never saved
         saved = self._saved()
         self.status: str = "on" if saved is not None and saved.approved and self.blocked is None else "off"
         self.detail: str | None = None if self.status == "on" else self.blocked
@@ -133,9 +134,6 @@ class Outlook:
     def sources(self) -> list[Source]:
         return [self.source()] if self.configured else []
 
-    def connected_sources(self) -> list[Source]:
-        return [source for source in self.sources() if source.status != "off"]
-
     def as_account(self) -> ConnectorAccount:
         status = {"on": "on", "connecting": "connecting", "error": "needs_sign_in" if self.detail == SIGN_IN_AGAIN else "error"}
         saved = self._saved()
@@ -168,10 +166,13 @@ class Outlook:
     async def sign_out(self) -> None:
         """Forget the sign-in: the tokens, the pinned tenant and user, and the OK. Microsoft keeps June's consent until the
         owner removes June in their work account's My Apps. June never signs them out anywhere else."""
+        # All in one step on the event loop, with no wait: a token answer that comes back after this sees ``_outs`` moved
+        # and saves nothing, so the file can't come back.
         self.generation += 1
+        self._outs += 1
         self._pending = None
         if self.vault is not None:
-            await asyncio.to_thread(self.vault.clear)
+            self.vault.clear()
         self.status, self.detail = "off", self.blocked
         self.sign_in_changed(ID, "main")
         log.info("%s signed out", ID)
@@ -255,10 +256,15 @@ class Outlook:
             self._failed("Sign-in was cancelled, or needs an admin's approval")
             log.info("%s sign-in didn't finish", ID)
             return True
+        outs = self._outs
         try:
             granted = await self.client.trade_code(pending.tenant, code, pending.challenge)
         except MicrosoftError as problem:
-            self._failed(f"{NAME} didn't let June in", problem.code or problem.kind)
+            if self._outs == outs:
+                self._failed(f"{NAME} didn't let June in", problem.code or problem.kind)
+            return True
+        if self._outs != outs:
+            log.info("%s was disconnected while its sign-in finished: nothing kept", ID)
             return True
         self._signed_in(granted)
         return True
@@ -311,22 +317,36 @@ class Outlook:
                 raise SignedOut()
             if saved.access_token and saved.expires_at - self._wall() > REFRESH_BEFORE:
                 return saved.access_token
+            outs = self._outs
             try:
                 granted = await self.client.refresh(saved.tenant, saved.refresh_token)
             except MicrosoftError as problem:
-                if problem.kind == "later":
+                if problem.kind == "later" and self._same(outs, saved) is not None:
                     log.warning("%s refresh will be tried again: %s", ID, problem.code or problem.kind)
                     raise Unavailable() from None
-                self._sign_in_again(problem.code or problem.kind)
+                if self._same(outs, saved) is not None:
+                    self._sign_in_again(problem.code or problem.kind)
                 raise SignedOut() from None
+            # What is saved now, read again after the wait: nothing is written over a sign-out, a new sign-in, or a label
+            # changed in the meantime.
+            current = self._same(outs, saved)
+            if current is None:
+                raise SignedOut()
             if (granted.tenant and granted.tenant != saved.tenant) or (granted.user and granted.user != saved.user) or granted.scopes != GRAPH_SCOPES:
                 self._sign_in_again("refused")
                 raise SignedOut()
             self.vault.save(replace(
-                saved, refresh_token=granted.refresh_token or saved.refresh_token, access_token=granted.access_token,
+                current, refresh_token=granted.refresh_token or current.refresh_token, access_token=granted.access_token,
                 expires_at=self._wall() + granted.expires_in,
             ))
             return granted.access_token
+
+    def _same(self, outs: int, before: Saved) -> Saved | None:
+        """The saved sign-in, if it is still the one a refresh started from: no sign-out since, and no new sign-in."""
+        if self._outs != outs:
+            return None
+        current = self._saved()
+        return current if current is not None and current.sign_in == before.sign_in else None
 
     def _sign_in_again(self, code: str) -> None:
         log.warning("%s needs a new sign-in: %s", ID, code)

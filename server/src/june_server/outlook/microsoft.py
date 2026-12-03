@@ -105,8 +105,8 @@ class Granted:
     refresh_token: str = field(repr=False)  # empty when a refresh didn't rotate it: the one June has stays
     expires_in: float
     scopes: frozenset[str]
-    tenant: str | None = field(default=None, repr=False)  # from the ID token, when there is one
-    user: str | None = field(default=None, repr=False)
+    tenant: str | None = field(default=None, repr=False)  # from the ID token, when there is one: ``tid``
+    user: str | None = field(default=None, repr=False)  # ``sub``
 
 
 def graph_scopes(scope: str) -> frozenset[str]:
@@ -121,7 +121,7 @@ def graph_scopes(scope: str) -> frozenset[str]:
 
 def _claims(id_token: str | None) -> dict:
     """The ID token's claims. Its signature isn't checked: it came straight from the token endpoint over TLS, which OpenID
-    Connect allows. June only reads the tenant and the user from it, to pin the account."""
+    Connect allows. June only reads the tenant (``tid``) and the user (``sub``) from it, to pin the account."""
     if not isinstance(id_token, str) or id_token.count(".") != 2:
         return {}
     payload = id_token.split(".")[1]
@@ -189,7 +189,9 @@ class TokenClient:
             access_token=body["access_token"], refresh_token=str(body.get("refresh_token") or ""), expires_in=max(expires, 0.0),
             scopes=graph_scopes(str(body.get("scope") or "")),
             tenant=str(claims["tid"]).lower() if isinstance(claims.get("tid"), str) else None,
-            user=str(claims["oid"]).lower() if isinstance(claims.get("oid"), str) else None,
+            # The user is ``sub``, which comes with ``openid``: stable for one user and this client id (the tokens are kept
+            # for one client id). ``oid`` would need the ``profile`` scope, which June doesn't ask for.
+            user=str(claims["sub"]) if isinstance(claims.get("sub"), str) and claims["sub"] else None,
         )
 
     async def trade_code(self, tenant: str | None, code: str, challenge: Challenge) -> Granted:

@@ -15,6 +15,7 @@ name the tenant and the user on purpose, as real ones can, so a test can check t
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -42,9 +43,17 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def id_token(tenant: str, user: str) -> str:
-    """An unsigned ID token, as June reads one: header, claims, signature."""
-    claims = {"aud": CLIENT_ID, "iss": f"https://{LOGIN}/{tenant}/v2.0", "tid": tenant, "oid": user, "ver": "2.0"}
+def subject(user: str) -> str:
+    """The ``sub`` Microsoft gives a user for one client id: the same each time, and another for another client."""
+    return _b64(hashlib.sha256(f"{CLIENT_ID}:{user}".encode()).digest())
+
+
+def id_token(tenant: str, user: str, scope: str = "") -> str:
+    """An unsigned ID token, as June reads one: header, claims, signature. As Microsoft documents it, ``oid`` (and the
+    names) come only with the ``profile`` scope; ``tid`` and ``sub`` always do."""
+    claims = {"aud": CLIENT_ID, "iss": f"https://{LOGIN}/{tenant}/v2.0", "tid": tenant, "sub": subject(user), "ver": "2.0"}
+    if "profile" in scope.split():
+        claims |= {"oid": user, "name": "Sam Example", "preferred_username": "sam"}
     return ".".join((_b64(b'{"alg":"none"}'), _b64(json.dumps(claims).encode()), _b64(b"sig")))
 
 
@@ -63,7 +72,16 @@ class FakeMicrosoft:
         self.forms: list[dict] = []
         self.authorized: list[dict] = []  # the sign-in addresses June built, read
         self.refreshes = 0
-        self.transport = httpx2.MockTransport(self.handle)
+        self.hold: asyncio.Event | None = None  # set it, and the token endpoint waits for it before answering
+        self.waiting: asyncio.Event | None = None  # set by the fake when a request is waiting on ``hold``
+        self.transport = httpx2.MockTransport(self.answer)
+
+    async def answer(self, request: httpx2.Request) -> httpx2.Response:
+        if self.hold is not None:
+            if self.waiting is not None:
+                self.waiting.set()
+            await self.hold.wait()
+        return self.handle(request)
 
     # --- the page ---
 
@@ -80,7 +98,7 @@ class FakeMicrosoft:
         code = "code-" + secrets.token_hex(8)
         self.codes[code] = {
             "challenge": query["code_challenge"], "client_id": query["client_id"], "redirect": query["redirect_uri"],
-            "tenant": self.tenant, "user": self.user, "at": time.monotonic(), "used": False,
+            "tenant": self.tenant, "user": self.user, "at": time.monotonic(), "used": False, "scope": query.get("scope", ""),
         }
         return {"state": query["state"], "code": code}
 
@@ -93,13 +111,13 @@ class FakeMicrosoft:
         described = f"AADSTS{number}: it didn't work for user {user} in tenant {tenant}. Trace ID: {secrets.token_hex(8)}"
         return httpx2.Response(status, json={"error": error, "error_description": described, "error_codes": [number] if number else []})
 
-    def _tokens(self, tenant: str, user: str) -> httpx2.Response:
+    def _tokens(self, tenant: str, user: str, scope: str = "") -> httpx2.Response:
         access, refresh = "at-" + secrets.token_hex(12), "rt-" + secrets.token_hex(12)
         self.issued += [access, refresh]
         self.refresh_tokens[refresh] = (tenant, user)
         return httpx2.Response(200, json={
             "token_type": "Bearer", "scope": self.grant_scopes, "expires_in": self.expires_in, "ext_expires_in": self.expires_in,
-            "access_token": access, "refresh_token": refresh, "id_token": id_token(tenant, user),
+            "access_token": access, "refresh_token": refresh, "id_token": id_token(tenant, user, scope),
         })
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
@@ -124,7 +142,7 @@ class FakeMicrosoft:
             verifier = form.get("code_verifier", "")
             if _b64(hashlib.sha256(verifier.encode()).digest()) != found["challenge"] or form.get("redirect_uri") != found["redirect"]:
                 return self._error(400, "invalid_grant", 501481)
-            return self._tokens(found["tenant"], found["user"])
+            return self._tokens(found["tenant"], found["user"], found["scope"])
         if form.get("grant_type") == "refresh_token":
             who = self.refresh_tokens.get(form.get("refresh_token", ""))
             if who is None:
@@ -135,7 +153,7 @@ class FakeMicrosoft:
             self.refreshes += 1
             if self.rotate:
                 del self.refresh_tokens[form["refresh_token"]]
-                return self._tokens(*who)
+                return self._tokens(*who, form.get("scope", ""))
             access = "at-" + secrets.token_hex(12)
             self.issued.append(access)
             return httpx2.Response(200, json={

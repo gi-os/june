@@ -17,9 +17,9 @@ import httpx2
 import pytest
 
 import contract
-from fake_microsoft import CLIENT_ID, OTHER_TENANT, OTHER_USER, TENANT, USER, FakeMicrosoft
+from fake_microsoft import CLIENT_ID, OTHER_TENANT, OTHER_USER, TENANT, USER, FakeMicrosoft, subject
 from helpers import ok, until
-from june_server.config import OutlookSettings, PrivacySettings
+from june_server.config import ConnectorEntry, ConnectorSettings, OutlookSettings, PrivacySettings
 from june_server.errors import ApiError
 from june_server.models import PrivacyPatch
 from june_server.outlook import ID, Outlook, SignedOut, Unavailable
@@ -98,6 +98,26 @@ def test_it_is_a_read_only_connector_that_is_off(home):
     assert (shown["status"], shown["kind"], shown["mode"], shown["where"]) == ("off", "connector", "read_only", "server")
 
 
+def setup_source(client):
+    """Outlook as the app's Sources screen sees it: in ``GET /setup``."""
+    return next((s for s in ok(client.get("/v1/setup"), contract.SETUP)["sources"] if s["id"] == ID), None)
+
+
+def test_setup_offers_it_to_connect_while_it_is_off_and_after_a_disconnect(home, ms):
+    assert setup_source(home)["status"] == "off"
+    sign_in(home, ms)
+    assert setup_source(home)["status"] == "on"
+    home.delete(f"/v1/sources/{ID}")
+    assert setup_source(home)["status"] == "off"
+
+
+def test_it_cant_share_its_id_with_a_connector_from_the_config(real_settings):
+    custom = ConnectorSettings(add=(ConnectorEntry(id=ID, name="Mail tools", does="Read mail", url="https://mail.example.test/mcp"),))
+    with pytest.raises(ValueError, match="con_outlook"):
+        dataclasses.replace(outlook_settings(real_settings), connectors=custom)
+    dataclasses.replace(real_settings, connectors=custom)  # without [outlook], the custom one keeps its id
+
+
 def test_it_can_never_be_allowed_to_change_things(home, ms):
     assert home.post(f"/v1/sources/{ID}/connect", json={"allow_changes": True}).status_code == 409
     assert home.patch(f"/v1/sources/{ID}", json={"mode": "ask"}).status_code == 409
@@ -168,7 +188,7 @@ def test_the_tokens_are_with_the_other_secrets_and_only_the_server_can_read_them
     data = home.app.state.june.settings.server.data_dir
     assert not any(ID in p.name for p in (data / "connectors").glob("*")) if (data / "connectors").exists() else True
     kept = json.loads(path.read_text())
-    assert kept["refresh_token"] in ms.issued and (kept["tenant"], kept["user"]) == (TENANT, USER)
+    assert kept["refresh_token"] in ms.issued and (kept["tenant"], kept["user"]) == (TENANT, subject(USER))
 
 
 def test_june_never_has_a_client_secret(home, ms):
@@ -219,9 +239,9 @@ def test_after_the_first_sign_in_the_tenant_is_pinned_and_another_account_is_ref
     ms.user = OTHER_USER  # someone else in the same tenant
     assert come_back(home, ms.sign_in(url)).status_code == 204
     kept = json.loads(vault_file(home).read_text())
-    assert (kept["tenant"], kept["user"]) == (TENANT, USER) and kept["sign_in"] == json.loads(before)["sign_in"]
+    assert (kept["tenant"], kept["user"]) == (TENANT, subject(USER)) and kept["sign_in"] == json.loads(before)["sign_in"]
     assert "another account" in source(home)["detail"]
-    ms.user, ms.tenant = USER, OTHER_TENANT  # the same object id in another tenant is someone else too
+    ms.user, ms.tenant = USER, OTHER_TENANT  # the same user id in another tenant is someone else too
     assert come_back(home, ms.sign_in(begin(home))).status_code == 204
     assert json.loads(vault_file(home).read_text())["tenant"] == TENANT
 
@@ -272,7 +292,7 @@ def test_nothing_identifying_reaches_a_log(home, ms, caplog):
     state.outlook.status = "error"
     come_back(home, ms.sign_in(begin(home)))
     written = caplog.text + "".join(p.read_text() for p in state.settings.server.data_dir.glob("*.jsonl"))
-    for secret in (*ms.issued, TENANT, USER, OTHER_USER):
+    for secret in (*ms.issued, TENANT, USER, OTHER_USER, subject(USER), subject(OTHER_USER)):
         assert secret not in written
     assert "AADSTS700082" in caplog.text  # what went wrong is still said
 
@@ -295,12 +315,13 @@ class Clock:
 def account(real_settings, ms, tmp_path):
     """An Outlook signed in and approved, with no app around it."""
     times = Clock()
-    outlook = Outlook(outlook_settings(real_settings), tmp_path, transport=ms.transport, now=times.now, wall=times.time)
+    settings = outlook_settings(real_settings)
+    outlook = Outlook(settings, tmp_path, transport=ms.transport, now=times.now, wall=times.time)
     url = asyncio.run(outlook.connect("dev-a")).url
     back = ms.sign_in(url)
     assert asyncio.run(outlook.take_code(back["state"], back["code"], None, "dev-a"))
     asyncio.run(outlook.approve())
-    outlook.times = times
+    outlook.times, outlook.restart_settings = times, settings
     return outlook
 
 
@@ -381,6 +402,74 @@ def test_microsoft_being_down_is_not_a_sign_out(account, ms):
     assert ms.refreshes == 1
 
 
+def test_a_refresh_keeps_a_label_changed_while_it_waited(account, ms):
+    account.times.wall += 3600
+
+    async def go():
+        ms.hold, ms.waiting = asyncio.Event(), asyncio.Event()
+        refresh = asyncio.create_task(account.access_token())
+        await ms.waiting.wait()
+        account.set_label("Day job")
+        ms.hold.set()
+        return await refresh
+
+    assert asyncio.run(go())
+    assert account.vault.load().label == "Day job"
+
+
+def test_a_disconnect_while_a_refresh_waits_on_microsoft_keeps_nothing(account, ms):
+    account.times.wall += 3600
+
+    async def go():
+        ms.hold, ms.waiting = asyncio.Event(), asyncio.Event()
+        refresh = asyncio.create_task(account.access_token())
+        await ms.waiting.wait()
+        await account.disconnect(False)
+        ms.hold.set()
+        with pytest.raises(SignedOut):
+            await refresh
+
+    asyncio.run(go())
+    assert not account.vault.path.exists() and (account.status, account.approved) == ("off", False)
+    restarted = Outlook(account.restart_settings, account.vault.path.parent.parent, transport=ms.transport)
+    assert restarted.status == "off"
+
+
+def test_a_disconnect_while_a_failed_refresh_waits_leaves_it_off(account, ms):
+    account.times.wall += 3600
+    ms.fail_next("invalid_grant", 700082)
+
+    async def go():
+        ms.hold, ms.waiting = asyncio.Event(), asyncio.Event()
+        refresh = asyncio.create_task(account.access_token())
+        await ms.waiting.wait()
+        await account.disconnect(False)
+        ms.hold.set()
+        with pytest.raises(SignedOut):
+            await refresh
+
+    asyncio.run(go())
+    assert (account.status, account.detail) == ("off", None) and not account.vault.path.exists()
+
+
+def test_a_disconnect_while_the_code_is_traded_keeps_nothing(real_settings, ms, tmp_path):
+    outlook = Outlook(outlook_settings(real_settings), tmp_path, transport=ms.transport)
+    asked = []
+    outlook.ask_to_connect = asked.append
+
+    async def go():
+        back = ms.sign_in((await outlook.connect("dev-a")).url)
+        ms.hold, ms.waiting = asyncio.Event(), asyncio.Event()
+        trade = asyncio.create_task(outlook.take_code(back["state"], back["code"], None, "dev-a"))
+        await ms.waiting.wait()
+        await outlook.disconnect(False)
+        ms.hold.set()
+        assert await trade
+
+    asyncio.run(go())
+    assert outlook.vault.load() is None and not outlook.vault.path.exists() and outlook.status == "off" and not asked
+
+
 def test_a_refresh_that_comes_back_as_someone_else_is_refused(account, ms):
     account.times.wall += 3600
     for token in list(ms.refresh_tokens):
@@ -409,6 +498,11 @@ def test_requests_go_to_microsofts_sign_in_host_and_nowhere_else():
     for elsewhere in ("https://elsewhere.example.test/x", "http://login.microsoftonline.com/x", "https://login.microsoftonline.com:8443/x"):
         with pytest.raises(ForeignHost):
             asyncio.run(ask(elsewhere))
+
+
+def test_the_user_is_pinned_by_sub_since_june_doesnt_ask_for_profile(account, ms):
+    assert "profile" not in SCOPES and "profile" not in ms.authorized[-1]["scope"].split()  # so Microsoft sends no oid
+    assert account.vault.load().user == subject(USER)
 
 
 def test_the_scopes_are_reading_only():
