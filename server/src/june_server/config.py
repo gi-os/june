@@ -109,6 +109,8 @@ class ActionSettings:
     # Whether June may put a card saved in the password manager into a checkout. Off, she
     # hands checkout to you in the browser. On, she still needs both caps above.
     pay_with_saved_card: bool = False
+    # The one currency the server counts money in (the caps above, and the limits in Autonomy). An ISO code.
+    currency: str = "USD"
 
 
 @dataclass(frozen=True)
@@ -258,6 +260,20 @@ class WorkerSettings:
     cloud_daily_tokens: int = 20_000  # on a Claude brain, the most background work may use in a day
 
 
+@dataclass(frozen=True)
+class BudgetSettings:
+    """What chat, Desk tasks and calls may use in a day when the brain is a cloud model (``[brain] provider = "claude"``).
+
+    Counted in tokens (what Claude says a call used: what went in, new cache entries and what came out), per
+    local day. 0 turns a budget off. Background work has its own, ``[worker] cloud_daily_tokens``. A model at
+    home has none of these: nothing is counted and nothing is refused.
+    """
+
+    chat_daily_tokens: int = 400_000
+    tasks_daily_tokens: int = 1_000_000
+    calls_daily_tokens: int = 150_000
+
+
 def _quiet_hours(value) -> str:
     """"HH:MM-HH:MM" or empty, checked, so a typo stops the server at startup instead of being ignored."""
     text = str(value).strip()
@@ -284,6 +300,7 @@ class Settings:
     meeting_services: tuple[MeetingServiceSettings, ...] = ()
     checkins: CheckinSettings = field(default_factory=CheckinSettings)
     worker: WorkerSettings = field(default_factory=WorkerSettings)
+    budgets: BudgetSettings = field(default_factory=BudgetSettings)
 
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
@@ -335,6 +352,21 @@ def _switch(value) -> bool:
     return value
 
 
+def _currency(value) -> str:
+    """An ISO currency code such as "USD", checked, so a typo stops the server at startup."""
+    text = str(value).strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", text):
+        raise ValueError('[actions] currency is a three-letter code such as "USD"')
+    return text
+
+
+def _tokens(value) -> int:
+    """A token budget: a whole number of 0 or more (0 turns it off)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("a budget is a whole number of tokens, 0 or more (0 turns it off)")
+    return value
+
+
 def _section(cls, table: dict, **converters):
     """Build a settings dataclass from a TOML table, ignoring unknown keys."""
     known = {name for name in cls.__dataclass_fields__}
@@ -367,7 +399,7 @@ def load_settings(path: Path | None = None) -> Settings:
         claude=_section(ClaudeSettings, raw.get("claude", {}), api_key_env=str, api_key_file=str),
         mcp=_mcp(raw.get("mcp", {})),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
-        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch),
+        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch, currency=_currency),
         meeting_services=tuple(
             _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])
         ),
@@ -381,6 +413,7 @@ def load_settings(path: Path | None = None) -> Settings:
             start=_time_of_day,
             end=_time_of_day,
         ),
+        budgets=_section(BudgetSettings, raw.get("budgets", {}), chat_daily_tokens=_tokens, tasks_daily_tokens=_tokens, calls_daily_tokens=_tokens),
         worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours, cloud_daily_tokens=int),
         source=path,
     )

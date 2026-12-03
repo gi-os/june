@@ -35,6 +35,7 @@ import httpx2
 from PIL import Image, ImageOps
 
 from .brain import ModelError
+from .budgets import PURPOSE, tokens_in
 from .voice import Hit, explain
 from .zones import HeldKey
 
@@ -312,6 +313,9 @@ class ClaudeBrain:
             # A proxy or another server in front of the API may refuse the newer fields: only the
             # official address gets them unless a caller says so.
             official = self._client.base_url.host == OFFICIAL_HOST
+        # Counts what chat, tasks and calls use against their daily budgets (budgets.py). The server attaches it only
+        # when it runs on Claude; without one nothing is counted or refused.
+        self.meter = None
         self.eager_tools = official if eager_tools is None else eager_tools
         self.fallbacks = official if fallbacks is None else fallbacks
 
@@ -343,6 +347,17 @@ class ClaudeBrain:
     def _open(self, body: dict):
         return (self._client.beta if self.fallbacks else self._client).messages.stream(**body)
 
+    # --- the daily budgets (budgets.py) ---
+
+    def _within_budget(self) -> None:
+        """Refuse the call, with when it resets, when the budget for what this is for (chat, a task, a call) is used up."""
+        if self.meter is not None:
+            self.meter.check(PURPOSE.get())
+
+    def _count(self, final) -> None:
+        if self.meter is not None:
+            self.meter.spend(PURPOSE.get(), tokens_in(getattr(final, "usage", None)))
+
     # --- the answer ---
 
     async def turn(
@@ -351,6 +366,7 @@ class ClaudeBrain:
         """One turn, streamed: ``("text", piece)`` as Claude writes, then ``("message", {...})``
         with the whole text and any tool calls."""
         body = self._request(messages, tools, choice, max_tokens)
+        self._within_budget()
         stopped = False
         try:
             async with self._open(body) as stream:
@@ -362,6 +378,7 @@ class ClaudeBrain:
                 final = await stream.get_final_message()
         except (anthropic.AnthropicError, ValueError) as problem:
             raise self._problem(problem) from None
+        self._count(final)
         if not stopped:
             raise ModelError("Claude's answer was cut off.")  # a tool input that stopped halfway can still look complete
         yield "message", self._assemble(final, tools)
@@ -371,6 +388,7 @@ class ClaudeBrain:
     ) -> dict:
         """One turn, not shown as it goes: Claude's message, which may ask for tools."""
         body = self._request(messages, tools, choice, max_tokens)
+        self._within_budget()
         stopped = False
         try:
             async with self._open(body) as stream:
@@ -380,6 +398,7 @@ class ClaudeBrain:
                 final = await stream.get_final_message()
         except (anthropic.AnthropicError, ValueError) as problem:
             raise self._problem(problem) from None
+        self._count(final)
         if not stopped:
             raise ModelError("Claude's answer was cut off.")
         return self._assemble(final, tools)

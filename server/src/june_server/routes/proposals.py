@@ -81,6 +81,9 @@ def vetting(request: Request, state: State, body, device: dict | None):
         if kind not in intents.WHILE_PAUSED and sentinel_of(request, state).paused:
             raise ApiError(409, "paused", "June is paused. Resume her first.")
         approval = signing.check(proposal, body, device, devices, always_signed=state.proposals.always_signed(proposal.id))
+        if kind in intents.MONEY and approval.grant != "once" and sentinel_of(request, state).just_do_it() is None:
+            # Autonomy: grants may spend only up to the daily Just do it limit. With none set, a money grant is refused.
+            raise ApiError(422, "invalid_request", "grant: a grant for money needs a daily Just do it limit. Set one in Autonomy first.")
         may_spend(request, state, proposal)
         return approval
 

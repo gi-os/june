@@ -300,7 +300,7 @@ def test_privacy_on_a_claude_server(on_claude):
     refused = fails(on_claude.patch("/v1/settings/privacy", json={"cloud": "never", "never_send": ["mail"]}), 409, "conflict")
     assert refused["error"]["message"] == "June runs on Claude on this server"
     after = on_claude.get("/v1/settings/privacy").json()
-    assert after["cloud"] == "allowed" and "mail" not in after["never_send"]  # nothing of that patch applied
+    assert after["cloud"] == "allowed" and after["never_send"] == ["mail", "messages", "health", "money", "location"]  # nothing of that patch applied
     changed = ok(on_claude.patch("/v1/settings/privacy", json={"never_send": ["mail", "money"]}), contract.PRIVACY)
     assert changed["never_send"] == ["mail", "money"]
     assert ok(on_claude.patch("/v1/settings/privacy", json={"cloud": "ask"}), contract.PRIVACY)["cloud"] == "allowed"

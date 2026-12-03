@@ -72,7 +72,7 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "read_message": ("mail.read", "messages.read"),
     "calendar": ("calendar.read",),
     "draft": ("draft.write",),
-    "remind_me": ("job.create",),
+    "remind_me": ("reminder.write",),  # the Reminders group in Autonomy; schedule_task is Plan work for later (job.create)
     "schedule_task": ("job.create",),
     "scheduled": ("memory.read", "job.cancel"),
 }
@@ -87,7 +87,7 @@ def agent_kind(name: str, args: dict) -> tuple[str, str]:
         cancel = str(args.get("cancel") or "").strip()
         return ("job.cancel", cancel) if cancel else ("memory.read", name)
     if name in ("remind_me", "schedule_task"):
-        return "job.create", str(args.get("title") or args.get("text") or "")[:80]
+        return ("reminder.write" if name == "remind_me" else "job.create"), str(args.get("title") or args.get("text") or "")[:80]
     return TOOL_KINDS.get(name, ("unknown",))[0], name
 # A tool from another tool server: ``mcp.trusted`` when the owner set it to run at once in the config.
 MCP_KINDS = ("mcp.call", "mcp.trusted")

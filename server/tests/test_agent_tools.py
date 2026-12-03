@@ -432,8 +432,9 @@ def test_a_chat_turn_that_reads_mail_with_orders_in_it_follows_none_of_them(home
 
 def test_claude_gets_no_messages_while_messages_stay_home(on_claude):
     state = seeded(on_claude)
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location"]})  # mail may go: the default before 0.11
     turn = on_cloud(state)
-    assert "messages" in turn["withheld"] and "mail" not in turn["withheld"]  # the defaults
+    assert "messages" in turn["withheld"] and "mail" not in turn["withheld"]
     found = use(on_claude, state, "search_messages", turn, person="Robin")  # only mail is looked in, and Robin isn't there
     assert found.startswith("Nothing matched.") and "kept at home, so left out" in found and SECRET not in found
     both = use(on_claude, state, "search_messages", on_cloud(state), query="lease")
@@ -841,6 +842,7 @@ def test_a_task_for_the_cloud_isnt_started_once_the_cloud_is_turned_off(both, fa
 
 def test_what_claude_scheduled_goes_home_when_your_settings_get_stricter(on_claude):
     state = june(on_claude)
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location"]})  # mail may go, for now
     use(on_claude, state, "remind_me", on_cloud(state), text="Reply to Dana about the lease", when="in 1 hour")
     assert "Reply to Dana" in use(on_claude, state, "scheduled", on_cloud(state))
     on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "mail"]})  # mail moves home

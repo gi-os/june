@@ -102,6 +102,8 @@ from .agent_tools import AgentTools
 from .checkins import Checkins
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file
+from .budgets import FILE as BUDGETS_FILE
+from .budgets import Budgets, metered
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
 from .grants import Grants
 from .importer import Importer, clean, clean_fact
@@ -257,6 +259,8 @@ class State:
         # it, chat answers with the canned sample replies.
         gpu = settings.gpu
         self.on_claude = settings.brain.provider == "claude"
+        # Daily token budgets for chat, tasks and calls: on a Claude brain only (budgets.py).
+        self.budgets = Budgets(settings.server.data_dir / BUDGETS_FILE if self.real else None, settings.budgets)
         self.claude_problem: str | None = None  # why Claude can't be used right now, in a plain sentence
         self._claude: dict[tuple, ClaudeBrain] = {}
         self._local = None if self.on_claude or not gpu.base_url else LocalModel(gpu.base_url, gpu.main_model)
@@ -301,6 +305,7 @@ class State:
             on_claude=self.on_claude,
             path=settings.server.data_dir / "privacy.json" if self.real else None,
             spaces_file=settings.server.data_dir / "spaces.json",
+            set_up_before=(settings.server.data_dir / "devices.json").exists(),  # in use before mail joined the default never-send list
         )
         self.services = MeetingServices(
             settings.meeting_services,
@@ -536,6 +541,7 @@ class State:
         brain = self._claude.get((model, effort, think))
         if brain is None or not brain.uses_key(key):
             brain = self._claude[(model, effort, think)] = ClaudeBrain(key, model, effort=effort, think=think)
+        brain.meter = self.budgets if self.on_claude else None  # a home server's Claude (an agent you pick) is never capped here
         return brain
 
     @property
@@ -741,6 +747,7 @@ class State:
         return [*TOOLS, *await self.mcp.definitions()] if self.mcp.enabled else TOOLS
 
     @interactive
+    @metered("chat")
     async def think(
         self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False,
         acting: Acting | None = None, request: str | None = None,
@@ -2213,6 +2220,7 @@ class State:
         return self._fast
 
     @interactive
+    @metered("calls")
     async def call_words(self, text: str, history: list | None = None):
         """June's spoken answer, in pieces as the fast model writes them.
 
@@ -2300,6 +2308,7 @@ class State:
         self.worker.task_started(task.id, agent.id, title, prompt, trigger=trigger, source=source)
         return task
 
+    @metered("tasks")
     async def _work_on(
         self, run, brain: LocalModel | ClaudeBrain, title: str, prompt: str, *, trigger: str = "you", source: str = "",
     ) -> None:
