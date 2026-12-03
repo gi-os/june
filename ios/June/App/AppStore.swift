@@ -83,6 +83,8 @@ final class AppStore {
     var activityRoute = UserDefaults.standard.bool(forKey: "JuneActivity")
     /// The notification settings, showing as a sheet. Settings shows the same screen as a row. `-JuneNotifications YES` opens it on launch.
     var notificationSettingsRoute = UserDefaults.standard.bool(forKey: "JuneNotifications")
+    /// June's gate or What June Does On Her Own, opened from a link (`june://gate`, `june://settings/autonomy`).
+    var gateRoute: GateRoute?
     /// Set once a phone is paired: the app offers notifications when the person is back on the main screen.
     var notificationOfferPending = false
     /// A notification tapped while a wiki page or a draft is open. It waits, so unsaved text isn't thrown away.
@@ -672,6 +674,8 @@ final class AppStore {
         case .activity: openActivity()
         case .connect(let id): onConnect?(id)
         case .notificationSettings: openSettings("notifications")
+        case .autonomySettings: openGate(.autonomy)
+        case .gate: openGate(.gate)
         case .meeting(let id): meetingRoute = id
         case .screen(let tab, let detail):
             self.tab = tab
