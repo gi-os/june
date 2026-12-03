@@ -25,13 +25,17 @@ read-only basics still run here. ``where`` says which, and the gate's command ha
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 import logging
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from . import sandbox
@@ -40,6 +44,56 @@ from .config import DEFAULT_GIT_COMMIT_EMAIL
 log = logging.getLogger("june.commands")
 
 TIMEOUT_SECONDS = 60
+GRACE_SECONDS = 2.0  # a command told to stop has this long to end by itself before it is killed
+
+
+def end_group(child: subprocess.Popen, grace: float = GRACE_SECONDS) -> None:
+    """End a command and everything it started: ``child`` leads its own process group (``start_new_session``), so the whole
+    group is sent SIGTERM, then, if any of it is still there after ``grace`` seconds, SIGKILL. A program that starts itself
+    in a session of its own (``setsid``) is outside the group and is not reached."""
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return  # nothing left in the group
+    try:
+        child.wait(timeout=grace)  # the leader may end by itself within the grace time
+    except subprocess.TimeoutExpired:
+        pass
+    # Whether or not it did, something it started may still be there: the group gets the signal that can't be ignored.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(child.pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=5)
+
+
+# The stop handle of the command the caller is running now. ``gate.command`` sets it around the worker thread (a thread started
+# with ``asyncio.to_thread`` takes the caller's context), so ``run`` needs no extra argument from the code that calls it.
+CURRENT_STOP: contextvars.ContextVar["StopHandle | None"] = contextvars.ContextVar("june_command_stop", default=None)
+
+
+class StopHandle:
+    """How another thread ends a command that ``Commands.run`` started (or is about to start): the run attaches its process,
+    ``stop`` ends it (the group, with a short grace time, then a kill) and returns once it has ended. A stop that comes
+    before the process exists ends it the moment it does."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._child: subprocess.Popen | None = None
+        self.stopped = False
+
+    def attach(self, child: subprocess.Popen) -> None:
+        with self._lock:
+            self._child = child
+            stopped = self.stopped
+        if stopped:
+            end_group(child)
+
+    def stop(self) -> None:
+        with self._lock:
+            self.stopped = True
+            child = self._child
+        if child is not None:
+            end_group(child)
 MOST_OUTPUT = 4000
 
 # Read-only basics that run without asking.
@@ -247,7 +301,7 @@ class Commands:
             output = "…" + output[-MOST_OUTPUT:]
         return code, output
 
-    def run(self, command: str, *, shell: bool, folder: str = "", network: bool = False) -> tuple[int, str]:
+    def run(self, command: str, *, shell: bool, folder: str = "", network: bool = False, stop: StopHandle | None = None) -> tuple[int, str]:
         """Run in the workspace (or a folder in it). Returns the exit code and the output (the end of it, if long).
 
         A command that is not a read-only basic runs in the sandbox (see the top of this file).
@@ -266,9 +320,9 @@ class Commands:
             # A safe chain runs part by part, without a shell, stopping at the first that fails.
             outputs = []
             for part in self.parts(command):
-                code, output = self.run(part, shell=False, folder=folder, network=network)
+                code, output = self.run(part, shell=False, folder=folder, network=network, stop=stop)
                 outputs.append(output)
-                if code != 0:
+                if code != 0 or (stop is not None and stop.stopped):
                     return code, "\n".join(o for o in outputs if o)
             return 0, "\n".join(o for o in outputs if o)
         argv = ["/bin/sh", "-c", command] if shell else shlex.split(command)
@@ -297,20 +351,34 @@ class Commands:
             else:
                 log.warning("No sandbox on this machine (macOS sandbox-exec or Linux bubblewrap): running unsandboxed.")
         try:
-            done = subprocess.run(
-                argv, cwd=where, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT_SECONDS
+            # Its own session, so the command and what it starts are one group that can be ended together (``end_group``).
+            child = subprocess.Popen(
+                argv, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                start_new_session=True,
             )
-        except subprocess.TimeoutExpired:
-            return 124, f"stopped after {TIMEOUT_SECONDS} s"
         except OSError as problem:
+            if private_temp is not None:
+                shutil.rmtree(private_temp, ignore_errors=True)
             return 127, str(problem)
+        stop = stop or CURRENT_STOP.get()
+        if stop is not None:
+            stop.attach(child)
+        try:
+            try:
+                out, err = child.communicate(timeout=TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                end_group(child, 0)  # out of time: the whole group goes, not only the command
+                child.communicate()
+                return 124, f"stopped after {TIMEOUT_SECONDS} s"
+            if stop is not None and stop.stopped:
+                end_group(child, 0)  # the leader may have gone with children left: they go too
         finally:
             if private_temp is not None:
                 shutil.rmtree(private_temp, ignore_errors=True)
-        output = (done.stdout + done.stderr).strip()
+        output = ((out or "") + (err or "")).strip()
         if len(output) > MOST_OUTPUT:
             output = "…" + output[-MOST_OUTPUT:]
-        return done.returncode, output
+        return child.returncode, output
 
 
 MOST_FILE = 200_000

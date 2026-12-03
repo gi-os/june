@@ -1,0 +1,165 @@
+"""Stopping a task ends the command it is running: the command and what it started, after a short grace time, then a kill."""
+
+import asyncio
+import contextlib
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from june_server import gate, sandbox
+from june_server.commands import Commands, StopHandle
+from june_server.grants import Grants
+from june_server.sentinel import Sentinel
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    monkeypatch.setenv(sandbox.OFF_VARIABLE, "off")  # these tests are about the process, not the sandbox around it
+    workspace = tmp_path / "data" / "workspace"
+    workspace.mkdir(parents=True)
+    return Commands(workspace, data_dir=tmp_path / "data")
+
+
+def alive(pid: int) -> bool:
+    """Whether a process is still running (a zombie waiting to be collected is not)."""
+    for _ in range(20):
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        if not state or state.startswith("Z"):
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def wait_for(path: Path, seconds: float = 10) -> str:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if path.exists() and path.read_text().strip():
+            return path.read_text().strip()
+        time.sleep(0.02)
+    raise AssertionError(f"{path.name} never came")
+
+
+def run_in_thread(rig, line, stop):
+    out = {}
+    thread = threading.Thread(target=lambda: out.update(result=rig.run(line, shell=True, stop=stop)))
+    thread.start()
+    return thread, out
+
+
+def test_stopping_ends_a_command_that_would_run_for_a_minute(rig):
+    pids = rig.workspace / "pid"
+    stop = StopHandle()
+    thread, out = run_in_thread(rig, f"echo $$ > pid; sleep 60", stop)
+    pid = int(wait_for(pids))
+    began = time.monotonic()
+    stop.stop()
+    thread.join(10)
+    assert not thread.is_alive() and time.monotonic() - began < 5
+    assert out["result"][0] != 0 and not alive(pid)
+
+
+def test_stopping_ends_what_the_command_started_too(rig):
+    stop = StopHandle()
+    thread, out = run_in_thread(rig, "sleep 60 & echo $! > child; echo $$ > pid; wait", stop)
+    child, pid = int(wait_for(rig.workspace / "child")), int(wait_for(rig.workspace / "pid"))
+    stop.stop()
+    thread.join(10)
+    assert not alive(pid) and not alive(child)
+
+
+def test_a_command_that_ignores_the_polite_stop_is_killed_after_the_grace_time(rig):
+    stop = StopHandle()
+    thread, out = run_in_thread(rig, "trap '' TERM; echo $$ > pid; sleep 60 & wait", stop)  # TERM is ignored here and in its child
+    pid = int(wait_for(rig.workspace / "pid"))
+    began = time.monotonic()
+    stop.stop()
+    thread.join(15)
+    took = time.monotonic() - began
+    assert not thread.is_alive() and not alive(pid) and 1.5 < took < 8  # it was given the grace time first
+
+
+def test_a_stop_that_comes_before_the_command_has_started_ends_it_as_it_starts(rig):
+    stop = StopHandle()
+    stop.stop()
+    code, output = rig.run("echo hi > ran; sleep 60", shell=True, stop=stop)
+    assert code != 0  # ended at once, not after a minute
+
+
+def test_the_time_limit_ends_the_group_too(rig, monkeypatch):
+    from june_server import commands
+
+    monkeypatch.setattr(commands, "TIMEOUT_SECONDS", 1)
+    code, output = rig.run("sleep 60 & echo $! > child; wait", shell=True)
+    assert code == 124 and "stopped after 1 s" in output
+    assert not alive(int(wait_for(rig.workspace / "child")))
+
+
+def test_a_command_that_finishes_is_as_before(rig):
+    assert rig.run("echo hello && echo there >&2", shell=True) == (0, "hello\nthere")
+    assert rig.run("exit 3", shell=True)[0] == 3
+    assert rig.run("echo hi", shell=True, stop=StopHandle()) == (0, "hi")
+
+
+needs_sandbox = pytest.mark.skipif(sandbox.backend() is None, reason="needs macOS sandbox-exec or Linux bubblewrap that can start here")
+
+
+@needs_sandbox
+def test_a_sandboxed_command_is_ended_with_its_wrapper_and_children(tmp_path, monkeypatch):
+    monkeypatch.delenv(sandbox.OFF_VARIABLE, raising=False)
+    workspace = tmp_path / "data" / "workspace"
+    workspace.mkdir(parents=True)
+    commands = Commands(workspace, data_dir=tmp_path / "data")
+    stop = StopHandle()
+    thread, out = run_in_thread(commands, "sleep 60 & echo $! > child; wait", stop)
+    child = int(wait_for(workspace / "child"))
+    stop.stop()
+    thread.join(15)
+    assert not thread.is_alive() and not alive(child)
+
+
+def test_the_gate_waits_for_the_command_to_end_when_the_task_is_cancelled_and_records_it(tmp_path, rig):
+    sentinel = Sentinel(tmp_path / "gate")
+    door = gate.Gate(sentinel, Grants(tmp_path / "grants.json", just_do_it=sentinel.just_do_it, note=sentinel.admin))
+    hand = gate.command(rig, "echo $$ > pid; sleep 60", shell=True)
+
+    async def go():
+        decision = await door.check("command.run", "sleep 60", "a long command")
+        task = asyncio.create_task(door.do(decision, hand, target="sleep 60", approval="task"))
+        await asyncio.to_thread(wait_for, rig.workspace / "pid")
+        pid = int((rig.workspace / "pid").read_text())
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not alive(pid)  # the cancellation only went on once the command was gone
+        return pid
+
+    asyncio.run(go())
+    results = [line for line in sentinel.tail(20) if line.get("ev") == "result" and line.get("kind") == "command.run"]
+    assert [line["result"] for line in results] == ["cancelled"]  # what the gate's log says about a command that was stopped
+
+
+def test_a_second_cancel_while_waiting_still_leaves_no_command_running(tmp_path, rig):
+    sentinel = Sentinel(tmp_path / "gate")
+    door = gate.Gate(sentinel, Grants(tmp_path / "grants.json", just_do_it=sentinel.just_do_it, note=sentinel.admin))
+    hand = gate.command(rig, "trap '' TERM; echo $$ > pid; sleep 60 & wait", shell=True)
+
+    async def go():
+        decision = await door.check("command.run", "x", "a long command")
+        task = asyncio.create_task(door.do(decision, hand, target="x", approval="task"))
+        await asyncio.to_thread(wait_for, rig.workspace / "pid")
+        pid = int((rig.workspace / "pid").read_text())
+        task.cancel()
+        await asyncio.sleep(0.2)
+        task.cancel()  # cancelled again while it waits for the grace time
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        end = time.monotonic() + 10
+        while alive(pid) and time.monotonic() < end:
+            await asyncio.sleep(0.1)  # the thread that ends it isn't the task's to drop
+        return pid
+
+    assert not alive(asyncio.run(go()))
