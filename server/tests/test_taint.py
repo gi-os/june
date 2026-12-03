@@ -15,6 +15,8 @@ from june_server import state as state_module
 from june_server.brain import HISTORY_TURNS
 from june_server.config import GpuSettings, ServerSettings, Settings, YouSettings
 from june_server.importer import clean_fact
+from june_server.memory import review
+from june_server.memory.held import HeldFacts, held_path
 from june_server.memory.pagefile import Fact, Source
 from june_server.models import Message, iso
 from june_server.state import State
@@ -168,6 +170,28 @@ def test_a_wiki_fact_from_mail_taints_the_turn_that_recalls_it_and_the_owners_ow
     june.brain.use("write_file", path="garden.md", content="north bed")
     reply, _ = chat(june, "plan my garden tomatoes")
     assert not reply.proposals and wrote(june, "garden.md")
+
+
+def test_a_fact_from_a_first_time_sender_is_in_no_prompt_while_it_waits_and_taints_once_kept(june):
+    """Mail from someone the owner never wrote to holds its facts for review (``memory/held.py``). While one waits it
+    is on no page, so no prompt holds it; kept, it is filed as outside text and the turn that recalls it is tainted."""
+    held = HeldFacts(held_path(june.settings.server.data_dir / "mine"))
+    source = Source(kind="mail", id="src_" + secrets.token_hex(8), title="Saturday?")
+    june.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
+    held.hold("mail:t1", [("Corner Cafe", "place", "Corner Cafe has the table booked for Saturday", clock.today(), source, clock.now())])
+    june.brain.use("write_file", path="cafe.md", content="Saturday")
+    reply, _ = chat(june, "when is the corner cafe table booked")
+    assert not reply.proposals and wrote(june, "cafe.md")  # waiting: nothing outside reached the turn
+
+    [item] = review.waiting(june.mine.store.pages(), held.all())
+    review._decide(june.mine.store, item, "keep", held)
+    june.mine.index.rebuild(june.mine.store.pages(), june.mine.store.head())
+    [kept] = june.mine.store.find("Corner Cafe").facts
+    assert (kept.origin, kept.kept) == ("outside", True) and fact_outside(kept)
+    june.messages.clear()  # a fresh conversation, so only the recalled fact can taint it
+    june.brain.use("write_file", path="cafe-again.md", content="Saturday")
+    reply, _ = chat(june, "when is the corner cafe table booked")
+    assert reply.proposals and not wrote(june, "cafe-again.md")
 
 
 def test_which_facts_are_outside_text():
