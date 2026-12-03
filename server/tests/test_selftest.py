@@ -279,35 +279,8 @@ def test_the_turn_runs_a_tool_raises_a_card_and_runs_it_when_approved():
     assert steps[: len(STEPS)] == STEPS, line.text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="An approved command in chat never wakes June (state.py _run_command has no _carry_on). "
-    "The wake fix makes this pass: whoever merges second removes this mark.",
-)
 def test_the_turn_passes_when_june_carries_on_after_the_approval():
-    line, steps = turn()
-    assert line.state == "ok" and steps == [*STEPS, "carried on"], line.text
-
-
-def test_the_turn_passes_once_june_carries_on_after_the_approval(monkeypatch):
-    """What the wake fix does, done here by hand: the approved command wakes June when it ends."""
-    original = State._run_command
-
-    async def waking(self, command, why, folder="", approver=None, turn=None):
-        said = await original(self, command, why, folder, approver, turn)
-        if (proposal := said[3]) is not None:
-            action = self.proposals._actions[proposal.id]
-
-            async def run_then_wake():
-                done = await action()
-                self._carry_on("make a file")
-                return done
-
-            self.proposals._actions[proposal.id] = run_then_wake
-        return said
-
-    monkeypatch.setattr(State, "_run_command", waking)
-    line, steps = turn()
+    line, steps = turn()  # the approved command wakes June when it ends (#156)
     assert line.state == "ok" and steps == [*STEPS, "carried on"], line.text
     assert line.text.startswith("a tool, an approval, the command and June carrying on, in ")
 

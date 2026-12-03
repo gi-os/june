@@ -115,6 +115,11 @@ class View:
         return str(self.raw.get("server", {}).get("public_url", ""))
 
     @property
+    def connect_url(self) -> str:
+        """The Claude app's address: a tunnel that carries only what the app needs."""
+        return str(self.raw.get("server", {}).get("connect_url", ""))
+
+    @property
     def data_dir(self) -> Path:
         value = Path(str(self.raw.get("server", {}).get("data_dir", "data"))).expanduser()
         return value if value.is_absolute() else self.base / value

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from june_server import state as state_module
 from june_server.app import create_app
 from june_server.commands import Commands, list_files, read_file, write_file
 from june_server.config import load_settings
@@ -91,7 +92,10 @@ def test_change_my_code_comes_with_the_server(tmp_path):
     assert store.get("change-my-code").instructions == "My own way."  # June's own wins
 
 
-def test_june_reads_and_writes_files_in_chat(model_chat, fake_model):
+def test_june_reads_and_writes_files_in_chat(model_chat, fake_model, monkeypatch):
+    # A clean turn: no pages in the prompt. The sample wiki's facts came from mail and texts, which taint a turn
+    # that recalls them, and then this waits for a card (tests/test_taint.py).
+    monkeypatch.setattr(state_module, "recall", lambda *args, **kwargs: [])
     fake_model.replies += [
         call("write_file", path="june/notes/idea.md", content="# Weather card\n"),
         call("read_file", path="june/notes/idea.md"),

@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import shutil
@@ -41,7 +42,11 @@ exit 9
 """
 
 FAKE_GH = """#!/bin/sh
-printf '%s' "${FAKE_GH_OUT:-[]}"
+no_jobs='{"jobs": []}'
+case " $* " in
+  *"/jobs"*) printf '%s' "${FAKE_GH_JOBS:-$no_jobs}" ;;
+  *) printf '%s' "${FAKE_GH_OUT:-[]}" ;;
+esac
 exit "${FAKE_GH_CODE:-0}"
 """
 
@@ -370,6 +375,64 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertFails(self.check(FAKE_GH_OUT=red), "CI failed on this commit: CI")
         queued = '[{"workflowName": "CI", "status": "queued", "conclusion": ""}]'
         self.assertFails(self.check(FAKE_GH_OUT=queued), "still running")
+
+    def test_iphone_jobs_only_warn(self):
+        def ci(status, conclusion, *jobs):
+            run_ = [{"databaseId": 7, "workflowName": "CI", "status": status, "conclusion": conclusion}]
+            listed = {"jobs": [{"name": n, "status": s, "conclusion": c} for n, s, c in jobs]}
+            return {"FAKE_GH_OUT": json.dumps(run_), "FAKE_GH_JOBS": json.dumps(listed)}
+
+        server_done = ("detect", "completed", "success"), ("server", "completed", "success")
+        # the iPhone jobs are still waiting for a macOS runner: the release can go, with a warning
+        result = self.check(**ci("in_progress", "", *server_done, ("ios", "queued", ""), ("ios-ui", "queued", "")))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("the server's CI is green", result.stdout)
+        self.assertIn("iPhone jobs (ios, ios-ui)", result.stdout)
+        # an iPhone job failed: still only a warning
+        result = self.check(**ci("completed", "failure", *server_done, ("ios", "completed", "success"),
+                                 ("ios-ui", "completed", "failure")))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("iPhone jobs (ios-ui)", result.stdout)
+        # the server job failed or hasn't finished: that still stops it
+        self.assertFails(self.check(**ci("completed", "failure", ("detect", "completed", "success"),
+                                         ("server", "completed", "failure"))), "CI failed on this commit: CI / server")
+        self.assertFails(self.check(**ci("in_progress", "", ("detect", "completed", "success"),
+                                         ("server", "in_progress", ""))), "still running on this commit: CI / server")
+        # GitHub has listed only detect so far: the server job hasn't started, so it isn't green
+        self.assertFails(self.check(**ci("in_progress", "", ("detect", "completed", "success"))),
+                         "still running on this commit: CI / server")
+        # a cancelled server job isn't green either
+        self.assertFails(self.check(**ci("completed", "cancelled", ("detect", "completed", "success"),
+                                         ("server", "completed", "cancelled"))), "CI failed on this commit: CI / server")
+
+    def test_a_rerun_of_the_iphone_jobs_keeps_the_server_job_that_passed(self):
+        run_ = [{"databaseId": 9, "workflowName": "CI", "status": "completed", "conclusion": "failure"}]
+        jobs = {"jobs": [
+            {"name": "detect", "status": "completed", "conclusion": "success", "run_attempt": 1},
+            {"name": "server", "status": "completed", "conclusion": "success", "run_attempt": 1},
+            {"name": "ios-ui", "status": "completed", "conclusion": "failure", "run_attempt": 1},
+            {"name": "ios-ui", "status": "completed", "conclusion": "failure", "run_attempt": 2},
+        ]}
+        result = self.check(FAKE_GH_OUT=json.dumps(run_), FAKE_GH_JOBS=json.dumps(jobs))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("iPhone jobs (ios-ui)", result.stdout)
+        # and a server job rerun on a later attempt counts at that attempt
+        jobs["jobs"].append({"name": "server", "status": "completed", "conclusion": "failure", "run_attempt": 2})
+        self.assertFails(self.check(FAKE_GH_OUT=json.dumps(run_), FAKE_GH_JOBS=json.dumps(jobs)),
+                         "CI failed on this commit: CI / server")
+
+    def test_a_queued_rerun_doesnt_count_the_last_attempt(self):
+        run_ = [{"databaseId": 10, "attempt": 2, "workflowName": "CI", "status": "queued", "conclusion": ""}]
+        jobs = {"jobs": [
+            {"name": "detect", "status": "completed", "conclusion": "success", "run_attempt": 1},
+            {"name": "server", "status": "completed", "conclusion": "success", "run_attempt": 1},
+        ]}
+        self.assertFails(self.check(FAKE_GH_OUT=json.dumps(run_), FAKE_GH_JOBS=json.dumps(jobs)),
+                         "still running on this commit: CI")
+
+    def test_other_workflows_are_judged_whole(self):
+        runs = [{"databaseId": 8, "workflowName": "Privacy check", "status": "completed", "conclusion": "failure"}]
+        self.assertFails(self.check(FAKE_GH_OUT=json.dumps(runs)), "CI failed on this commit: Privacy check")
 
     def test_ci_that_cannot_be_read_only_warns(self):
         result = self.check(FAKE_GH_CODE="1")

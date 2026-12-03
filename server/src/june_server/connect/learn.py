@@ -26,7 +26,7 @@ from ..errors import ApiError
 from ..importer import clean, clean_fact
 from ..memory.pagefile import KINDS, PageFormatError
 from ..memory.pagefile import Source as PageSource
-from ..memory.store import UndoConflict, WikiError
+from ..memory.store import Removed, UndoConflict, WikiError
 from ..models import Change, iso
 
 log = logging.getLogger("june.connect")
@@ -201,7 +201,11 @@ def file_facts(mine, facts: list[tuple[str, str, str]], source: PageSource, chan
                 if any(old.text.casefold() == fact.casefold() for old in page.facts):
                     saved.skipped += 1
                     continue
-                store.add_fact(page.id, fact, source=source)
+                try:
+                    store.add_fact(page.id, fact, source=source, origin="outside")  # Claude's words, not the owner's
+                except Removed:  # the owner took these words out in the review list
+                    saved.skipped += 1
+                    continue
                 saved.facts += 1
                 saved.pages[page.title] = saved.pages.get(page.title, 0) + 1
     except (PageFormatError, WikiError) as problem:

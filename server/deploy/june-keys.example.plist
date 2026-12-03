@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Keys: June's secrets under an account of their own (server/docs/zones.md).
+     `sh server/deploy/dedicated-user.sh --zones --apply` fills in the JUNE_* words and installs it as
+     /Library/LaunchDaemons/io.github.gi-os.june-keys.plist (root:wheel 644). It starts at boot, with
+     nobody logged in, and again if it stops. It runs June's root-owned copy, which Core cannot change. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>io.github.gi-os.june-keys</string>
+  <key>UserName</key><string>JUNE_KEYS_USER</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>JUNE_LIBEXEC/venv/bin/python</string>
+    <string>-I</string>
+    <string>-m</string><string>june_keys</string>
+    <string>--config</string><string>JUNE_ETC/keys.toml</string>
+  </array>
+  <key>WorkingDirectory</key><string>JUNE_KEYS_HOME</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>JUNE_KEYS_HOME</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>BITWARDENCLI_APPDATA_DIR</key><string>JUNE_KEYS_HOME/keys/bitwarden</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+  </dict>
+  <key>Umask</key><integer>63</integer>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>JUNE_KEYS_HOME/keys/keys.out</string>
+  <key>StandardErrorPath</key><string>JUNE_KEYS_HOME/keys/keys.out</string>
+</dict>
+</plist>
