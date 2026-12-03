@@ -48,15 +48,27 @@ Rounded blob (`border-radius: 56% 44% 52% 48% / 60% 55% 45% 40%`), radial gradie
 | Learned | Water Lilies, Setting Sun | One pebble per night, June's note, how often June sounded like a bot, changes with Undo or Roll back |
 | Call | Water Lilies, Setting Sun (dimmed) | Breathing pebble, captions, wiki card with an action, Mute, Audio, Captions, End |
 | Desk (wide layouts only) | Water Lilies | Tasks, agent picker, steps, approval, changes |
+| Apps | none (paper) | The apps June made, from Map's Apps button or `june://apps`. Each app is drawn from blocks (see Apps below) |
 
 ## Navigation
 
 Use the system's own bars and let iOS place them. No custom tab pill, sidebar or index tabs.
 
 - **Tabs:** a `TabView` with Today, Days, Chat, Map and Learned. Desk joins only on wide layouts. Every tab has an SF Symbol and its name.
-- **Toolbar:** buttons that act on a screen go in `.toolbar`: Settings on Today, previous and next day on Days, attach, call, search and the model menu on Chat, show everything and search on Map, New task on Desk. The navigation bar background is hidden so the painting shows; titles stay in the content, in serif.
+- **Toolbar:** buttons that act on a screen go in `.toolbar`: Settings on Today, previous and next day on Days, attach, call, search and the model menu on Chat, Apps, show everything and search on Map, New task on Desk. The navigation bar background is hidden so the painting shows; titles stay in the content, in serif.
 - **Bottom bars:** the ask bar, Chat's composer and Map's search sit in `safeAreaBar(edge: .bottom)`, above the tab bar.
 - **Full screen:** a call covers everything, with no tab bar or toolbar.
+
+## Apps
+
+Apps are made by June, so they are drawn in June's own design and never as a web page. The server sends blocks (contract 0.9); the phone has one native view for each type and skips a type it doesn't know.
+
+- **Page:** paper background, content in one column up to 680 pt wide, a pebble and "Updated" line at the top. The app's title is the navigation title. The menu has Refresh and Delete App (which asks first).
+- **Blocks:** `heading` and `text` as in the other screens. `stats` are paper cards (side by side, one under another at large type sizes). `progress` is a bar tinted by tone. `list`, `table`, `chart` and `form` sit on paper cards. `buttons` are pills; a destructive one asks first. `divider` is a hairline.
+- **Tones:** neutral is pebble blue, good is sage, warn is ochre, bad is clay. Text uses the darker ink of each color, and a tone is also spoken ("warning", "problem") so it never depends on color.
+- **Forms:** the right keyboard for each kind (decimal pad for money and number), a date picker, a menu for choices and a switch. A missing required field or a `422` puts its message under that field.
+- **Feedback:** pull down to refresh. A line over the page says when the app could not run. A short note shows what an action did.
+- **Charts:** Swift Charts, with an audio graph and a spoken summary for VoiceOver.
 
 ## Safe areas and iPhone Duo
 

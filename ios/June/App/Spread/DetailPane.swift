@@ -26,6 +26,7 @@ struct DetailPane: View {
         case .money: MoneyView()
         case .browser: BrowserView()
         case .reminders: RemindersView()
+        case .apps(let route): AppsView(opening: route.app)
         case .wiki(let id): WikiPageView(pageID: id).id("wiki-\(id)")
         case .task(let id):
             NavigationStack {

@@ -33,6 +33,11 @@ enum JuneTab: String, CaseIterable, Identifiable {
 }
 
 struct WikiRoute: Identifiable, Hashable { let id: String }
+/// The Apps screen: the list, or one app that a link opened.
+struct AppsRoute: Identifiable, Hashable {
+    var app: String?
+    var id: String { app ?? "" }
+}
 struct DraftRoute: Identifiable, Hashable { let id: String; var text: String }
 
 /// What the right page of the spread shows (and what a phone shows as a sheet).
@@ -42,6 +47,7 @@ enum DetailRoute: Equatable {
     case money
     case browser
     case reminders
+    case apps(AppsRoute)
     case wiki(String)
     case task(String)
 }
@@ -75,6 +81,9 @@ final class AppStore {
     var browserRoute = false
     /// The Reminders screen showing as a sheet or on the right page.
     var remindersRoute = false
+    /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
+    var appsRoute: AppsRoute?
+    let launchAppID = UserDefaults.standard.string(forKey: "JuneApp")
     /// The Desk task showing on the right page.
     var deskTaskID: String?
     /// True while the window is wide enough for the two-page spread. RootView keeps this up to date;
@@ -150,6 +159,7 @@ final class AppStore {
         if moneyRoute { return .money }
         if browserRoute { return .browser }
         if remindersRoute { return .reminders }
+        if let route = appsRoute { return .apps(route) }
         if let page = wikiRoute { return .wiki(page.id) }
         if tab == .desk, let id = deskTaskID { return .task(id) }
         return nil
@@ -162,6 +172,7 @@ final class AppStore {
         if moneyRoute { moneyRoute = false; return }
         if browserRoute { browserRoute = false; return }
         if remindersRoute { remindersRoute = false; return }
+        if appsRoute != nil { appsRoute = nil; return }
         if wikiRoute != nil { wikiRoute = nil; return }
         deskTaskID = nil
     }
@@ -337,6 +348,7 @@ final class AppStore {
         }
         if url.host()?.lowercased() == "browser" { openBrowser(); return }
         if url.host()?.lowercased() == "reminders" { openReminders(); return }
+        if url.host()?.lowercased() == "apps" { openLink(url.absoluteString); return }
         pairingNote = nil
         showWelcome = false
         if let link = PairingLink(url: url) {
@@ -396,6 +408,7 @@ final class AppStore {
     /// Doesn't touch `loadTask`: `reload()` already replaced it with the load for the new connection.
     func resetForNewConnection() {
         proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; deskTaskID = nil; meetingRoute = nil
+        appsRoute = nil
         showDeskNotice = false
         ratings = [:]; undone = []; undoing = []
         openBoardID = nil
@@ -405,7 +418,7 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -423,7 +436,10 @@ final class AppStore {
         guard current() else { return }
         setup = loadedSetup
         Task { await sendKeysIfNeeded() }   // a phone paired without keys sends them once (contract 0.10)
-        do { let v = try await chatHistory(from: api); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
+        do {
+            let v = try await chatHistory(from: api); guard current() else { return }
+            messages = v; chatSeenUpTo = v.last?.createdAt ?? .distantPast
+        } catch { if current() { fail(error) } }
         do { let v = try await api.map().boards; guard current() else { return }; boards = v } catch { if current() { fail(error) } }
         do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
         do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
@@ -509,7 +525,20 @@ final class AppStore {
     /// On the spread the right page holds one thing at a time, so the newest pick wins: call this before setting a route.
     private func clearDetailRoutes() {
         guard isWide else { return }
-        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; wikiRoute = nil; deskTaskID = nil
+        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
+    }
+
+    /// Shows the apps June made, or one of them: a sheet on the phone, the right page on the spread.
+    func openApps(_ id: String? = nil) {
+        if showSettings { applyServerAddress() }
+        clearDetailRoutes()
+        showSettings = false
+        appsRoute = AppsRoute(app: id)
+    }
+
+    /// App ids are plain words like `app_budget`; a link with anything else in it opens the list.
+    static func isAppID(_ text: String) -> Bool {
+        !text.isEmpty && text.count <= 64 && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
     }
 
     /// Shows June's browser: a sheet on the phone, the right page on the spread. Settings closes first.
@@ -541,6 +570,10 @@ final class AppStore {
             if screen == "browser" { openBrowser(); return }
             if screen == "reminders" { openReminders(); return }
             let rest = url.pathComponents.filter { $0 != "/" }.first
+            if screen == "apps" {
+                openApps(rest.flatMap { Self.isAppID($0) ? $0 : nil })
+                return
+            }
             if screen == "meetings" {
                 if let rest { meetingRoute = rest }
                 return
@@ -617,8 +650,10 @@ final class AppStore {
     /// The message Chat scrolls to once a check-in's Reply has found it. Sending clears it.
     var chatFocusID: String?
 
+    private static let chatPage = 50
+
     private func chatHistory(from api: any JuneAPI, before: String? = nil) async throws -> [Message] {
-        try await api.chatMessages(before: before, limit: 50)
+        try await api.chatMessages(before: before, limit: Self.chatPage)
     }
 
     /// Learned again, each time it opens: Claude (through its connection) or June's own work can teach her while
@@ -632,26 +667,76 @@ final class AppStore {
         nights = loaded
     }
 
-    func refreshChatCheckIns() async {
-        guard let api else { return }
+    /// The ids of what June says by herself, not as the reply to a message sent from here (the server's
+    /// `STANDALONE`): a check-in, what she says after you answer a card or hand the browser back, and the
+    /// schedule's notes (a reminder that came, a task that started).
+    static let ownMessagePrefixes = ["msg_checkin_", "msg_say_", "msg_sched_"]
+
+    /// When the newest message in the server's chat was, as of the last load or refresh (nil before the chat has
+    /// loaded). A refresh reads back to it, so what June said by herself stays found under a long talk held
+    /// elsewhere meanwhile.
+    @ObservationIgnored var chatSeenUpTo: Date?
+    /// How many pages a refresh reads back at most.
+    static let mostRefreshPages = 20
+
+    /// Brings in what June said by herself since the chat was loaded. Returns whether anything new came.
+    @discardableResult
+    func refreshChat() async -> Bool {
+        guard let api else { return false }
         let version = apiVersion
         await loadTask?.value
         func current() -> Bool { !Task.isCancelled && version == apiVersion }
-        guard current() else { return }
+        guard current() else { return false }
+        let seen = chatSeenUpTo
+        var added = false, newest: Date?, before: String?, cursors: Set<String> = []
         do {
-            let history = try await chatHistory(from: api)
-            guard current() else { return }
-            // Chat sends keep their own local IDs; don't import duplicate copies of those turns.
-            for message in history where message.role == .june && message.id.hasPrefix("msg_checkin_") {
-                insertCheckIn(message)
+            for _ in 0..<Self.mostRefreshPages {
+                let history = try await chatHistory(from: api, before: before)
+                guard current() else { return added }
+                newest = newest ?? history.last?.createdAt
+                // Chat sends keep their own local IDs; don't import duplicate copies of those turns.
+                for message in history where message.role == .june && Self.ownMessagePrefixes.contains(where: message.id.hasPrefix) {
+                    added = insertOwn(message) || added
+                }
+                // Older pages only back to what was seen already, by server ids (never a local one).
+                guard let seen, history.count >= Self.chatPage, let oldest = history.first, oldest.createdAt > seen,
+                      cursors.insert(oldest.id).inserted else { break }
+                before = oldest.id
             }
+            if let newest, newest > (chatSeenUpTo ?? .distantPast) { chatSeenUpTo = newest }
         } catch { if current() { fail(error) } }
+        return added
     }
 
-    private func insertCheckIn(_ checkIn: Message) {
-        guard !messages.contains(where: { $0.id == checkIn.id }) else { return }
-        let index = messages.firstIndex { $0.createdAt > checkIn.createdAt } ?? messages.endIndex
-        messages.insert(checkIn, at: index)
+    @discardableResult
+    private func insertOwn(_ message: Message) -> Bool {
+        guard !messages.contains(where: { $0.id == message.id }) else { return false }
+        let index = messages.firstIndex { $0.createdAt > message.createdAt } ?? messages.endIndex
+        messages.insert(message, at: index)
+        return true
+    }
+
+    /// How long to wait before each look, after a card from chat is answered or the browser is handed back.
+    static var listenSteps: [Duration] = [1, 2, 3, 5, 8, 13, 21, 34, 55].map { .seconds($0) }
+    @ObservationIgnored private var listening: Task<Void, Never>?
+
+    /// June says how it went by herself a few seconds after you answer a card or hand the browser back, and
+    /// the server doesn't push chat messages: look a few times, a little longer apart each time, until she has.
+    func listenForJune() {
+        listening?.cancel()
+        let version = apiVersion
+        listening = Task {
+            for step in Self.listenSteps {
+                do { try await Task.sleep(for: step) } catch { return }
+                guard version == apiVersion else { return }
+                if await refreshChat() { return }
+            }
+        }
+    }
+
+    /// A card changed to done, failed or denied. If the chat showed it, June will say something about it.
+    func cardAnswered(_ id: String) {
+        if messages.contains(where: { $0.proposals?.contains { $0.id == id } == true }) { listenForJune() }
     }
 
     private func loadCheckIn(_ id: String, cardDate: Date?) {
@@ -672,7 +757,7 @@ final class AppStore {
                     guard current() else { return }
                     if messages.contains(where: { $0.id == id }) { break }
                     if let checkIn = history.first(where: { $0.id == id && $0.role == .june }) {
-                        insertCheckIn(checkIn)
+                        insertOwn(checkIn)
                         break
                     }
                     guard let oldest = history.first, oldest.createdAt >= earliest,
