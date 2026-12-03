@@ -27,8 +27,12 @@ while the box last served the other model and nothing has used that one for a wh
 What it knows is kept in ``<data_dir>/brain.json``: down since, told, the messages to answer, the slow switches
 and recent first-word times. Message ids and model names only, never what a message says.
 
-It runs on a home server with a model at home. On a server that runs on Claude, or with sample data, it does
-nothing and every method passes straight through.
+It also tells a policy file the gate can't read apart from a missing model (``look_at_policy``). Since the gate
+(#140), such a file (a name the Sentinel doesn't know, bad JSON) makes June refuse everything, reading included,
+while the server and the model are fine: up, answering, and unable to do anything. It has its own card and line.
+
+The model box is watched on a home server with a model at home; the policy on any home server. With sample data
+it does nothing and every method passes straight through.
 """
 
 from __future__ import annotations
@@ -58,6 +62,8 @@ log = logging.getLogger("june.brain")
 
 FILE = "brain.json"
 CARD_ID = "card_brain_down"
+POLICY_CARD = "card_policy_stuck"
+POLICY_FILE = "sentinel.json"  # the Sentinel's own name for it
 # What the server writes in the chat starts like a check-in's id: that's what the app takes in when it refreshes
 # the chat without a full reload (AppStore.refreshChatCheckIns). Message ids are otherwise opaque.
 SAID_PREFIX = "msg_checkin_brain_"
@@ -174,7 +180,8 @@ class BrainWatch:
         gpu = state.settings.gpu
         self.url = "" if state.on_claude else gpu.base_url
         self.main = gpu.main_model
-        self.active = bool(state.real and self.url)
+        self.real = bool(state.real)
+        self.active = bool(self.real and self.url)  # the model box is watched; the policy is whenever real
         self.look = look
         self.on_news: Callable[[str, str, str | None], None] | None = None  # (key, title, body): a push, once #119 lands
         # Here, so a test can make them short.
@@ -194,11 +201,12 @@ class BrainWatch:
         self._jobs: set[asyncio.Task] = set()
         self._tries: dict[str, int] = {}  # failed late answers, per missed message
         self._acted: dict[str, None] = {}  # chat turns that used a tool: never answered again
-        saved = read_file(state.settings.server.data_dir) if self.active else {}
+        saved = read_file(state.settings.server.data_dir) if self.real else {}
         self.down_since = _parse(saved.get("down_since"))
         self.last_ok = _parse(saved.get("last_ok"))
         self.told = bool(saved.get("told")) and self.down_since is not None
         self.missed: list[str] = [i for i in saved.get("missed") or [] if isinstance(i, str)]
+        self.policy_problem: str | None = saved.get("policy_problem") if isinstance(saved.get("policy_problem"), str) else None
         self.switches: list[dict] = [s for s in saved.get("switches") or [] if isinstance(s, dict)][-KEPT_SWITCHES:]
         samples = saved.get("first_words") or {}
         self.samples: dict[str, list[float]] = {
@@ -215,11 +223,13 @@ class BrainWatch:
     # --- starting and stopping ---
 
     def start(self) -> None:
-        if not self.active or self._job is not None:
+        if not self.real or self._job is not None:
             return
         self._loop = asyncio.get_running_loop()
         if self.told:
             self._show_card()  # a restart in the middle of an outage: the card comes back, nothing is said twice
+        if self.policy_problem:
+            self.state.today.put(self._policy_card(self.policy_problem))
         self._job = self._loop.create_task(self._looking())
 
     async def stop(self) -> None:
@@ -234,7 +244,9 @@ class BrainWatch:
         await asyncio.sleep(self.first_look)
         while True:
             try:
-                await self.look_now()
+                if self.active:
+                    await self.look_now()
+                self.look_at_policy()
                 self._save(only_if_changed=True)
             except Exception:
                 log.exception("Couldn't look at the model server")
@@ -338,6 +350,44 @@ class BrainWatch:
         self._say(f"i can't think right now: the model box hasn't answered since {since}. i'll answer what you send once it's back")
         self.notify("down", "June can't think right now", f"The model box hasn't answered since {since}.")
         log.warning("Told you the model server is down")
+
+    # --- the policy file ---
+
+    def _policy_card(self, why: str) -> Card:
+        return Card(
+            id=POLICY_CARD,
+            kind="home_lab",
+            tag="Home lab",
+            pebble="clay",
+            title="June can't act right now",
+            body=f"Her policy file ({POLICY_FILE}) isn't valid: {why}. She can still talk, but does nothing, reading included, until it's fixed.",
+            actions=[],
+            sources=[],
+            created_at=clock.now(),
+        )
+
+    def look_at_policy(self) -> None:
+        """The gate's policy file, as the gate reads it. One it can't read stops June, reading included: say so
+        once, apart from the model box, and once more when it reads again."""
+        gate = getattr(self.state, "gate", None)
+        try:
+            problem = gate.sentinel.summary().get("policy_problem") if gate is not None else None
+        except Exception:
+            log.exception("Couldn't look at the policy file")
+            return
+        why = str(problem)[:160] if problem else None
+        if why and not self.policy_problem:
+            self.policy_problem = why
+            self._save()
+            self.state.today.put(self._policy_card(why))
+            self._say(f"i can talk, but i can't do anything right now, not even read: my policy file isn't valid ({why}). i'll pick it up as soon as it's fixed")
+            self.notify("policy", "June can't act right now", f"Her policy file ({POLICY_FILE}) isn't valid.")
+            log.warning("Told you the policy file stops June: %s", why)
+        elif not why and self.policy_problem:
+            self.policy_problem = None
+            self._save()
+            self.state.today.remove(POLICY_CARD)
+            self._say("my policy file reads again, so i can do things again")
 
     def _down_words(self) -> str:
         """What the app is told when a message can't be answered because the box is down."""
@@ -567,13 +617,14 @@ class BrainWatch:
                 "last_ok": self.last_ok.isoformat() if self.last_ok else None,
                 "told": self.told,
                 "missed": list(self.missed),
+                "policy_problem": self.policy_problem,
                 "loaded": self.loaded,
                 "switches": list(self.switches),
                 "first_words": {model: list(times) for model, times in self.samples.items()},
             }
 
     def _save(self, only_if_changed: bool = False) -> None:
-        if not self.active or (only_if_changed and not self._dirty):
+        if not self.real or (only_if_changed and not self._dirty):
             return
         text = json.dumps(self.report(), indent=1)
         with self._lock:

@@ -285,6 +285,26 @@ def test_every_client_for_the_box_is_timed(june, box):
     assert LocalModel("http://127.0.0.1:9/v1", FAST).watch is None
 
 
+# --- a policy file that stops June ------------------------------------------------------------------------------------
+
+
+def test_a_policy_file_that_stops_june_is_told_apart_from_the_model_box(june, box):
+    (june.data / "sentinel.json").write_text(json.dumps({"verdicts": {"mail.sendd": "allow"}}))
+    june.client.portal.call(june.watch.look_at_policy)
+    june.client.portal.call(june.watch.look_at_policy)
+    told = lines(june, "i can talk, but i can't do anything right now, not even read: my policy file isn't valid (")
+    assert len(told) == 1 and "'mail.sendd' is not a kind of action June knows" in told[0]
+    cards = [c["id"] for c in june.client.get("/v1/today").json()["cards"]]
+    assert brain_watch.POLICY_CARD in cards and CARD_ID not in cards  # the model is fine
+    assert lines(june, "i can't think") == []
+    assert json.loads((june.data / "brain.json").read_text())["policy_problem"].startswith("verdicts: ")
+
+    (june.data / "sentinel.json").write_text(json.dumps({"verdicts": {"mail.send": "ask"}}))
+    june.client.portal.call(june.watch.look_at_policy)
+    assert lines(june, "my policy file reads again") == ["my policy file reads again, so i can do things again"]
+    assert brain_watch.POLICY_CARD not in [c["id"] for c in june.client.get("/v1/today").json()["cards"]]
+
+
 # --- slow after a switch of models ---------------------------------------------------------------------------------
 
 
