@@ -499,6 +499,7 @@ class State:
         self.worker = Worker(self)
         # What June did, as a log with Undo, and push notifications (see activity.py, changes.py, push.py).
         self.activity = ActivityLog(settings.server.data_dir / "activity.jsonl" if self.real else None)
+        self.activity.on_undo("photos.restore", self.worker.restore_photo_notes)  # the Undo of what the worker took back from photos
         if not self.real:
             sample_activity.seed(self.activity)
         self.changes = Changes(self)
