@@ -73,8 +73,8 @@ final class AppStore {
     var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
-    /// The Reminders screen showing as a sheet or on the right page. `-JuneReminders YES` opens it at launch.
-    var remindersRoute = UserDefaults.standard.bool(forKey: "JuneReminders")
+    /// The Reminders screen showing as a sheet or on the right page.
+    var remindersRoute = false
     /// The Desk task showing on the right page.
     var deskTaskID: String?
     /// True while the window is wide enough for the two-page spread. RootView keeps this up to date;
@@ -204,6 +204,9 @@ final class AppStore {
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
         rebuildAPI()
+        // `-JuneReminders YES` opens the Reminders screen at launch (screenshots and UI tests). After `rebuildAPI`,
+        // which closes every screen.
+        if UserDefaults.standard.bool(forKey: "JuneReminders") { remindersRoute = true }
     }
 
     // MARK: Connection

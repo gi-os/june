@@ -47,6 +47,9 @@ final class AccessibilityAuditTests: XCTestCase {
         ("Proposal", "ready at 8:10"),
         // On wide layouts the left page's last card sits under the ask bar's glass when the audit measures it.
         ("Proposal", "Ticket"),
+        // Today's cards stay in the accessibility tree under the Reminders sheet, and the audit measures them through
+        // the sheet's glass. They are audited on Today.
+        ("Reminders", "Show me"), ("Reminders", "Promise"), ("Reminders", "You said you'd reply"),
     ]
 
     /// Where a long screen is audited: as it opens, or scrolled to the end of its list.
