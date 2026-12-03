@@ -63,10 +63,23 @@ extension AppStore {
 
     /// Called whenever the client is rebuilt. When the connection changed, notifications from the old one are cleared.
     func notePushConnection(server: String, token: String?) {
+        updateSharedConnection(server: server, token: token)
         let identity = PushConnection.identity(server: server, token: token, sample: useSampleData)
         if PushConnection.mark(identity: identity, defaults: defaults) {
             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         }
+    }
+
+    /// Tells the notification extension which server to ask for a private notification's words, and with which token.
+    /// Sample mode and an unpaired phone clear it. If it can't be saved (no shared Keychain group, as in an unsigned
+    /// build), the app doesn't say it can fetch, and the server sends the plain alert instead.
+    func updateSharedConnection(server: String, token: String?) {
+        guard !useSampleData, let token, !server.isEmpty else {
+            PrivatePushConnection.store.clear()
+            canFetchPrivateNotifications = false
+            return
+        }
+        canFetchPrivateNotifications = PrivatePushConnection.store.save(SharedConnection(server: server, token: token))
     }
 
     var pushConnectionSince: Date? { PushConnection.since(defaults) }
@@ -90,4 +103,9 @@ extension AppStore {
             openLink(link)
         }
     }
+}
+
+/// The one place the app keeps the connection the notification extension reads. Tests put a store of their own here.
+enum PrivatePushConnection {
+    nonisolated(unsafe) static var store: any SharedConnectionStore = KeychainSharedConnectionStore()
 }

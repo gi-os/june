@@ -118,6 +118,8 @@ final class AppStore {
     private var appliedToken: String?
     private(set) var isPaired = false
     var pairingNote: String?
+    /// True when the connection is saved where the notification extension can read it (contract 0.10, Private notifications).
+    var canFetchPrivateNotifications = false
     var isPairing = false
 
     // Data

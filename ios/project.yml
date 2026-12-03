@@ -19,6 +19,11 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: June
+      - path: Shared
+    dependencies:
+      # Fills in the words of a private notification (contract 0.10).
+      - target: JuneNotificationService
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(JUNE_BUNDLE_ID)
@@ -39,6 +44,10 @@ targets:
       path: June/June.entitlements
       properties:
         aps-environment: development
+        # The Keychain group the notification extension reads the server address and token from. The team's prefix is
+        # added by the system. A build without this capability (a free Apple ID) simply can't fetch private notifications.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)io.github.gi-os.june.shared
     info:
       path: June/Info.plist
       properties:
@@ -90,6 +99,34 @@ targets:
         # Don't add NSAllowsLocalNetworking back: with it, iOS ignores this key.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+  # A notification service extension: asks the home server for a private notification's title and body.
+  JuneNotificationService:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: JuneNotificationService
+      - path: Shared
+    entitlements:
+      path: JuneNotificationService/JuneNotificationService.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)io.github.gi-os.june.shared
+    info:
+      path: JuneNotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: June
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(JUNE_BUNDLE_ID).notification
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "6.0"
   JuneUITests:
     type: bundle.ui-testing
     platform: iOS

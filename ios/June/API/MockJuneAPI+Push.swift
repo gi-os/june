@@ -5,7 +5,7 @@ final class MockPushState: @unchecked Sendable {
     static let shared = MockPushState()
     private let lock = NSLock()
 
-    private var settings = NotificationSettings(on: true, kinds: .init(), quiet: .standard)
+    private var settings = NotificationSettings(on: true, kinds: .init(), quiet: .standard, isPrivate: true)
     private var items: [Activity] = MockPushState.seedActivity()
     private var token: PushRegistration?
     private var delay: Duration = .zero
@@ -33,6 +33,7 @@ final class MockPushState: @unchecked Sendable {
         locked {
             if let on = patch.on { settings.on = on }
             if let kinds = patch.kinds { settings.kinds = kinds }
+            if let isPrivate = patch.isPrivate { settings.isPrivate = isPrivate }
             switch patch.quiet {
             case .set(let quiet): settings.quiet = quiet
             case .clear: settings.quiet = nil
