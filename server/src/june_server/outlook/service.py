@@ -40,7 +40,8 @@ log = logging.getLogger("june.outlook")
 
 ID = "con_outlook"
 NAME = "Outlook"
-DOES = "Read your work mail, calendar and contacts"
+# What this release does, in the Setup row and after "June could" on the OK card. Reading comes with the mail reader.
+DOES = "Keep your work account signed in. Reading it comes in a later update"
 STATE_LIFETIME = 600.0  # seconds a sign-in's state is good for
 REFRESH_BEFORE = 300.0  # seconds before an access token runs out that it is refreshed
 WORK_OFF = "Work accounts are off in the server's config"
