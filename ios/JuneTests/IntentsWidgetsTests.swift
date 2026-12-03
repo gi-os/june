@@ -328,6 +328,12 @@ struct CallLinkTests {
         #expect(app.tab == .chat && app.callRequested)
     }
 
+    @Test func onlyThePlainCallLinkIsOne() {
+        #expect(DeepLink.parse(URL(string: "june://call")!) == .call)
+        #expect(DeepLink.parse(URL(string: "june://call/x")!) == nil)
+        #expect(DeepLink.parse(URL(string: "june://call?to=1")!) == nil)
+    }
+
     @Test func aCardLinkOpensItToo() {
         let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
         app.perform(Action(id: "a", label: "Call", kind: .link, target: "june://call"))
