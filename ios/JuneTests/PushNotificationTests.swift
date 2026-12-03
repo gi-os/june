@@ -274,16 +274,33 @@ struct PushWakeTests {
 
     @Test func aSilentPushReachesTheHandlerWithItsPayload() async {
         let seen = Seen()
-        PushWake.handler = { info in seen.tasks.append((info["june"] as? [String: Any])?["tasks"] as? Bool ?? false) }
+        PushWake.handler = { info in
+            seen.tasks.append((info["june"] as? [String: Any])?["tasks"] as? Bool ?? false)
+            return .newData
+        }
         defer { PushWake.handler = nil }
-        await PushWake.run(["aps": ["content-available": 1], "june": ["tasks": true]])
-        await PushWake.run(["aps": ["content-available": 1]])
+        _ = await PushWake.run(["aps": ["content-available": 1], "june": ["tasks": true]])
+        _ = await PushWake.run(["aps": ["content-available": 1]])
         #expect(seen.tasks == [true, false])
     }
 
-    @Test func withNoHandlerASilentPushDoesNothing() async {
+    @Test func withNoHandlerASilentPushDoesNothingAndSaysSo() async {
         PushWake.handler = nil
-        await PushWake.run(["aps": ["content-available": 1], "june": ["tasks": true]])
+        let result = await PushWake.run(["aps": ["content-available": 1], "june": ["tasks": true]])
+        #expect(result == .noData)
+    }
+
+    @Test func iosIsToldWhatTheHandlerReported() async {
+        defer { PushWake.handler = nil }
+        let delegate = PushAppDelegate()
+        let info: [AnyHashable: Any] = ["aps": ["content-available": 1]]
+
+        PushWake.handler = nil
+        #expect(await delegate.application(.shared, didReceiveRemoteNotification: info) == .noData)
+        PushWake.handler = { _ in .failed }
+        #expect(await delegate.application(.shared, didReceiveRemoteNotification: info) == .failed)
+        PushWake.handler = { _ in .newData }
+        #expect(await delegate.application(.shared, didReceiveRemoteNotification: info) == .newData)
     }
 
     @Test func theAppAsksIosForSilentPushes() throws {

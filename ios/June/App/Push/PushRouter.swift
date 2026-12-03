@@ -128,14 +128,21 @@ final class PushRouter {
 /// Silent pushes (`{"aps": {"content-available": 1}, ...}`) wake the app in the background. The server uses them to say
 /// "there is work for the phone". Features hook in here with one line, so this file doesn't need to know them.
 /// Reminders (#161) sets it once at launch:
-/// `PushWake.handler = { info in if PhoneTasks.wants(info) { await PhoneTasks.run() } }`
+/// `PushWake.handler = { info in
+///     guard PhoneTasks.wants(info) else { return .noData }
+///     let outcome = await PhoneTasks.run()
+///     return outcome.failed > 0 ? .failed : (outcome.done > 0 ? .newData : .noData)
+/// }`
 @MainActor
 enum PushWake {
-    /// Gets the notification's `userInfo`. Runs while iOS keeps the app awake, so it should finish within about 30 seconds.
-    static var handler: (@MainActor ([AnyHashable: Any]) async -> Void)?
+    /// Gets the notification's `userInfo` and says what came of it: `.newData`, `.noData` or `.failed`. Runs while iOS
+    /// keeps the app awake, so it should finish within about 30 seconds.
+    static var handler: (@MainActor ([AnyHashable: Any]) async -> UIBackgroundFetchResult)?
 
-    static func run(_ userInfo: [AnyHashable: Any]) async {
-        await handler?(userInfo)
+    /// What iOS is told. With no handler nothing was done, so `.noData`.
+    static func run(_ userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        guard let handler else { return .noData }
+        return await handler(userInfo)
     }
 }
 
@@ -157,8 +164,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     /// A silent push, or a visible one while the app is in the background. Hands it to `PushWake.handler`.
     func application(_ application: UIApplication,
                      didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        await PushWake.run(userInfo)
-        return .newData
+        return await PushWake.run(userInfo)
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
