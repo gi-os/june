@@ -281,6 +281,9 @@ struct SendMessageRequest: Codable, Sendable {
 
 /// Events on the `POST /chat/messages` stream.
 enum ChatEvent: Sendable {
+    /// The server took the message: the response came back with a success status, before any of the reply. Not an event of
+    /// the contract; the client makes it so the next message can go as soon as this one is safe on the server.
+    case accepted
     case delta(String)
     case memory(MemoryRef)
     case tool(String)

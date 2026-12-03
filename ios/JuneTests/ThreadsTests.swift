@@ -787,3 +787,67 @@ private final class ThreadsStubProtocol: URLProtocol, @unchecked Sendable {
 
     override func stopLoading() {}
 }
+
+// MARK: The next message goes as soon as the server has this one
+
+/// A server that takes a message (a success status) and then says nothing: the reply is slow to start, as when a local
+/// model is still loading.
+private final class SilentStreamProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var posts: [String: Int] = [:]
+    nonisolated(unsafe) private static var held: [SilentStreamProtocol] = []
+
+    static func postCount(host: String) -> Int { lock.withLock { posts[host] ?? 0 } }
+    /// Ends every held stream, with no event in it.
+    static func release() {
+        let all = lock.withLock { () -> [SilentStreamProtocol] in defer { held = [] }; return held }
+        for p in all { p.client?.urlProtocolDidFinishLoading(p) }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let host = url.host else { return }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!
+        Self.lock.withLock {
+            Self.posts[host, default: 0] += 1
+            Self.held.append(self)
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)   // headers only: no event follows
+    }
+
+    override func stopLoading() { Self.lock.withLock { Self.held.removeAll { $0 === self } } }
+}
+
+@Suite(.serialized) @MainActor
+struct SendHandoffTests {
+    private func api() throws -> HTTPJuneAPI {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SilentStreamProtocol.self]
+        return try HTTPJuneAPI(serverAddress: "https://handoff.example.com", token: "sample", session: URLSession(configuration: config))
+    }
+
+    @Test func theClientSaysWhenTheServerHasTheMessage() async throws {
+        let client = try api()
+        var first: ChatEvent?
+        for try await event in client.sendMessage(text: "Hello", agent: nil, images: [], thread: nil) { first = event; break }
+        guard case .accepted? = first else { Issue.record("the first event wasn't `accepted`: \(String(describing: first))"); return }
+        SilentStreamProtocol.release()
+    }
+
+    @Test func aSecondSendGoesOutWhileTheFirstReplyIsStillSilent() async throws {
+        let before = SilentStreamProtocol.postCount(host: "handoff.example.com")
+        let chat = ThreadChatStore(threadID: "thr_handoff", api: try api())
+        chat.send("Find the invoice")
+        chat.send("Check last month too")
+        // Both messages are on the server, though the first one's reply hasn't said a word.
+        for _ in 0..<300 where SilentStreamProtocol.postCount(host: "handoff.example.com") - before < 2 {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(SilentStreamProtocol.postCount(host: "handoff.example.com") - before == 2)
+        SilentStreamProtocol.release()
+        for _ in 0..<200 where chat.working { try? await Task.sleep(nanoseconds: 25_000_000) }
+        #expect(!chat.working)
+    }
+}
