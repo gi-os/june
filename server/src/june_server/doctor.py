@@ -27,6 +27,7 @@ from .home import View, load_view, resolve_config
 from .probe import models_at
 from .sentinel import Sentinel
 from .tunnel import CONFIG_FILE, CONNECT_PATHS, is_public_tunnel, read_routes, restart_hint, running_tunnel
+from .push import load_apns
 from .voice import find_soul
 from .wizard import real_tools
 
@@ -265,6 +266,15 @@ class Doctor:
             return fail("Bitwarden", "bw is not installed, and June's browser signs in with it", BW_FIX)
         return skip("Bitwarden", f"bw is not installed. Only needed for sign-ins in June's browser: {BW_FIX}")
 
+    def push(self) -> Line:
+        """Push through Apple: set up (a key June can use), not set up, or set up wrong. Nothing about the key is shown."""
+        apns, problem = load_apns(self.settings)
+        if apns is not None:
+            return ok("Push", "the APNs key is private and usable, so June can notify you when the app is closed")
+        if problem:
+            return fail("Push", problem, "fix [push] in the config (see server/docs/notifications.md), then run june doctor")
+        return skip("Push", "no APNs key is set, so June can't notify you when the app is closed (server/docs/notifications.md)")
+
     def soul(self) -> Line:
         configured = str(self.view.raw.get("server", {}).get("soul_file", ""))
         found = find_soul(configured, start=self.view.base)
@@ -355,6 +365,7 @@ class Doctor:
             *self.tunnel(),
             self.browser(),
             self.bitwarden(),
+            self.push(),
             self.soul(),
             self.command_sandbox(),
             Line("Workroom", *rooms.doctor_line(self.settings)),

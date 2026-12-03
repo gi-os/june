@@ -105,4 +105,13 @@ protocol JuneAPI: Sendable {
     func browser() async throws -> BrowserStatus
     /// A new live connection to June's browser.
     func browserLive() throws -> any BrowserLive
+
+    // Apps (v0.9)
+    func apps() async throws -> [AppSummary]
+    func app(id: String) async throws -> AppView
+    /// `POST /apps/{id}/refresh`: runs the app again.
+    func refreshApp(id: String) async throws -> AppView
+    /// `POST /apps/{id}/actions/{action_id}`. A bad form value is `JuneAPIError.invalid` with the field's name.
+    func runAppAction(appId: String, actionId: String, values: [String: String]?) async throws -> ActionResult
+    func deleteApp(id: String) async throws
 }

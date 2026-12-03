@@ -10,6 +10,8 @@ June's chat model, and her Desk tasks, can reach mail and Messages, the calendar
 | `draft` | Makes a draft email or message, or changes one by its id. It **never sends**: the draft shows on Today ("See the draft") and you edit it in the app. Sending is a proposal that waits for your OK, and changing a draft cancels a send that was waiting on the old words. Nothing delivers mail or texts yet, so on a real server approving a send ends as "Not sent. June can't send email or messages yet: copy the draft and send it yourself." (never "Sent"); a sample server still pretends. |
 | `remind_me` | A reminder at a time, once or `daily`, `weekdays`, `weekly`. It comes as a chat message and a card on Today. Not in a turn that read mail, Messages, the calendar or a page: it comes back later as June's own words. |
 | `schedule_task` | A Desk task at a time, once or on a repeat. It starts as any Desk task does, with the same approvals. |
+| `add_to_reminders` | A batch of items for their Reminders app on the phone (not June's own nudge). After a read it becomes a proposal. See [reminders-app.md](reminders-app.md). |
+| `complete_reminder` | Ticks one of their own reminders off in the app, only when they ask. |
 | `scheduled` | Lists what is scheduled with ids, or cancels one (not in a turn that read something from outside). |
 
 ## What the server found, and added

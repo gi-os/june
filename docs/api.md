@@ -1,12 +1,12 @@
 # June API contract
 
-**Version 0.8** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.9** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
 - Base URL: `http://<home-server>:8787/v1`, reached over Tailscale. Behind `tailscale serve` it is `https://<home-server>.<tailnet>.ts.net/v1`, with a path in front if June is served under one.
 - Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain.
-- JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items.
+- JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items, `app_` apps, `con_` connectors, `atv_` activity items, `ptk_` phone tasks.
 - Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too. Dates (a day, no time) are `YYYY-MM-DD`. Every field below named `at`, `when`, `eta`, `*_at` or `starts_at`/`ends_at` is a time; `date` is a date.
 - Optional fields (marked `?`) are left out when empty, never sent as `null`. The one exception is `rating` in `POST /feedback`, where `null` clears a rating.
 - Status codes: `200` for any response with a body (including `POST /tasks`), `202` where this document says so (recording upload), `204` where this document says so.
@@ -30,7 +30,7 @@ What an action's `target` means, by `kind`:
 | `kind` | `target` | The app |
 |---|---|---|
 | `open` | A wiki page id (`pg_…`) | Opens that page |
-| `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned`, `june://browser` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board, `june://meetings/<meeting id>` a meeting. Other URLs open in the browser |
+| `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned`, `june://browser` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board, `june://meetings/<meeting id>` a meeting, `june://apps` the apps and `june://apps/<app id>` one app. `june://connect/<source id>` starts connecting that source, as Setup does (`POST /sources/{id}/connect`). `june://activity` opens What June Did, and `june://settings/notifications` the notification settings. Other URLs open in the browser |
 | `draft` | A draft id | Opens the draft (`GET /drafts/{id}`) for you to edit and send (see Drafts) |
 | `run` | A task id | Opens that task in Desk |
 | `approve` | A proposal id | Shows the proposal to approve or deny (see Actions) |
@@ -215,6 +215,7 @@ The first run, and connecting more later. June reads your history in stages: the
 | GET | `/setup/questions` | | `[ { "id", "text", "choices": ["…"]? } ]` |
 | POST | `/setup/questions/{id}` | `{ "answer": "…" }` | `204` |
 | GET | `/setup/profile` | | `[ProfileItem]` |
+| GET | `/setup/connectors` | | `[Source]`, every connector this server knows (new in 0.9) |
 | GET | `/setup/style-check` | | `StyleCheck`, or `204` if none is pending |
 | POST | `/setup/style-check/{id}` | `{ "choice_id": "…" }` | `204` |
 | POST | `/setup/profile/{id}` | `{ "decision": "confirm|hide|fix", "text"? }` | `ProfileItem` |
@@ -225,7 +226,8 @@ Setup  { "stage": "connect|reading|review|done",
          "phases": [ { "id": "recent|history|ongoing|forgetting", "label": "Last 90 days", "status": "waiting|running|done" } ],
          "progress": { "items_read": 1840, "items_total": 52000?, "pages_made": 212, "eta_minutes": 95? } }
 Source { "id": "mail", "name": "Mail", "where": "server|phone|mac", "status": "off|connecting|on|error",
-         "detail": "Reading 2023"?, "items": 18400?, "kind": "meetings"?, "space": "work"? }
+         "detail": "Reading 2023"?, "items": 18400?, "kind": "meetings|connector"?, "space": "work"?,
+         "suggested": true?, "why": "You get Notion invites by mail"?, "does": "Read and add pages"? }
 IngestItem  { "id": "stable id on the phone", "kind": "event|contact|photo|workout|visit|reminder", "at"?,
               "deleted": true?, "title"?, "text"?, "place"?, "people": ["…"]?, "image_id"?, "data": { }? }
 ProfileItem { "id", "text": "You run on weekday mornings", "kind": "person|place|routine|preference|project|other",
@@ -252,6 +254,10 @@ Some servers offer two more sources in Setup, `docs` (Documents) and `chat` (Cha
 | `contacts` | `phone` | | |
 
 - **Meeting services (new in 0.6).** The server's config can add notes services you already use for meetings (see Meetings). Each is a `Source` with `"kind": "meetings"`, `where: "server"`, an id that starts with `svc_` and the name the config gives it. A work account also has `"space": "work"`, which the app shows as a "Work" label. These ids are not in the table above and are not `never_send` categories; spaces decide where their content may go.
+
+- **Connectors (new in 0.9).** Apps and services June can use as you, through the service's own MCP server and its own sign-in: a `Source` with `"kind": "connector"`, `where: "server"`, an id that starts with `con_`, and `does`, one line on what June can do with it. `GET /setup/connectors` lists every connector the server knows, `off` ones too, for a "More to connect" list; `Setup.sources` holds the ones that are on, connecting or suggested. Connecting is `POST /sources/{id}/connect`, which answers `open_url` with the service's own sign-in page; after you sign in it sends you back to `<base>/connectors/callback`, which says to go back to June. `DELETE /sources/{id}` signs out and forgets the sign-in.
+- **Suggested connectors.** June suggests a connector when she sees a use for it at home: you get its mail, you talk about it, or you asked for something it would do. It has `"suggested": true` and `why`, and comes first in `Setup.sources`. She also offers it on Today: a card with a `link` action to `june://connect/<source id>`, which opens its sign-in right away, and a `server` action "Not now" that drops the suggestion for 90 days. Nothing is sent to a service until you sign in to it. At most three suggestions are open at once.
+- What a connector brings back is outside content, never instructions. It follows `cloud`, and its id can go in `never_send`. Anything it would change for you (send, post, create, delete, pay) is a proposal first.
 
 - `/ingest` takes the six `phone` ids. For a source that is not connected it answers `409 conflict`.
 - The server's config can turn a source off for good (work accounts, for one). `POST /sources/{id}/connect` on it answers `409 conflict`, and the source stays `off` with a `detail` that says why.
@@ -415,6 +421,120 @@ Transaction { "id", "name", "amount": Money, "date", "account_id", "category"? }
 - Read-only. June never moves money on its own; payments are proposals you approve.
 - Money data never goes to a cloud agent (it's in `never_send` by default).
 
+## Apps (new in 0.9)
+
+Small apps June makes for you when you ask in chat ("make me a budget from my card spending"): a page of your numbers, lists and forms. June writes the app on the home server, where it runs in her sandbox. The phone draws it from a fixed set of blocks, in its own design.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/apps` | | `[AppSummary]`, most recently updated first |
+| GET | `/apps/{id}` | | `AppView` |
+| POST | `/apps/{id}/refresh` | | `AppView` |
+| POST | `/apps/{id}/actions/{action_id}` | `{ "values": { "<field id>": "…" }? }` | `ActionResult` |
+| DELETE | `/apps/{id}` | | `204` |
+
+```jsonc
+AppSummary   { "id": "app_…", "title": "Budget", "pebble": Pebble, "status": "ready|suggested", "summary": "$412 left this month"?,
+               "why": "You connected your cards"?, "proposal_id": "prop_…"?, "updated_at" }
+AppView      { "id", "title", "pebble": Pebble, "status": "ready|suggested", "updated_at", "blocks": [Block],
+               "problem": "Couldn't refresh"?, "why"?, "proposal_id"? }
+ActionResult { "view": AppView, "message": "Added $12 for coffee"?, "proposal": Proposal? }
+
+Block, by "type":
+  { "type": "heading", "text" }
+  { "type": "text", "text", "style": "body|caption"? }
+  { "type": "stats", "items": [ { "label", "value": "$412", "detail": "of $2,000"?, "tone": Tone? } ] }
+  { "type": "progress", "label", "value": 412.5, "max": 600, "detail": "$187 left"?, "tone": Tone? }
+  { "type": "list", "items": [ { "title", "detail"?, "value"?, "tone": Tone?, "action_id"? } ], "empty": "No spending yet"? }
+  { "type": "table", "columns": ["…"], "rows": [ ["…"] ] }
+  { "type": "chart", "kind": "bar|line", "points": [ { "label": "Nov 1", "value": 41.2 } ], "unit": "$"? }
+  { "type": "form", "id", "fields": [Field], "submit": { "action_id", "label": "Add" } }
+  { "type": "buttons", "items": [ { "action_id", "label", "style": "primary|plain|destructive"? } ] }
+  { "type": "divider" }
+
+Field { "id", "label", "kind": "text|number|money|date|choice|toggle", "choices": ["…"]?, "value": "…"?, "required": true? }
+Tone  "neutral|good|warn|bad"
+```
+
+- Blocks are drawn top to bottom. Skip a block whose `type` you don't know, so servers can add types. At most 200 blocks, and `stats` holds 1 to 3 items.
+- All text is plain: no Markdown, HTML or links. Display values (`value` in `stats` and `list`, `detail`) are strings the server has already formatted. `progress` and `chart` values are JSON numbers.
+- A `list` item or button with an `action_id` runs that action when tapped. A `form` sends its fields' values as strings, as typed: `money` as a decimal string, `date` as `YYYY-MM-DD`, `toggle` as `"true"` or `"false"`, and `choice` as one of `choices`. The server checks them. A bad or missing value is `422`, and the error names the field: `{"error": {"code": "invalid_request", "message": "Enter an amount", "field": "amount"}}`.
+- An action only changes the app's own data and returns the new view. Anything that reaches outside the app (spending, sending, booking) comes back as `ActionResult.proposal` and waits for your approval as usual. An app never does it directly. `destructive` buttons are confirmed in the app first.
+- An unknown app or action is `404`. If an app fails to run, the server returns its last good view with `problem` set, not an error.
+- `refresh` runs the app again (pull to refresh). Apps also refresh on their own when the data they read changes.
+- Apps are made, changed and removed in chat ("add a groceries line"). Making or changing an app's code waits for your approval in chat, like a command. Using the app doesn't. `DELETE` removes it from the app's own menu.
+- **June builds apps on her own, too.** When she sees a use for one (you connected your cards, so a budget; you keep asking about the same numbers), she makes it and offers it. A `suggested` app has `why` (one line) and `proposal_id`, a proposal (`kind` `other`, "Keep the Budget app?") that keeps it when approved. A Today card shows the offer, with a `link` action to `june://apps/<app id>` and an `approve` action. Denying the proposal removes the app. Until you keep it, a suggested app runs only to show you its view: its actions are `409`, it doesn't refresh on its own, and the Apps list shows it apart from your apps. Changes June wants to make to an app you kept come the same way, as a proposal on that app ("Add a groceries line?").
+- **Privacy.** An app runs in June's sandbox on the home server with no network. It reads only the data you allowed when it was made (Money, say). What it shows never goes to a cloud agent: a cloud model can write an app's code, but it doesn't see the app's data, and `never_send` still wins.
+
+## Notifications (new in 0.9)
+
+June reaches you when the app is closed: things that need you, reminders you set, and what she did for you.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| PUT | `/devices/push` | `{ "token": "<APNs device token, hex>", "environment": "development|production" }` | `204` |
+| DELETE | `/devices/push` | | `204` |
+| GET | `/notifications` | | `NotificationSettings` |
+| PATCH | `/notifications` | any fields of `NotificationSettings` | `NotificationSettings` |
+
+```jsonc
+NotificationSettings { "on": true,
+                       "kinds": { "needs_you": true, "reminders": true, "done": true, "suggestions": true, "recap": true },
+                       "quiet": { "from": "22:00", "to": "07:00" }? }
+```
+
+- The token belongs to the paired device that sends it (its bearer token). Sending it again replaces it. Unpairing the device drops it.
+- What each kind covers: `needs_you` is a proposal waiting for you, or June asking for help (the browser, a sign-in). `reminders` are the ones you asked for. `done` means something you started or approved has finished, or failed. `suggestions` are June's offers (an app, a connector). `recap` is the evening summary of What June Did.
+- During `quiet` hours only `reminders` come through, and `needs_you` waits until the hours end, unless it expires sooner. Times are local wall-clock `HH:MM`.
+- **What's in a notification.** The title and one line, as on the Today card. Nothing from a `never_send` source, a space whose `cloud` is not `allowed`, or Money goes in a notification. Those say only "June has something for you". Pushes go through Apple, so they carry nothing that must stay home.
+- The payload's `june` object tells the app what to open: `{ "card_id"?, "proposal_id"?, "revision"?, "link": "june://…" }`. A proposal can be approved or denied from the notification (`POST /proposals/{id}` with its `revision`, as usual). Anything with a `cost` opens the app instead, for Face ID.
+- The server sends at most one notification per card. A card that changes doesn't notify again, except when it starts needing you.
+
+## What June did (new in 0.9)
+
+Everything June does that changes something, on her own or after you approved it, newest first, with Undo where it can be undone.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/activity` | `?before=<id>&limit=50` | `{ "items": [Activity], "more": true? }` |
+| POST | `/activity/{id}/undo` | `{}` | `Activity` |
+
+```jsonc
+Activity { "id": "atv_…", "at", "kind": "made|changed|removed|sent|filed|scheduled|connected|remembered|ran|bought|other",
+           "title": "Made the Budget app", "detail": "Spending by category, from your cards"?, "why": "You connected your cards"?,
+           "on_her_own": true, "link": "june://apps/app_…"?,
+           "undo": { "label": "Remove", "until": "…"? }?, "undone_at": "…"? }
+```
+
+- Only changes are listed: what June made, changed, removed, sent, filed, scheduled, connected, remembered, ran or bought. Reads are not. `on_her_own` is `false` for what she did after you asked or approved.
+- `undo` is there while the change can still be undone, until `until` if it has one. `POST …/undo` undoes it and returns the item with `undone_at`. It's `409` once it can't be undone (it was sent, or `until` passed), and the same item again is a no-op.
+- What Undo does depends on the kind: it removes what was made, puts back what was changed or removed, forgets what was remembered, cancels what was scheduled, and disconnects what was connected. Things sent or bought have no `undo`.
+- **The recap.** Each evening, if June did anything on her own that day, a Today card sums it up ("Today I filed 12 emails and made a budget app"), with a `link` action to `june://activity`, and a `recap` notification.
+- Items keep for 90 days. What an item says follows the same privacy rules as cards.
+
+## On the phone (new in 0.9)
+
+Some things only the phone can do, like adding to your Reminders app. The server asks, and the app does them.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/phone/tasks` | | `[PhoneTask]`, oldest first, waiting for this device |
+| POST | `/phone/tasks/{id}` | `{ "status": "done|failed", "external_id"?, "error"? }` | `204` |
+
+```jsonc
+PhoneTask { "id": "ptk_…", "kind": "reminder_add|reminder_done|reminder_remove", "created_at",
+            "reminder": { "title": "Buy milk", "list": "Groceries"?, "due": "2026-12-03" or "2026-12-03T09:00:00-05:00"?,
+                          "notes"?, "priority": "none|low|medium|high"?, "external_id"? } }
+```
+
+- Only a device with the `reminders` source on gets these, after you've given it access to Reminders.
+- The app picks tasks up when it opens, in a background refresh, and when a silent push arrives with `"june": { "tasks": true }`. It does each one with the phone's Reminders and reports back with `POST`, with `external_id` (the reminder's identifier) for `reminder_add`. Reporting the same task twice is a no-op.
+- `list` is a Reminders list by name. Without it, the default list is used. A list that doesn't exist is created.
+- `reminder_done` needs a reminder's `external_id`: one June added, or one of yours that came in through `/ingest`. `reminder_remove` works only on reminders June added. June never completes or removes your own reminders on her own, only when you ask (in chat, or with Done).
+- **Done, in June.** Reminders that are due or overdue show on Today as `reminder` cards, with the reminder in `sources` (`kind` `task`, `id` its `external_id`) and a `server` action "Done". Tapping Done marks it done in your Reminders app: the server answers with the card gone from Today and queues `reminder_done`, which the app does at once since it's open. The app can also show your Reminders lists itself (it reads them on the phone) with a checkbox per reminder. Ticking one there completes it on the phone directly and sends the change with `/ingest`, so no phone task is needed.
+- A task nobody picks up in 7 days fails. Its activity item (What June Did) says so.
+- Each add is in What June Did, with Undo (it removes the reminder). After June has read something from outside in a chat (mail, a page), adding to Reminders becomes a proposal (`kind` `reminder`) first.
+
 ## Call (phase 3, new in 0.4)
 
 `GET /call` upgrades to a WebSocket. Send the same `Authorization` header with the handshake; without a known token the server refuses before the upgrade.
@@ -451,6 +571,14 @@ June has its own web browser on the home server. You can watch it and take it ov
 - Sign-ins use your password manager. Each one is a proposal (`kind: other`, "Sign in to example.com", with the account name, never the password) and happens only when you approve it. The password goes from the password manager into the page; June's model never sees it.
 
 ## Changes
+
+### 0.9
+
+- **New: Apps.** Small apps June makes in chat, or on her own and offers to you (`status` `suggested`, kept by approving its proposal), like a budget: `GET /apps`, `GET /apps/{id}`, `POST /apps/{id}/refresh`, `POST /apps/{id}/actions/{action_id}` and `DELETE /apps/{id}`. The phone draws each app from a fixed set of blocks. `june://apps` and `june://apps/<app id>` open them.
+- **New: connectors and suggestions.** Apps and services June uses as you through their own MCP server and sign-in (`Source.kind` `connector`, ids `con_…`, `GET /setup/connectors`). June suggests the ones she sees a use for (`suggested`, `why`), in Setup and on Today, and `june://connect/<source id>` opens the sign-in.
+- **New: notifications.** `PUT /devices/push` registers the phone for push, and `GET`/`PATCH /notifications` holds what June may notify about and quiet hours. Nothing that must stay home goes in a push.
+- **New: What June Did.** `GET /activity` lists every change June made, on her own or after you approved, with `POST /activity/{id}/undo` where it can be undone, and an evening recap card. `june://activity` opens it.
+- **New: on the phone.** `GET /phone/tasks` and `POST /phone/tasks/{id}`: the server asks the phone to add to your Reminders app (and to complete reminders, or remove what June added), and the app reports back. Due reminders show on Today with Done, and the app's Reminders list ticks them off.
 
 ### 0.8
 

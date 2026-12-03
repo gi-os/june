@@ -367,6 +367,18 @@ class WorkroomSettings:
 
 
 @dataclass(frozen=True)
+class PushSettings:
+    # Push notifications through Apple (APNs), with token-based sign-in. Create a key in your Apple Developer
+    # account (Certificates, Identifiers & Profiles, Keys, with Apple Push Notifications on) and download its
+    # .p8 file once. Nothing here is ever committed: key_file is a private file (chmod 600, a relative path is
+    # under data_dir), and the three ids stay in config/june.local.toml. Left empty, June sends no pushes.
+    key_file: str = ""
+    key_id: str = ""  # the key's 10-character id
+    team_id: str = ""  # your Apple Developer team's 10-character id
+    bundle_id: str = ""  # the app's bundle id, for example com.example.june
+
+
+@dataclass(frozen=True)
 class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
     you: YouSettings = field(default_factory=YouSettings)
@@ -385,6 +397,7 @@ class Settings:
     worker: WorkerSettings = field(default_factory=WorkerSettings)
     budgets: BudgetSettings = field(default_factory=BudgetSettings)
     workroom: WorkroomSettings = field(default_factory=WorkroomSettings)
+    push: PushSettings = field(default_factory=PushSettings)
 
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
@@ -505,6 +518,7 @@ def load_settings(path: Path | None = None) -> Settings:
         budgets=_section(BudgetSettings, raw.get("budgets", {}), chat_daily_tokens=_tokens, tasks_daily_tokens=_tokens, calls_daily_tokens=_tokens),
         worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours, cloud_daily_tokens=int),
         workroom=_section(WorkroomSettings, raw.get("workroom", {}), use=str, backend=str, tools_on_server=tuple),
+        push=_section(PushSettings, raw.get("push", {}), key_file=str, key_id=str, team_id=str, bundle_id=str),
         source=path,
     )
 

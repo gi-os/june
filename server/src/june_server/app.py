@@ -11,8 +11,10 @@ from fastapi import FastAPI
 from . import CONTRACT_VERSION, __version__, connector_page, errors, hardening, pair_page, routes
 from .config import Settings, load_settings
 from .connect import Connect
+from .brain_watch import CARD_ID
 from .devices import Devices
 from .probe import Probes
+from .push import Note
 from .redact import install_log_redaction
 from .sentinel import Sentinel
 from .state import State
@@ -60,7 +62,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # of today's approved costs counts towards the caps as well as the audit log's.
     app.state.sentinel = Sentinel.from_settings(settings, external_spent=lambda: app.state.june.proposals.spent_today())
     app.state.june = State(settings, app.state.uploads, sentinel=app.state.sentinel)
+    app.state.devices.on_revoke = app.state.june.notifier.store.unregister  # unpairing drops the phone's push token
+    app.state.june.notifier.paired = app.state.devices.paired  # and a phone removed some other way is never pushed to
+    app.state.june.notifier.digest_of = app.state.devices.digest_of
     app.state.june.brain_watch.status = app.state.probes  # one story about the model box: the watch's looks feed /status
+    app.state.june.brain_watch.on_news = lambda key, title, body: app.state.june.notifier.notify(  # and a push when it is gone or back
+        Note(kind="needs_you", key=f"brain:{key}", title=title, body=body, link="june://chat", card_id=CARD_ID)
+    )
+    app.state.june.phone.devices = app.state.devices  # who is paired: a task is asked of a device that still is
     # June as an MCP server at /mcp (outside /v1), with its own sign-in under /oauth.
     app.state.connect = Connect(settings, app.state.june, app.state.devices)
 

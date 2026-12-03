@@ -1,11 +1,12 @@
 """Wiki pages, the map and the Learned screen."""
 
-import datetime as dt
+import pytest
 
 import contract
-from helpers import empty, fails, ok
+from helpers import RUN_DAY, empty, fails, ok
 
-TODAY = dt.date.today().isoformat()
+pytestmark = pytest.mark.usefixtures("pinned_day")  # the server's day and TODAY stay the same day, midnight or not
+TODAY = RUN_DAY.isoformat()
 
 # --- wiki -------------------------------------------------------------------
 
