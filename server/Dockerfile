@@ -17,6 +17,9 @@ RUN apt-get update \
 WORKDIR /opt/june/server
 COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
+# The wheel packages these three files (see force-include in pyproject.toml), so they must be here before uv sync.
+COPY docs/models.json ./docs/models.json
+COPY evals/bakeoff.py evals/bakeoff_tasks.json ./evals/
 RUN uv sync --frozen --no-dev --no-cache
 ENV PATH="/opt/june/server/.venv/bin:$PATH"
 
