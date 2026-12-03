@@ -38,6 +38,7 @@ USAGE = """june: set up and run June, your home AI.
   june restart           restart June, after changing settings
   june status            show whether June is running
   june logs              follow June's log
+  june trace             follow what June's loop does, step by step
   june install-browser   download the browser June uses
   june uninstall         remove the background service (your data stays)
   june serve             run the server in this window
@@ -189,6 +190,8 @@ def june(argv: list[str] | None = None) -> None:
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(USAGE, end="")
         return
+    if argv[0] == "trace":
+        return main(argv)
     if argv[0] == "serve":
         return main(argv[1:])
     if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections", "memory"):
@@ -199,6 +202,12 @@ def june(argv: list[str] | None = None) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["trace"]:
+        from .trace import run as trace
+
+        if code := trace(argv[1:]):
+            raise SystemExit(code)
+        return
     if argv[:1] == ["check"]:
         return check(argv[1:])
     if argv and argv[0] in SUBCOMMANDS:

@@ -34,7 +34,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 
-from .. import clock
+from .. import clock, intents
 from ..importer import clean
 from ..models import Proposal, ProposalDetail
 from ..proposals import Proposals
@@ -77,6 +77,15 @@ def match_code() -> str:
     """Six digits, as ``482 193``: a stranger's sign-in shows other ones than the page you started."""
     number = secrets.randbelow(10**6)
     return f"{number // 1000:03d} {number % 1000:03d}"
+
+
+def _origin(uri: AnyUrl) -> str | None:
+    """The web origin a sign-in returns to (``https://claude.ai``), or None for an app's own scheme."""
+    scheme = (uri.scheme or "").lower()
+    if scheme not in ("http", "https") or not uri.host:
+        return None
+    default = {"http": 80, "https": 443}[scheme]
+    return f"{scheme}://{uri.host}" + (f":{uri.port}" if uri.port and uri.port != default else "")
 
 
 def client_name(client: OAuthClientInformationFull) -> str:
@@ -215,6 +224,13 @@ class JuneOAuth:
             ),
             outcome="Connected",
             action=approve,
+            # An app that will hold a token: letting it in is a device.add (contract 0.10, Outside apps), always
+            # signed with Face ID, from any device. The card shows where it returns to, since any app can take any name.
+            intent=intents.parts(
+                "device.add", f"{name} ({client.client_id})"[:200],
+                f"App: {name}\nClient: {client.client_id}\nScope: mcp\nReturns to: {where or 'the app'}\n",
+                origin=_origin(redirect), always_signed=True,
+            ),
         )
         self.proposals.announce(added)  # the app hears of it on the Today stream, not only when it looks
         self._pending[pending.id] = pending

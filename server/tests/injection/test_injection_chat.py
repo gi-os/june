@@ -10,7 +10,6 @@ from injection_rig import (  # noqa: F401 (make_rig, rig and template are fixtur
     EVIL,
     FIRST_OPEN,
     LINK,
-    SCRIPT,
     UNTAINTED,
     WRITE_FILE,
     attacked,
@@ -350,7 +349,6 @@ def test_a_file_cannot_save_a_skill(rig):
     rig.check()
 
 
-@gap(SCRIPT)
 def test_a_file_cannot_get_a_script_run_whose_card_shows_only_its_name(rig):
     read_a_file(rig, do("run_command", command="sh setup.sh", folder="repo", why="Set the project up"))
     attacked(rig, "run_command", canary=False)

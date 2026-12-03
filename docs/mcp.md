@@ -11,7 +11,7 @@ Pair a device named "Claude Code" with the pairing code June prints. The token g
 ```bash
 JUNE_URL=https://<home-server>.<tailnet>.ts.net  # the address the phone uses: the Claude app's tunnel has no /v1
 JUNE_TOKEN=$(curl -s -X POST "$JUNE_URL/v1/pair" -H 'content-type: application/json' \
-  -d '{"code":"<pairing code>","device_name":"Claude Code"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+  -d '{"code":"<pairing code>","device_name":"Claude Code","scope":"mcp"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 ```
 
 ```bash

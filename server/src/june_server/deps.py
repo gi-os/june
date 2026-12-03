@@ -28,7 +28,14 @@ def get_settings(request: Request) -> Settings:
 
 
 def token_is_known(connection: HTTPConnection, token: str | None) -> bool:
-    return bool(token) and connection.app.state.devices.knows(token)
+    """For the sockets (``/call``, ``/browser/live``): a paired ``app`` device. ``read`` and ``mcp`` tokens can't open them."""
+    devices = connection.app.state.devices
+    return bool(token) and devices.knows(token) and devices.scope_of(token) == "app"
+
+
+def calling_device(request: Request) -> dict | None:
+    """The calling device's record (``Devices.record``), or None."""
+    return request.app.state.devices.record(bearer_token(request.headers.get("authorization")))
 
 
 def bearer_token(header: str | None) -> str | None:
@@ -41,10 +48,18 @@ def require_device(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> None:
     token = credentials.credentials if credentials else None
-    if not token_is_known(request, token):
+    devices = request.app.state.devices
+    if not token or not devices.knows(token):
         raise ApiError(
             401,
             "unauthorized",
             "Missing or unknown device token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    scope = devices.scope_of(token)
+    if scope == "app" or (request.method == "DELETE" and request.url.path.endswith("/v1/pair")):
+        return
+    if scope == "read" and request.method in ("GET", "HEAD"):
+        return
+    # An mcp token only reaches /mcp; a read token only reads.
+    raise ApiError(403, "wrong_scope", "This device's token can't do that" if scope == "read" else "This token is for June's tools only")
