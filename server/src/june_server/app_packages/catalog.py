@@ -29,7 +29,7 @@ The server trusts the index only when its signature checks against the allowed-s
 highest ``serial`` it has seen and refuses a lower one, so an old signed index can't be played again. A catalog that
 fails any check counts as empty, and says why. Each package is checked against its digest when it is installed.
 
-Until ``AGENTS.md`` gives pond the top-level ``catalog/`` folder, the catalog ships in ``server/catalog/``.
+Until ``AGENTS.md`` gives pond the top-level ``catalog/`` folder, the catalog ships in ``server/src/june_server/app_catalog/``.
 """
 
 from __future__ import annotations
@@ -46,8 +46,7 @@ from pathlib import Path
 from .manifest import ManifestError, Package, read
 
 NAMESPACE = "june-catalog"
-PACKAGED = Path(__file__).resolve().parents[1] / "catalog"  # in an installed copy (pyproject's force-include)
-CHECKOUT = PACKAGED if (PACKAGED / "index.toml").is_file() else Path(__file__).resolve().parents[3] / "catalog"  # or server/catalog
+CHECKOUT = Path(__file__).resolve().parents[1] / "app_catalog"  # inside the package, so the wheel and the image carry it
 SYSTEM_SIGNERS = Path("/usr/local/etc/june/allowed_signers")  # where server/docs/deploy.md puts it, owned by root
 _VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 _DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")

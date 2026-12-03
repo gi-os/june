@@ -115,7 +115,7 @@ Without a security key, use a normal key and give it a passphrase:
 ssh-keygen -t ed25519 -f ~/.ssh/june_release -C "june releases"
 ```
 
-**2. Put the public key in an allowed-signers file on the home server.** One line: a name, `namespaces="git,june-catalog"`, then the whole contents of `~/.ssh/june_release.pub`. `git` is for the release tags; `june-catalog` lets the same key sign the app catalog's index (`server/catalog/`), which the server checks against this file too.
+**2. Put the public key in an allowed-signers file on the home server.** One line: a name, `namespaces="git,june-catalog"`, then the whole contents of `~/.ssh/june_release.pub`. `git` is for the release tags; `june-catalog` lets the same key sign the app catalog's index (`server/src/june_server/app_catalog/`), which the server checks against this file too.
 
 ```
 june-releases namespaces="git,june-catalog" ssh-ed25519 AAAA...

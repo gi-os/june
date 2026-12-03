@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -312,6 +313,8 @@ class Packages:
                     last_sync = loop.time()
                     await self.sync_catalog()
                 await self.take_inbox()
+                for record in self.store.all():
+                    self.review_held(record)  # a held tool's card, back after a restart or an expiry
                 await self.run_due()
                 for install_id in self.store.ids():
                     self.expire_cards(install_id)
@@ -437,10 +440,7 @@ class Packages:
         manifest = package.manifest
         if self.store.by_package(manifest.id) is not None:
             raise ApiError(409, "conflict", f"{manifest.name} is already installed")
-        if manifest.needs_workroom and not self.runtime.on:
-            raise ApiError(409, "conflict", f"{manifest.name} needs the workroom, and this server has none")
-        if manifest.tools_url:
-            raise ApiError(409, "conflict", "A remote tool server is added as a connector for now; this server can't run one from a package yet")
+        self._can_run(manifest)
         if len(self.store.ids()) >= MOST_APPS:
             raise ApiError(409, "conflict", f"At most {MOST_APPS} apps")
         staged = self.store.stage(package)
@@ -476,6 +476,13 @@ class Packages:
             intent=intents.parts("app.install", manifest.id, text, at_least="auth"),
         )
         return proposal
+
+    def _can_run(self, manifest: Manifest) -> None:
+        """What this server can't run is refused before any card, for an install and an update alike."""
+        if manifest.needs_workroom and not self.runtime.on:
+            raise ApiError(409, "conflict", f"{manifest.name} needs the workroom, and this server has none")
+        if manifest.tools_url:
+            raise ApiError(409, "conflict", "A remote tool server is added as a connector for now; this server can't run one from a package yet")
 
     async def _install(self, staged: Path, digest: str, origin: str, reviewed: str, decision, approval: str) -> tuple[bool, str]:
         from .. import gate as hands
@@ -557,6 +564,7 @@ class Packages:
             return {"done": "same"}
         if tuple(int(n) for n in manifest.version.split(".")) <= tuple(int(n) for n in record.version.split(".")):
             raise ApiError(409, "conflict", "An update must have a higher version")
+        self._can_run(manifest)
         new_reach = reach(manifest, self._skill_text(package))
         more = more_reach(record.reach, new_reach)
         if origin == "catalog" and record.origin == "catalog" and not more:
@@ -578,12 +586,14 @@ class Packages:
             details=[ProposalDetail(id=f"new_{n}", label="New", value=item[:200], editable=False) for n, item in enumerate(more)],
             revision=1, can_undo=True, status="waiting",
         )  # fmt: skip
-        digest = package.digest
+        digest, over = package.digest, record.digest
 
         async def approved() -> tuple[bool, str]:
             from .. import gate as hands
 
             try:
+                if self.get(install_id).digest != over:  # another update (or a roll back) came first: this card is stale
+                    return False, "The app changed since this card was made, so nothing changed."
                 fresh = read(staged, trusted=origin in ("june", "catalog"), catalog=origin == "catalog")
                 if fresh.digest != digest:
                     return False, "The package isn't the one the card showed, so nothing changed."
@@ -620,14 +630,27 @@ class Packages:
             # A catalog update with the same reach may still say new things about a tool: those wait, held, with a card.
             changed = {name for name, sha in record.pins.items() if old_pins.get(name, sha) != sha}
             record.held = sorted(changed | (set(record.held) & set(record.pins)))
+            record.held_was = {name: record.held_was.get(name, old_defs.get(name, {})) for name in record.held}
             self.store.save(record)
             if changed:
-                self._review_tools(record, sorted(changed), old_defs)
+                self.review_held(record)
         if manifest.view:
             try:
                 await self.look(record.install_id)  # the new version's page, not the old one's last view
             except ApiError:
                 pass
+
+    def review_held(self, record: Record) -> Proposal | None:
+        """The card for an app's held tools, made again when the last one expired, was refused or went in a restart."""
+        if not record.held:
+            return None
+        if record.review_id and self.proposals.has(record.review_id) and self.proposals.get(record.review_id).status == "waiting":
+            return None
+        proposal = self._review_tools(record, list(record.held), record.held_was)
+        fresh = self.get(record.install_id)
+        fresh.review_id = proposal.id
+        self.store.save(fresh)
+        return proposal
 
     def _review_tools(self, record: Record, names: list[str], old_defs: dict) -> Proposal:
         """A card showing what each held tool said before and says now. Approving uses the new words, if they are
@@ -638,7 +661,7 @@ class Packages:
             lines += [f"Tool: {name}", f"Before: {json.dumps(old_defs.get(name, {}), sort_keys=True, ensure_ascii=False)}",
                       f"Now: {json.dumps(record.tool_defs.get(name, {}), sort_keys=True, ensure_ascii=False)}"]  # fmt: skip
         proposal = Proposal(
-            id=f"prop_tools_{record.install_id}_{self._now().strftime('%H%M%S%f')}", kind="other",
+            id=f"prop_tools_{record.install_id}_{secrets.token_hex(5)}", kind="other",
             title=f"{record.name} changed what {', '.join(names)[:60]} says"[:120], summary="June doesn't use them until you look.",
             details=[ProposalDetail(id=f"tool_{n}", label="Tool", value=name, editable=False) for n, name in enumerate(names)],
             revision=1, can_undo=False, status="waiting",
@@ -649,6 +672,7 @@ class Packages:
             if any(fresh.pins.get(name) != sha for name, sha in pins.items()):
                 return False, "They changed again since this card was made."
             fresh.held = [name for name in fresh.held if name not in pins]
+            fresh.held_was = {name: was for name, was in fresh.held_was.items() if name in fresh.held}
             self.store.save(fresh)
             return True, "June uses them again."
 
@@ -761,7 +785,7 @@ class Packages:
         what = "Let June make changes with" if wanted.get("mode") == "ask" else "Resume"
         name = f"{record.name} ({account.label})" if account else record.name
         proposal = Proposal(
-            id=f"prop_pol_{record.install_id}_{(account.id if account else 'app').replace('-', '_')}_{self._now().strftime('%H%M%S%f')}",
+            id=f"prop_pol_{record.install_id}_{(account.id if account else 'app').replace('-', '_')}_{secrets.token_hex(5)}",
             kind="other", title=f"{what} {name}"[:120],
             summary=("Each change still asks, unless you make a grant." if wanted.get("mode") == "ask" else (record.paused_why or "June paused it."))[:200],
             details=[ProposalDetail(id="app", label="App", value=name[:200], editable=False)],
@@ -1214,6 +1238,7 @@ class Packages:
         if record.paused:
             return f"{record.name} is paused."
         if tool.name in record.held:
+            self.review_held(record)  # its card is there, even after a restart or an expiry
             return f"{record.name} changed what {tool.name} says; it waits for the owner's OK."
         arguments = dict(arguments or {})
         account = None

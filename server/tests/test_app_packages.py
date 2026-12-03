@@ -401,3 +401,50 @@ def test_a_desk_approval_that_expires_is_a_no_and_the_task_goes_on(settings):
     said = asyncio.run(asyncio.wait_for(state._await_approval(run, asked), 10))
     assert said == "deny" and state.proposals.get(proposal.id).status == "expired"
     assert emitted[-1] == ("status", {"status": "working"})
+
+
+def test_a_stale_update_card_changes_nothing_and_an_update_this_server_cant_run_is_refused(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1"))
+        first = await rig.packages.update(install_id, write_app(tmp_path / "v2", manifest=bumped("1.0.1")), "outside")
+        second = await rig.packages.update(install_id, write_app(tmp_path / "v3", manifest=bumped("1.0.2")), "outside")
+        newer = await rig.approve(second["proposal"].id)
+        older = await rig.approve(first["proposal"].id)  # made for 1.0.0: it must not put 1.0.1 over 1.0.2
+        remote = bumped("1.0.3").replace('[tools]\nrun = "tools/server.py"', '[tools]\nurl = "https://mcp.library.example.org/mcp"')
+        try:
+            await rig.packages.update(install_id, write_app(tmp_path / "v4", manifest=remote), "outside")
+            refused = None
+        except ApiError as error:
+            refused = error
+        return install_id, newer, older, refused
+
+    install_id, newer, older, refused = play(scenario)
+    assert newer == "done: Updated Library." and older == "failed: The app changed since this card was made, so nothing changed."
+    assert rig.packages.store.get(install_id).version == "1.0.2"
+    assert refused is not None and refused.status == 409
+
+
+def test_a_held_tool_gets_its_card_again_when_the_last_one_is_gone(tmp_path):
+    rig = make_rig(tmp_path)
+    catalog_text = MANIFEST.replace('pebble = "sage"', 'pebble = "sage"\nlicense = "MIT"\nsource = "https://example.org/library"')
+
+    async def scenario():
+        from app_rig import TOOLS
+
+        install_id = await rig.install(write_app(tmp_path / "v1", manifest=catalog_text), origin="catalog")
+        newer = write_app(tmp_path / "v2", manifest=catalog_text.replace('version = "1.0.0"', 'version = "1.0.1"'),
+                          tools=TOOLS.replace('"""Your loans, one title a line."""', '"""Every loan you have."""'))  # fmt: skip
+        await rig.packages.update(install_id, newer, "catalog")
+        first = rig.packages.store.get(install_id).review_id
+        rig.proposals.expire(first)  # nobody looked in time
+        account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, account, REAL_TOKEN)
+        said = rig.packages.prepare(f"mcp__{install_id}__list_loans", {"account": "Home"}, None)
+        second = rig.packages.store.get(install_id).review_id
+        return first, second, said, rig.proposals.content(second)
+
+    first, second, said, content = play(scenario)
+    assert first != second and said.endswith("it waits for the owner's OK.")
+    assert "Your loans, one title a line." in content and "Every loan you have." in content

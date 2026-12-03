@@ -3,7 +3,7 @@
 How the server reads, installs and runs app packages (contract 0.11, "App packages"). The design is
 [`docs/app-packages.md`](../../docs/app-packages.md); this page says what is built and where it differs.
 
-The code is in `server/src/june_server/app_packages/`; the catalog in `server/catalog/`. The 0.9 apps June writes (`apps.py`, [PR 120](https://github.com/gi-os/june/pull/120))
+The code is in `server/src/june_server/app_packages/`; the catalog in `server/src/june_server/app_catalog/`. The 0.9 apps June writes (`apps.py`, [PR 120](https://github.com/gi-os/june/pull/120))
 live beside it, not inside it.
 
 ## What a package is
@@ -147,11 +147,11 @@ App rooms get their own, which reads inside https:
 
 ## The catalog
 
-`catalog.py`. Reviewed packages that come with each release, in `server/catalog/` until `AGENTS.md` gives pond the
+`catalog.py`. Reviewed packages that come with each release, in `server/src/june_server/app_catalog/` until `AGENTS.md` gives pond the
 top-level `catalog/` (a line only the owner adds).
 
 ```
-server/catalog/
+server/src/june_server/app_catalog/
   README.md        how to add an app, and the review checklist
   index.toml       serial, and each [[app]]: id, version, digest, path, reviewed. [[withdrawn]] pulls versions
   index.toml.sig   the release key's signature (ssh-keygen -Y sign -n june-catalog), made by each release

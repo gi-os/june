@@ -6,13 +6,13 @@ serial = 1
 [[app]]
 id = "june.countdown"
 version = "1.0.0"
-digest = "sha256:edf1838119ade9647ba08490f8596e298b49b5a18ac886517e1e2a8849d0ac8e"
+digest = "sha256:90f47682ffde757791cc4480fefb890d50b4cdcf5f730bcc9c3f889cc4f53c46"
 path = "apps/june.countdown"
 reviewed = "2026-12-03"
 
 [[app]]
 id = "june.spending-watch"
 version = "1.0.0"
-digest = "sha256:90c4bfecf5c849bd76cc8cbde241f8b27ad32405882764907f3bb6e17c8f843b"
+digest = "sha256:c4879f1dd0d90ed077d5fb553f1a894fdb90a2e5913c5fa5fa58f4fadd6e2852"
 path = "apps/june.spending-watch"
 reviewed = "2026-12-03"
