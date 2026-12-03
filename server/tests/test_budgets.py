@@ -202,3 +202,22 @@ def test_the_doctor_warns_when_a_budget_is_used_up_and_says_how_to_raise_it(tmp_
 def test_the_doctor_skips_budgets_on_a_model_at_home(tmp_path):
     line = doctor_for(tmp_path, "local").budgets()
     assert line.state == "skip" and "home" in line.text
+
+
+def test_a_reply_that_was_cut_off_by_the_listener_still_counts_what_it_used(fake_claude):
+    brain = ClaudeBrain(KEY, "claude-opus-5-5", base_url=fake_claude.url)
+    brain.meter = Budgets(None, SMALL)
+
+    async def go():
+        @metered("calls")
+        async def inside():
+            stream = brain.turn([{"role": "user", "content": "hi"}])
+            async for kind, _ in stream:
+                if kind == "text":
+                    break  # talked over: the reply is dropped half way
+            await stream.aclose()
+
+        await inside()
+
+    asyncio.run(go())
+    assert brain.meter.used("calls") > 0

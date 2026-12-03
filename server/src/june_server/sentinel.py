@@ -141,7 +141,7 @@ KINDS: dict[str, Kind] = {
     "message.send": Kind("ask", floor="ask", limit=(20, HOUR)),
     "calendar.write": Kind("ask", escalate=True, limit=(30, HOUR)),
     # Things that stay on the owner's own devices and accounts (groups ``reminders`` and ``mail_filing``).
-    "reminder.write": Kind("allow", limit=(60, HOUR)),  # the ``remind_me`` tool: agent_tools.py refuses it after outside text itself
+    "reminder.write": Kind("allow", also="job.create", limit=(60, HOUR)),  # what a policy file said about job.create (before reminders had their own kind) holds  # the ``remind_me`` tool: agent_tools.py refuses it after outside text itself
     "mail.file": Kind("ask", limit=(120, HOUR)),
     "app.write": Kind("ask", escalate=True, limit=(30, HOUR)),  # June makes or changes one of her own apps
     # Other servers and secrets.
@@ -705,16 +705,20 @@ class Sentinel:
 
     def caps_if(self, **own: Any) -> dict[str, Decimal | None]:
         """The caps ``per_day``, ``per_purchase`` and ``just_do_it`` as they would be with the owner's own setting
-        changed to the amounts given (None clears it): to tell a stricter change from a looser one."""
+        changed to the amounts given (None clears it): to tell a stricter change from a looser one. A cap named here also
+        loses the policy file's entry for it, as changing it through the settings does (``drop_from_file``)."""
         with self._lock:
             self._load_policy()
             auto, policy = self.autonomy, self._policy
             mine = {name: (own[name] if name in own else (auto.money(name) if auto is not None else None)) for name in ("per_day", "per_purchase", "just_do_it")}
             owned = auto is not None
+            def file(name: str, value: Decimal | None) -> Decimal | None:
+                return None if name in own else value
+
             return {
-                "per_day": self._combine(mine["per_day"], policy.cap, self._config_cap, owned),
-                "per_purchase": self._combine(mine["per_purchase"], policy.per_purchase, self._config_per_purchase, owned),
-                "just_do_it": self._combine(mine["just_do_it"], policy.just_do_it, None, owned),
+                "per_day": self._combine(mine["per_day"], file("per_day", policy.cap), self._config_cap, owned),
+                "per_purchase": self._combine(mine["per_purchase"], file("per_purchase", policy.per_purchase), self._config_per_purchase, owned),
+                "just_do_it": self._combine(mine["just_do_it"], file("just_do_it", policy.just_do_it), None, owned),
             }
 
     def _caps(self) -> tuple[Decimal | None, Decimal | None]:

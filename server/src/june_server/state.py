@@ -1733,7 +1733,11 @@ class State:
             return "The page changed. Read it again before trying another way.", None, None, None
         amount = cost.amount if cost is not None else None
         if decision is None:  # unless the caller already asked the gate (and it said ask)
-            decision = await self.gate.check(kind, url, title, tainted=tainted, cost=amount, ask_anyway=True, says=text if typing else "")
+            # Typing and submitting follow the Forms group (Just do it is the owner's choice, and still asks after outside
+            # text); any other click on a control always asks.
+            decision = await self.gate.check(
+                kind, url, title, tainted=tainted, cost=amount, ask_anyway=kind not in ("browser.type", "browser.submit"), says=text if typing else "",
+            )
         if decision.denied:
             return self._not_done(decision.reason)
 
