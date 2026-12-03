@@ -247,3 +247,21 @@ def test_the_failure_of_a_one_time_job_has_no_link_to_a_job_that_is_gone(real, n
     asyncio.run(go())
     (card,) = stream_cards(real, "job")
     assert [a["id"] for a in card["actions"]] == ["act_keep", "act_not_now"]  # no Open to a job that has no screen
+
+
+def test_a_recap_you_kept_stays_in_the_afternoon_and_the_next_days_until_you_remove_it(real, now):
+    state(real).activity.record("filed", "Filed 3 emails", on_her_own=True, count=3, noun="email")
+    now["now"] = at(9, day=3)  # the morning after: a recap quiet hours held
+    (card,) = stream_cards(real, "recap")
+    assert card["title"] == "Yesterday I filed 3 emails"
+    assert press(real, card["id"], "act_keep").json()["stream"]["kept"] is True
+    now["now"] = at(15, day=3)  # past noon
+    (still,) = stream_cards(real, "recap")
+    assert still["id"] == card["id"] and still["stream"]["kept"] is True and still["title"] == "Yesterday I filed 3 emails"
+    now["now"] = at(10, day=6)  # days later, worded for its own day
+    (later,) = stream_cards(real, "recap")
+    assert later["id"] == card["id"] and later["title"] == "On Dec 2 I filed 3 emails"
+    assert press(real, card["id"], "act_not_now").status_code == 200
+    assert stream_cards(real, "recap") == []
+    now["now"] = at(10, day=7)
+    assert stream_cards(real, "recap") == []

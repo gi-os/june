@@ -198,18 +198,24 @@ class Life:
 
     def _recap_cards(self, now: dt.datetime) -> list[Card]:
         """In the evening, if June did anything on her own today: a line about it, and a way to the whole list. If quiet hours
-        kept it from coming that evening, yesterday's comes in the morning (until noon), once, worded as yesterday's."""
+        kept it from coming that evening, yesterday's comes in the morning (until noon), once, worded as yesterday's. One
+        you kept stays until you remove it (up to 30 days): its day is built again each time, worded for that day."""
         days = []
         if _hhmm(now) >= RECAP_AT:
             days.append((now.date(), False))
         elif now.hour < 12:
             days.append((now.date() - dt.timedelta(days=1), True))
+        kept = self.state.stream.derived_kept
+        for back in range(0, 31):
+            day = now.date() - dt.timedelta(days=back)
+            if f"card_{_id(f'recap:{day}')}" in kept and all(day != d for d, _ in days):
+                days.append((day, False))
         cards = []
         for day, late in days:
-            card = self._recap_card(day, late)
+            card = self._recap_card(day, now)
             if card is None:
                 continue
-            if late and (seen_at := self.state.stream.derived_seen.get(card.id)):
+            if late and card.id not in kept and (seen_at := self.state.stream.derived_seen.get(card.id)):
                 if dt.datetime.fromisoformat(seen_at).astimezone(now.tzinfo).date() == day:
                     continue  # it did come that evening (one sent this morning is the same card, and stays)
             shown = self.state.stream.decorate(card, "recap", self._recap_texts(day))
@@ -225,12 +231,12 @@ class Life:
             totals[item.get("noun") or item["kind"]] += int(item.get("count", 1))
         return texts + [f"{noun} {count}" for noun, count in totals.items()]
 
-    def _recap_card(self, day: dt.date, late: bool) -> Card | None:
+    def _recap_card(self, day: dt.date, now: dt.datetime) -> Card | None:
         sentence = self.state.activity.recap(day)
         if sentence is None:
             return None
-        if late:
-            sentence = "Yesterday" + sentence.removeprefix("Today")  # the card keeps the day it is about
+        label = "Today" if day == now.date() else "Yesterday" if day == now.date() - dt.timedelta(days=1) else f"On {day:%b} {day.day}"
+        sentence = label + sentence.removeprefix("Today")  # the card keeps the day it is about
         done = self.state.activity.on_her_own(day)
         return self._card(
             f"recap:{day}",
