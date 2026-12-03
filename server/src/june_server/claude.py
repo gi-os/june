@@ -349,14 +349,18 @@ class ClaudeBrain:
 
     # --- the daily budgets (budgets.py) ---
 
-    def _within_budget(self) -> None:
-        """Refuse the call, with when it resets, when the budget for what this is for (chat, a task, a call) is used up."""
+    def _within_budget(self) -> str | None:
+        """Refuse the call, with when it resets, when the budget for what this is for (chat, a task, a call) is used up.
+        Returns what it is for, to be counted against when the call ends: asked now, because a reply cut off from outside
+        can be closed after the turn that started it has already finished."""
+        purpose = PURPOSE.get()
         if self.meter is not None:
-            self.meter.check(PURPOSE.get())
+            self.meter.check(purpose)
+        return purpose
 
-    def _count(self, final) -> None:
+    def _count(self, final, purpose: str | None) -> None:
         if self.meter is not None:
-            self.meter.spend(PURPOSE.get(), tokens_in(getattr(final, "usage", None)))
+            self.meter.spend(purpose, tokens_in(getattr(final, "usage", None)))
 
     # --- the answer ---
 
@@ -366,7 +370,7 @@ class ClaudeBrain:
         """One turn, streamed: ``("text", piece)`` as Claude writes, then ``("message", {...})``
         with the whole text and any tool calls."""
         body = self._request(messages, tools, choice, max_tokens)
-        self._within_budget()
+        purpose = self._within_budget()
         stopped, opened, counted = False, None, False
         try:
             async with self._open(body) as stream:
@@ -377,13 +381,13 @@ class ClaudeBrain:
                     elif event.type == "message_stop":
                         stopped = True
                 final = await stream.get_final_message()
-                self._count(final)
+                self._count(final, purpose)
                 counted = True
         except (anthropic.AnthropicError, ValueError) as problem:
             raise self._problem(problem) from None
         finally:
             if not counted:  # an interrupted reply (a call the owner talked over) still used what it used so far
-                self._count(getattr(opened, "current_message_snapshot", None))
+                self._count(getattr(opened, "current_message_snapshot", None), purpose)
         if not stopped:
             raise ModelError("Claude's answer was cut off.")  # a tool input that stopped halfway can still look complete
         yield "message", self._assemble(final, tools)
@@ -393,7 +397,7 @@ class ClaudeBrain:
     ) -> dict:
         """One turn, not shown as it goes: Claude's message, which may ask for tools."""
         body = self._request(messages, tools, choice, max_tokens)
-        self._within_budget()
+        purpose = self._within_budget()
         stopped, opened, counted = False, None, False
         try:
             async with self._open(body) as stream:
@@ -402,13 +406,13 @@ class ClaudeBrain:
                     if event.type == "message_stop":
                         stopped = True
                 final = await stream.get_final_message()
-                self._count(final)
+                self._count(final, purpose)
                 counted = True
         except (anthropic.AnthropicError, ValueError) as problem:
             raise self._problem(problem) from None
         finally:
             if not counted:
-                self._count(getattr(opened, "current_message_snapshot", None))
+                self._count(getattr(opened, "current_message_snapshot", None), purpose)
         if not stopped:
             raise ModelError("Claude's answer was cut off.")
         return self._assemble(final, tools)

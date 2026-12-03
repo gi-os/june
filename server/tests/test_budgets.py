@@ -221,3 +221,20 @@ def test_a_reply_that_was_cut_off_by_the_listener_still_counts_what_it_used(fake
 
     asyncio.run(go())
     assert brain.meter.used("calls") > 0
+
+
+def test_a_reply_closed_after_its_turn_ended_still_counts_against_what_it_was_for(fake_claude):
+    brain = ClaudeBrain(KEY, "claude-opus-5-5", base_url=fake_claude.url)
+    brain.meter = Budgets(None, SMALL)
+
+    async def go():
+        token = PURPOSE.set("tasks")
+        stream = brain.turn([{"role": "user", "content": "hi"}])
+        async for kind, _ in stream:
+            if kind == "text":
+                break
+        PURPOSE.reset(token)  # the turn that started it is over...
+        await stream.aclose()  # ...and the reply is closed afterwards
+
+    asyncio.run(go())
+    assert brain.meter.used("tasks") > 0 and brain.meter.used("chat") == 0
