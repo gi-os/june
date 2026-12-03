@@ -508,6 +508,7 @@ def test_a_held_back_hand_off_is_not_reported_as_handed_over(browsing):
 
 def test_a_search_with_no_source_reads_only_what_the_gate_allows(browsing):
     client, june, fake = browsing
+    june.inbox.readable = lambda withheld=(): {"mail", "messages"}  # both connected
     searched: list[dict] = []
     run = june.agent_tools.run
 
@@ -594,6 +595,21 @@ def test_a_search_uses_no_slot_of_a_source_it_does_not_read(browsing):
     # Mail is at its limit: the search reads Messages, rather than charging Messages and then being refused.
     assert not result.startswith("That didn't happen") and searched[-1]["source"] == "messages"
     assert sum(1 for _ in sentinel._windows["messages.read"]) == 1
+
+
+def test_a_search_with_nothing_it_may_read_uses_no_limit(browsing):
+    client, june, fake = browsing
+    limits = {"mail.read": {"max": 1, "per": 3600}, "messages.read": {"max": 1, "per": 3600}}
+    (client.app.state.settings.server.data_dir / "sentinel.json").write_text(json.dumps({"limits": limits}))
+    june.inbox.readable = lambda withheld=(): set()  # the only inbox is kept home from this model
+    for _ in range(3):
+        result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+        assert not result.startswith("That didn't happen")  # the tool says why, every time
+    sentinel = june.gate.sentinel
+    assert not sentinel._windows["mail.read"] and not sentinel._windows["messages.read"]
+    june.gate.sentinel.set_verdict("mail.read", "deny")
+    result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    assert result.startswith("That didn't happen")  # still the gate's call: a deny is a deny
 
 
 def test_choosing_what_a_search_reads_counts_once(tmp_path):

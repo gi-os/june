@@ -58,7 +58,7 @@ def test_a_grant_covers_only_what_started_the_action_that_asked(tmp_path):
 
 def test_some_kinds_are_never_granted(tmp_path):
     _, grants, _ = door(tmp_path)
-    for kind in ("device.add", "policy.change", "mcp.connect", "skill.install", "command.run", "mail.send", "message.send",
+    for kind in ("device.add", "policy.change", "mcp.connect", "skill.install", "command.run", "command.workspace", "mail.send", "message.send",
                  "browser.signin", "secret.read", "config.write"):
         assert not grantable(kind) and options(kind) == ["once"]
         with pytest.raises(GrantError):

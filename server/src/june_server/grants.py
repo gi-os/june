@@ -54,7 +54,9 @@ MONEY = frozenset({"purchase", "payment", "browser.checkout"})
 ONCE_ONLY = frozenset({"device.add", "policy.change", "mcp.connect", "skill.install"})
 # Kinds whose floor is "ask", in the Sentinel or in the contract's autonomy groups (commands, sending, signing in,
 # secrets, uploads). A grant never covers them. Money has a floor of ask too, and is the one exception (with a cap).
-FLOOR_ASK = frozenset({"command.run", "mail.send", "message.send", "browser.signin", "secret.read", "browser.upload"})
+FLOOR_ASK = frozenset({
+    "command.run", "command.workspace", "mail.send", "message.send", "browser.signin", "secret.read", "browser.upload",
+})
 TASK_LONGEST = dt.timedelta(hours=24)
 UNTIL_LONGEST = dt.timedelta(days=30)
 KEEP_ENDED = dt.timedelta(days=30)  # ended grants stay in the file this long, for the record

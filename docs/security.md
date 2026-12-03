@@ -25,7 +25,7 @@ Updated 2026-12-01. "Today" means `main` at that date, plus what the Sentinel pu
 7. **Tokens are scoped, hashed and revocable** by the owner from a terminal and from the phone. A token made for Claude Code cannot approve anything.
 8. **The public address answers as little as possible.** Only what a cloud service must reach (`/mcp`, `/oauth`, `/.well-known`) is on the tunnel.
 9. **Anything that can run away has a limit**: actions per hour, money per day, model calls per day, and one switch that pauses all of it.
-10. **Fail closed.** An unreadable policy file pauses June. A log that cannot be written stops her acting. A kind of action nobody has heard of needs approval.
+10. **Fail closed.** An unreadable policy file stops June, reading included. A log that cannot be written stops her acting. A kind of action nobody has heard of needs approval.
 11. **Say what happened.** Every outward action is in the audit log; everything June learns is in Learned with an undo.
 12. **This repo is public.** No personal data, hostnames, addresses or keys, ever (`AGENTS.md`, `tools/privacy-check`, `tests/test_public_repo.py`).
 
@@ -158,7 +158,7 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | Spending | The larger of the audit log's total and the proposals' total must stay under `daily_spending_cap` and any `per_purchase_cap` (from `[actions]`, or the policy file). Checked when the card is made and again when it runs. Bad or negative costs are refused |
 | Pause | `python -m june_server.sentinel pause "why"`. Acting kinds are denied, a running Desk task stops at its next step, and background model calls wait; reads (`memory.read`, `file.read`, `command.safe`, `mail.read`, `messages.read`, `calendar.read`, `browser.read`) still work. It lasts across restarts and is read on every check, so a terminal can pause a running server. It is its own file (`<data_dir>/paused.json`), so it works, and survives, when the policy file is damaged or replaced; only `resume` lifts it |
 | Audit | `<data_dir>/audit.jsonl`, mode 600, append-only. Per line: when, kind, target, why, verdict, rule, approval, result, amount. Never a secret (everything goes through `redact`; URLs lose user, query and fragment). Each line holds the hash of the line before it. `python -m june_server.sentinel verify` finds an edited, added or removed line. A cut-off *end* cannot be seen from inside the chain, so copy the head hash (`status`) somewhere else daily |
-| Fail closed | A damaged policy file, or any entry in it that can't be read, pauses June. A config cap that isn't an amount refuses every purchase. A log that cannot be written denies acting kinds, and an approved action does not start. A card checks the policy, pause and caps again when it runs. Unknown kinds ask |
+| Fail closed | A damaged policy file, or any entry or name in it that can't be read, stops June, reading included (its rules may close reads, so a pause is not enough). A config cap that isn't an amount refuses every purchase. A log that cannot be written denies acting kinds, and an approved action does not start. A card checks the policy, pause and caps again when it runs. Unknown kinds ask |
 
 ### Where the Sentinel is called
 
