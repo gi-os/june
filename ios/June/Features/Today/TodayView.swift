@@ -38,9 +38,10 @@ struct TodayView: View {
                 .padding(.bottom, 8)
         }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { store.showSettings = true } label: { Image(systemName: "gearshape") }
-                    .accessibilityLabel("Settings")
+            // On wide layouts the tab bar floats over the middle of the window, on top of this page's
+            // trailing toolbar slot, so the button sits in the header there.
+            if !wide {
+                ToolbarItem(placement: .topBarTrailing) { settingsButton }
             }
         }
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -70,8 +71,14 @@ struct TodayView: View {
             Spacer()
             Text("Awake").font(.caption.weight(.medium))
             PebbleView(pebble: .clay, width: 30, height: 26)
+            if wide { settingsButton }
         }
         .foregroundStyle(Color.cream)
+    }
+
+    private var settingsButton: some View {
+        Button { store.showSettings = true } label: { Image(systemName: "gearshape") }
+            .accessibilityLabel("Settings")
     }
 
     private var greeting: some View {
