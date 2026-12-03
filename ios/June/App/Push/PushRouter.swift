@@ -2,12 +2,12 @@ import Foundation
 import UIKit
 import UserNotifications
 
-/// What Approve and Deny on a notification do, without opening June.
+/// What Approve and Deny on a notification do, without opening June (contract 0.10, Notifications).
 struct PushActionRunner: Sendable {
     enum Outcome: Equatable, Sendable {
         /// The decision is recorded.
         case done
-        /// Needs the app (a cost to confirm with Face ID, or nothing to go on).
+        /// Needs the app (a cost, a proposal that needs Face ID, outside text to look at, or nothing to go on).
         case needsApp
         /// The proposal changed or was decided since the notification went out.
         case changed
@@ -16,20 +16,34 @@ struct PushActionRunner: Sendable {
 
     var fetch: @Sendable (_ id: String) async throws -> Proposal
     var decide: @Sendable (_ id: String, _ decision: ProposalDecisionRequest.Decision, _ revision: Int?) async throws -> Proposal
-    /// True when this phone signs its approvals on this connection (contract 0.10). The server turns an unsigned approval
-    /// down, and a signed one needs the approval screen's check of what is being approved, so those go to the app.
-    var phoneSigns: Bool
+    /// `GET /proposals/{id}/content`: the bytes the intent's digest covers.
+    var content: @Sendable (_ id: String) async throws -> Data
+    /// Signs an approval with the `tap` key (no Face ID: the action itself needs the phone unlocked). Nil when this phone
+    /// has no keys the server took.
+    var sign: @Sendable (_ proposal: Proposal, _ intent: Intent) async throws -> ProposalDecisionRequest?
+    /// `POST /proposals/{id}` with the whole signed body.
+    var decideSigned: @Sendable (_ id: String, _ request: ProposalDecisionRequest) async throws -> Proposal
 
-    init(phoneSigns: Bool = false,
-         fetch: @escaping @Sendable (String) async throws -> Proposal,
-         decide: @escaping @Sendable (String, ProposalDecisionRequest.Decision, Int?) async throws -> Proposal) {
-        self.phoneSigns = phoneSigns; self.fetch = fetch; self.decide = decide
+    init(fetch: @escaping @Sendable (String) async throws -> Proposal,
+         decide: @escaping @Sendable (String, ProposalDecisionRequest.Decision, Int?) async throws -> Proposal,
+         content: @escaping @Sendable (String) async throws -> Data = { _ in throw JuneAPIError.badResponse },
+         sign: @escaping @Sendable (Proposal, Intent) async throws -> ProposalDecisionRequest? = { _, _ in nil },
+         decideSigned: @escaping @Sendable (String, ProposalDecisionRequest) async throws -> Proposal = { _, _ in throw JuneAPIError.badResponse }) {
+        self.fetch = fetch; self.decide = decide; self.content = content; self.sign = sign; self.decideSigned = decideSigned
     }
 
-    init(api: any JuneAPI, phoneSigns: Bool = false) {
-        self.init(phoneSigns: phoneSigns,
-                  fetch: { try await api.proposal(id: $0) },
-                  decide: { try await api.decideProposal(id: $0, decision: $1, revision: $2) })
+    init(api: any JuneAPI) { self.init(api: api, keys: nil) }
+
+    /// `keys` are this phone's signing keys for the connection in use, or nil.
+    init(api: any JuneAPI, keys: PhoneKeys?) {
+        self.init(fetch: { try await api.proposal(id: $0) },
+                  decide: { try await api.decideProposal(id: $0, decision: $1, revision: $2) },
+                  content: { try await api.proposalContent(id: $0) },
+                  sign: { proposal, intent in
+                      guard let keys else { return nil }
+                      return try await ApprovalSigner.approval(for: proposal, intent: intent, keys: keys, reason: "Approve \(proposal.title)")
+                  },
+                  decideSigned: { try await api.decideProposal(id: $0, request: $1) })
     }
 
     func run(_ action: PushAction, payload: PushPayload?) async -> Outcome {
@@ -38,13 +52,34 @@ struct PushActionRunner: Sendable {
         case .deny:
             return await send(id, .deny, revision: payload?.revision)
         case .approve:
-            // Approving goes through only for the revision the notification told about, and never for anything that costs
-            // money: that needs the app and Face ID, whatever category the notification came in.
+            // Approve only for what the person was told about: the words must be the real ones (a private notification
+            // whose words weren't fetched is the plain alert), the proposal can't come from outside text, and the revision
+            // is the one in the notification.
             guard let revision = payload?.revision else { return .needsApp }
+            if payload?.notificationId != nil, payload?.wordsFetched != true { return .needsApp }
+            if payload?.readOutside == true { return .needsApp }
             guard let proposal = try? await fetch(id) else { return .failed }
-            if proposal.cost != nil || proposal.intent != nil || phoneSigns { return .needsApp }
             guard proposal.status == .waiting, proposal.revision == nil || proposal.revision == revision else { return .changed }
-            return await send(id, .approve, revision: revision)
+            switch ProposalCheck.intentState(proposal) {
+            case .none:
+                // An older server: the 0.9 way. Anything with a cost needs the app and Face ID.
+                if proposal.cost != nil { return .needsApp }
+                return await send(id, .approve, revision: revision)
+            case .updateJune:
+                return .needsApp
+            case .stale:
+                return .changed
+            case .ready(let intent):
+                // Only a proposal the tap key may sign, not after outside text, and with nothing the person didn't see.
+                guard proposal.approvableFromNotification, proposal.cost == nil else { return .needsApp }
+                guard let text = try? await content(id) else { return .failed }
+                guard case .matches = ProposalCheck.check(content: text, for: intent) else { return .changed }
+                let request: ProposalDecisionRequest?
+                do { request = try await sign(proposal, intent) } catch { return .needsApp }
+                if let request { return await sendSigned(id, request) }
+                // No keys on this phone: unsigned, as before 0.10. The server says if that isn't allowed any more.
+                return await send(id, .approve, revision: revision)
+            }
         }
     }
 
@@ -52,10 +87,23 @@ struct PushActionRunner: Sendable {
         do {
             _ = try await decide(id, decision, revision)
             return .done
-        } catch {
-            if case JuneAPIError.server(_, let code, _) = error, code == "conflict" || code == "not_found" { return .changed }
-            return .failed
+        } catch { return outcome(for: error) }
+    }
+
+    private func sendSigned(_ id: String, _ request: ProposalDecisionRequest) async -> Outcome {
+        do {
+            _ = try await decideSigned(id, request)
+            return .done
+        } catch { return outcome(for: error) }
+    }
+
+    private func outcome(for error: Error) -> Outcome {
+        if case JuneAPIError.server(_, let code, _) = error {
+            if code == "conflict" || code == "not_found" { return .changed }
+            // Paused, not allowed to approve yet, a signature the server didn't take: the app says why.
+            if ["paused", "signature_required", "bad_signature", "forbidden", "wrong_scope"].contains(code) { return .needsApp }
         }
+        return .failed
     }
 }
 
@@ -103,7 +151,7 @@ final class PushRouter {
                 await followUp(.changed, payload: payload)
                 return
             }
-            let outcome = await PushActionRunner(api: api, phoneSigns: app.signingKeys() != nil).run(action, payload: payload)
+            let outcome = await PushActionRunner(api: api, keys: app.signingKeys()?.keys).run(action, payload: payload)
             if outcome != .done { await followUp(outcome, payload: payload) }
         }
     }

@@ -11,9 +11,17 @@ struct PushPayload: Equatable, Sendable {
     var link: String?
     /// `aps.category`: what kind of notification it is (`PushCategory`). Nil for ones the app posts itself.
     var category: String?
+    /// June raised the proposal after reading outside text: it can't be approved from a notification (contract 0.10).
+    var readOutside = false
+    /// A private notification's id (contract 0.10). Its words are on the home server.
+    var notificationId: String?
+    /// The extension fetched the words. Without that, the alert on the screen is the plain one, and Approve on it opens the app.
+    var wordsFetched = false
 
-    init(cardId: String? = nil, proposalId: String? = nil, revision: Int? = nil, link: String? = nil, category: String? = nil) {
+    init(cardId: String? = nil, proposalId: String? = nil, revision: Int? = nil, link: String? = nil, category: String? = nil,
+         readOutside: Bool = false, notificationId: String? = nil, wordsFetched: Bool = false) {
         self.cardId = cardId; self.proposalId = proposalId; self.revision = revision; self.link = link; self.category = category
+        self.readOutside = readOutside; self.notificationId = notificationId; self.wordsFetched = wordsFetched
     }
 
     /// Reads a notification's `userInfo`. Nil when it carries no `june` object (the app just opens).
@@ -27,13 +35,16 @@ struct PushPayload: Equatable, Sendable {
         cardId = text("card_id")
         proposalId = text("proposal_id")
         link = text("link")
+        notificationId = text("notification_id")
+        readOutside = june["read_outside"] as? Bool == true
+        wordsFetched = PrivatePush.wasFetched(userInfo)
         // JSON numbers arrive as NSNumber; a server that quotes it still works.
         if let number = june["revision"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
             revision = number.intValue
         } else if let string = june["revision"] as? String {
             revision = Int(string)
         }
-        if cardId == nil, proposalId == nil, revision == nil, link == nil { return nil }
+        if cardId == nil, proposalId == nil, revision == nil, link == nil, notificationId == nil { return nil }
     }
 
     /// What a notification we post ourselves carries, so a tap on it opens the same thing.
@@ -43,6 +54,8 @@ struct PushPayload: Equatable, Sendable {
         if let proposalId { june["proposal_id"] = proposalId }
         if let revision { june["revision"] = revision }
         if let link { june["link"] = link }
+        if readOutside { june["read_outside"] = true }
+        if let notificationId { june["notification_id"] = notificationId }
         var out: [String: Any] = ["june": june]
         if let category { out["aps"] = ["category": category] }
         return out
