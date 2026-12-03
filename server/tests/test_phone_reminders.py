@@ -617,3 +617,73 @@ def test_a_long_title_is_checked_whole(phone):
     state.gate.sentinel.add_rule("reminders.add", long.strip(), "deny")
     assert "didn't happen" in use(phone, state, "add_to_reminders", items=[{"title": long}])
     assert tasks(phone) == []
+
+
+def test_a_grant_for_one_title_cant_clear_the_approval_another_title_in_the_batch_needs(phone):
+    state = june(phone)
+    state.gate.sentinel.add_rule("reminders.add", "Pay *", "ask")
+    state.grants.add(kind="reminders.add", target="Buy milk", mode="until", until=max(clock.now(), dt.datetime.now().astimezone()) + dt.timedelta(hours=2))
+    said, _, _, proposal = line_of(phone, state, "add_to_reminders", {}, items=[{"title": "Buy milk"}, {"title": "Pay Dana"}])
+    assert proposal is not None and [d.value for d in proposal.details][1] == "Pay Dana" and tasks(phone) == []  # the whole batch waits
+    line_of(phone, state, "add_to_reminders", {}, items=[{"title": "Buy milk"}])  # the grant still covers what it was for
+    assert [t["reminder"]["title"] for t in tasks(phone)] == ["Buy milk"]
+
+
+def test_a_scheduled_desk_approval_is_for_that_schedule_and_that_job(phone):
+    import types
+
+    state = june(phone)
+    run = types.SimpleNamespace(task=types.SimpleNamespace(id="task_sched1"))
+    data = {"id": "apr_sched1_1", "title": "Add to your Reminders", "command": "Milk", "explain": "Adds it"}
+    state._desk_proposal(run, data, "reminders.add", "", "Milk", "schedule", "job_weekly")
+    intent = state.proposals.get(data["proposal_id"]).intent
+    assert (intent.kind, intent.trigger, intent.source) == ("reminders.add", "schedule", "job_weekly")
+    data2 = {"id": "apr_you1_1", "title": "Add to your Reminders", "command": "Milk", "explain": "Adds it"}
+    state._desk_proposal(types.SimpleNamespace(task=types.SimpleNamespace(id="task_you1")), data2, "reminders.add", "", "Milk")
+    assert state.proposals.get(data2["proposal_id"]).intent.trigger is None  # one you started is yours
+
+
+def test_spaces_inside_a_reminders_title_dont_get_around_a_rule(phone):
+    state = june(phone)
+    send_items(phone, "reminders", {"id": "r9", "kind": "reminder", "title": "Pay   the  rent"})
+    state.gate.sentinel.add_rule("reminders.done", "Pay the rent", "deny")
+    assert "didn't happen" in use(phone, state, "complete_reminder", title="Pay the rent")
+    assert tasks(phone) == []
+
+
+def test_a_tick_off_the_phone_could_not_do_puts_the_reminder_back_on_today(phone):
+    state = june(phone)
+    use(phone, state, "complete_reminder", title="Pay rent")
+    (task,) = tasks(phone)
+    assert state.importer.items("reminders")["r1"]["data"]["done"] is True  # June says so now
+    report(phone, task["id"], "failed", error="No access to Reminders")
+    assert state.importer.items("reminders")["r1"]["data"]["done"] is False
+    assert use(phone, state, "complete_reminder", title="Pay rent").startswith("Asked their phone to tick off")  # and they can try again
+
+
+def test_a_different_phone_connecting_alone_does_not_inherit_the_old_phones_reminders(phone):
+    state = june(phone)
+    assert phone.delete("/v1/sources/reminders").status_code == 204  # disconnected, not forgotten: what was imported stays
+    second, second_key = pair_second(phone)
+    phone.post("/v1/sources/reminders/connect", json={}, headers=second)
+    phone.post("/v1/ingest", json={"source": "reminders", "items": []}, headers=second)
+    tasks(phone, **second)  # the new phone asks for its tasks
+    assert state.phone.owner_of("r1") is None  # the reminder came from the phone before
+    assert "can't be asked" in use(phone, state, "complete_reminder", title="Pay rent")
+    assert tasks(phone, **second) == []
+
+
+def test_reminder_titles_shown_to_the_model_taint_the_turn(phone):
+    state = june(phone)
+    send_items(phone, "reminders", {"id": "a1", "kind": "reminder", "title": "Buy milk"}, {"id": "a2", "kind": "reminder", "title": "Buy bread"})
+    turn: dict = {}
+    said, *_ = line_of(phone, state, "complete_reminder", turn, title="Buy")
+    assert "More than one matches" in said and state.gate.tainted(turn)
+
+
+def test_a_rule_made_while_a_batch_waits_for_its_first_title_holds_it_too(phone):
+    state = june(phone)
+    _, _, _, proposal = line_of(phone, state, "add_to_reminders", {"read": True}, items=[{"title": "Buy milk"}, {"title": "Pay Dana"}])
+    state.gate.sentinel.add_rule("reminders.add", "Buy *", "deny")
+    assert approve_and_wait(phone, proposal)["status"] == "failed"
+    assert tasks(phone) == []

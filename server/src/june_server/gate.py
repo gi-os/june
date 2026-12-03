@@ -354,7 +354,7 @@ def reminders_added(gate, tools, reminders: list[dict]) -> Hand:
     runs, each title is checked again, so a rule made meanwhile for any one of them holds the whole batch."""
 
     async def go():
-        for reminder in reminders[1:]:  # the first is checked again by ``Gate.do``
+        for reminder in reminders:  # all of them, the one the batch was asked about too
             decision = await gate.check("reminders.add", reminder["title"], count=False)
             if decision.denied:
                 raise Refused(decision.reason)
