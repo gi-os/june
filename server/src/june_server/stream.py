@@ -119,13 +119,44 @@ def _number_forms(text: str) -> set[str]:
     return {":".join(str(int(part)) for part in re.split(r"[:.,]", found) if part.isdigit()) for found in re.findall(r"\d+(?:[:.,]\d+)*", text)}
 
 
-def _twelve_hour(text: str) -> set[str]:
-    """The way people say the times in ``text``: 15:00 is also "3" and 15:30 is "3:30" (and 00:15 is "12:15")."""
-    said = set()
+def _twelve_hour(text: str) -> dict[str, set[str]]:
+    """The way people say the times in ``text``, with the half of the day each is from: 15:00 is also "3" (pm), 15:30 is
+    "3:30" (pm), 03:30 is "3:30" (am), and 00:15 is "12:15" (am)."""
+    said: dict[str, set[str]] = {}
     for hour, minute in re.findall(r"(?<![\d:.,])(\d{1,2}):(\d{2})(?![\d:])", text):
         small = int(hour) % 12 or 12
-        said.add(f"{small}:{int(minute)}" if int(minute) else str(small))
+        said.setdefault(f"{small}:{int(minute)}" if int(minute) else str(small), set()).add("pm" if int(hour) >= 12 else "am")
     return said
+
+
+_CLOCK = re.compile(
+    r"(?<![\d:.,])(\d{1,2})(?::(\d{2}))?(?![\d:])(?:\s*(a\.?m\.?|p\.?m\.?|o'clock))?", re.IGNORECASE,
+)
+_CLOCK_WORDS = re.compile(r"\b(?:at|around|by|until|till|before|after|from)\s+$", re.IGNORECASE)
+_UNITS = re.compile(r"\s*(?:min|mins|minutes?|hours?|hrs?|h|days?|weeks?|forms?|times?)\b", re.IGNORECASE)
+
+
+def _clock_mentions(text: str) -> tuple[dict[str, set[str | None]], set[str]]:
+    """The numbers in ``text`` that are said as a time of day, each with the am or pm it says (None when it says none): a
+    number with am or pm after it, or one that follows at, around, by, until, before or after and isn't followed by a unit.
+    "in 3 hours" is not one. Also the numbers that are said some other way (a countdown, a count, a date)."""
+    found: dict[str, set[str | None]] = {}
+    other: set[str] = set()
+    for match in _CLOCK.finditer(text):
+        hour, minute, meridiem = match.group(1), match.group(2), (match.group(3) or "").lower().replace(".", "")
+        after = text[match.end():]
+        if meridiem in ("am", "pm"):
+            half: str | None = meridiem
+        elif meridiem == "o'clock" or (_CLOCK_WORDS.search(text[: match.start()]) and not _UNITS.match(after)):
+            half = None
+        else:
+            half = "other"
+        token = f"{int(hour)}:{minute}" if minute and int(minute) else str(int(hour))
+        if half == "other":
+            other.add(token)
+        else:
+            found.setdefault(token, set()).add(half)
+    return found, other
 
 
 def _words(text: str) -> list[tuple[str, bool]]:
@@ -152,15 +183,21 @@ def claims(text: str) -> set[str]:
 
 
 def unsupported(text: str, texts: Iterable[str]) -> list[str]:
-    """Names, numbers and dates in ``text`` that none of ``texts`` has. Empty means it is grounded."""
+    """Names, numbers and dates in ``text`` that none of ``texts`` has. Empty means it is grounded. A time said the
+    12-hour way ("at 3" for 15:00) counts only when it is said as a time of day and its am or pm, if it has one, is the
+    source's: "at 3:30 am" is not 15:30, and "in 3 hours" is not the clock."""
     haystack = " ".join(texts)
-    numbers = _number_forms(haystack) | _twelve_hour(haystack)
+    numbers = _number_forms(haystack)
+    said, (mentions, elsewhere) = _twelve_hour(haystack), _clock_mentions(text)
     low = haystack.lower().replace("’", "'")
     missing = []
     for claim in sorted(claims(text)):
         if claim[:1].isdigit():
-            if claim not in numbers:
-                missing.append(claim)
+            if claim in numbers:
+                continue
+            if claim in said and claim in mentions and claim not in elsewhere and all(half is None or half in said[claim] for half in mentions[claim]):
+                continue
+            missing.append(claim)
         elif claim.replace("’", "'") not in low:
             missing.append(claim)
     return missing

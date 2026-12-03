@@ -86,6 +86,23 @@ def test_a_time_said_the_way_people_say_it_is_the_time_in_the_source():
     assert unsupported("Dentist at 3:45", ["Dentist 15:30"]) == ["3:45"]
 
 
+def test_the_half_of_the_day_has_to_agree_with_the_source():
+    source = ["Dentist at 15:30"]
+    assert unsupported("Dentist at 3:30 pm", source) == [] and unsupported("Dentist at 3:30pm", source) == []
+    assert unsupported("Dentist at 3:30 am", source) == ["3:30"]
+    assert unsupported("Dentist around 3 a.m.", ["Dentist 15:00"]) == ["3"]
+    assert unsupported("Dentist at 3 o'clock", ["Dentist 15:00"]) == []
+    assert unsupported("Early call at 3 am", ["Call 03:00"]) == []
+
+
+def test_a_clock_alias_is_never_a_countdown():
+    source = ["Dentist at 15:00 (in 1 h)"]
+    assert unsupported("The dentist is at 3", source) == []
+    assert unsupported("The dentist is in 3 hours", source) == ["3"]
+    assert unsupported("The dentist is in 1 hour", source) == []
+    assert unsupported("Dentist at 3, in 3 hours", source) == ["3"]  # the countdown part is still wrong
+
+
 def test_a_plain_word_at_the_start_of_a_sentence_is_not_a_name():
     assert claims("Leave in ten minutes. Remember to bring the card") == set()
     assert claims("Sam's flight leaves at 7") == {"sam", "7"}
