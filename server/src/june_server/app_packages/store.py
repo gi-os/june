@@ -402,7 +402,7 @@ class Store:
 
     def did(self, kind: str, title: str, *, install_id: str, detail: str = "", why: str = "", on_her_own: bool = False,
             undo: str = "", until: str = "", trigger: str = "", source: str = "", note_id: str = "", grant_id: str = "",
-            public: bool = True) -> dict:  # fmt: skip
+            public: bool = True, entry_key: str = "") -> dict:  # fmt: skip
         """One What June Did item (contract ``Activity``): kept in ``did.jsonl`` (with what the limits on notes count), and
         published to What June Did's own log through ``publish``. Undo there isn't wired yet; ``undo`` here says what it
         would be."""
@@ -416,6 +416,8 @@ class Store:
                 item[key] = value
         if undo:
             item["undo"] = {"label": undo, **({"until": until} if until else {})}
+        if entry_key:  # What June Did keeps one item per key: an approved card's own entry is keyed by its proposal
+            item["key"] = entry_key
         if self.publish is not None and public:  # one the owner approved on a card is in What June Did from the card
             try:
                 item["public_id"] = self.publish(item) or ""
