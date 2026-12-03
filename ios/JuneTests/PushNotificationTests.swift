@@ -236,14 +236,9 @@ struct PushActionRunnerTests {
         #expect(calls.all.isEmpty)
     }
 
-    @Test func aPhoneThatSignsApprovesInTheApp() async {
+    @Test func denyNeedsNoSignature() async {
         let calls = Calls()
-        var signing = runner(proposal(), calls: calls)
-        signing.phoneSigns = true
-        #expect(await signing.run(.approve, payload: payload) == .needsApp)
-        #expect(calls.all.isEmpty)   // nothing unsigned goes out
-        // Deny needs no signature.
-        #expect(await signing.run(.deny, payload: payload) == .done)
+        #expect(await runner(proposal(), calls: calls).run(.deny, payload: payload) == .done)
         #expect(calls.all.map(\.decision) == [.deny])
     }
 

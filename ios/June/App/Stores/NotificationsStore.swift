@@ -56,6 +56,8 @@ final class NotificationsStore {
     @ObservationIgnored private let system: any PushSystem
     @ObservationIgnored private let environment: PushEnvironment
     @ObservationIgnored private let defaults: UserDefaults
+    /// Whether the extension can fetch private notifications' words on this connection (said to the server with the token).
+    @ObservationIgnored var canFetch: @MainActor () -> Bool = { false }
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private var quietTask: Task<Void, Never>?
     /// Counts the edits, so only the last answer replaces the screen.
@@ -73,6 +75,7 @@ final class NotificationsStore {
          defaults: UserDefaults = .standard) {
         resolveAPI = { [unowned app] in app.api }
         self.system = system; self.environment = environment; self.defaults = defaults
+        canFetch = { [unowned app] in app.canFetchPrivateNotifications }
     }
 
     init(api: any JuneAPI, system: any PushSystem, environment: PushEnvironment = .development,
@@ -146,7 +149,7 @@ final class NotificationsStore {
         guard let token, token != sentToken, let api = resolveAPI() else { return }
         let mine = epoch
         do {
-            try await api.registerPush(PushRegistration(token: token, environment: environment))
+            try await api.registerPush(PushRegistration(token: token, environment: environment, fetches: canFetch() ? true : nil))
             // Done for the connection that was asked. If another took over meanwhile, it still needs its own.
             guard epoch == mine else { return }
             sentToken = token
@@ -167,6 +170,13 @@ final class NotificationsStore {
             guard epoch == mine else { return }
             settings = loaded; errorMessage = nil
         } catch { if epoch == mine { fail(error) } }
+    }
+
+    /// "Private" on: a push carries no words, and this phone fetches them from your server. Off: the push has them.
+    /// Turning it on is refused by nothing here; the screen warns when this phone can't fetch yet.
+    func setPrivate(_ on: Bool) async {
+        settings?.isPrivate = on
+        await patch(NotificationSettingsPatch(isPrivate: on))
     }
 
     func setOn(_ on: Bool) async {

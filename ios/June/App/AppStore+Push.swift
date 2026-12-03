@@ -65,11 +65,25 @@ extension AppStore {
     /// the old server is told to stop pushing to this phone (best effort: the payload names no server, so a push that
     /// still came from it could not be told apart from the new one's).
     func notePushConnection(server: String, token: String?, previous: (any JuneAPI)?) {
+        updateSharedConnection(server: server, token: token)
         let identity = PushConnection.identity(server: server, token: token, sample: useSampleData)
         if PushConnection.mark(identity: identity, defaults: defaults) {
             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             if let old = previous as? HTTPJuneAPI, old.token != nil { Task { try? await old.unregisterPush() } }
         }
+    }
+
+    /// Tells the notification extension which server to ask for a private notification's words, and with which token.
+    /// Sample mode, an unpaired phone and an address the extension can't use (plain http on a home network) clear it. If it can't be saved (no shared Keychain group, as in an unsigned
+    /// build), the app doesn't say it can fetch, and the server sends the plain alert instead.
+    func updateSharedConnection(server: String, token: String?) {
+        // Only a connection the extension may use: its rule for the address is the same one it checks before a request.
+        guard !useSampleData, let token, !server.isEmpty, PrivatePush.canFetch(server: server) else {
+            PrivatePushConnection.store.clear()
+            canFetchPrivateNotifications = false
+            return
+        }
+        canFetchPrivateNotifications = PrivatePushConnection.store.save(SharedConnection(server: server, token: token))
     }
 
     var pushConnectionSince: Date? { PushConnection.since(defaults) }
@@ -108,4 +122,9 @@ extension AppStore {
             openLink(link)
         }
     }
+}
+
+/// The one place the app keeps the connection the notification extension reads. Tests put a store of their own here.
+enum PrivatePushConnection {
+    nonisolated(unsafe) static var store: any SharedConnectionStore = KeychainSharedConnectionStore()
 }

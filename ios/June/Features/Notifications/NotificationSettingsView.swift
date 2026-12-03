@@ -32,6 +32,26 @@ struct NotificationSettingsView: View {
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("notificationsOn")
                 }
+                if let isPrivate = settings.isPrivate {
+                    Section {
+                        Toggle(isOn: Binding(get: { isPrivate }, set: { on in Task { await notifications.setPrivate(on) } })) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Private notifications")
+                                Text("Alerts only say June has something. The words come from your server.")
+                                    .font(.footnote).foregroundStyle(Color.ink2)
+                            }
+                        }
+                        .tint(.clay)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("privateNotifications")
+                    } footer: {
+                        if isPrivate, !store.canFetchPrivateNotifications {
+                            Text("This phone can't fetch the words, so alerts show no text. It needs an https address (a Tailscale https address works), and a build signed for it.")
+                                .accessibilityIdentifier("cannotFetchNote")
+                        }
+                    }
+                    .disabled(!settings.on)
+                }
                 Section {
                     ForEach(kinds) { kind in
                         Toggle(isOn: Binding(get: { settings.kinds[keyPath: kind.keyPath] },

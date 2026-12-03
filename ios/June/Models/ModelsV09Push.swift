@@ -22,6 +22,13 @@ struct PushRegistration: Codable, Equatable, Sendable {
     /// The APNs device token, as lowercase hex.
     var token: String
     var environment: PushEnvironment
+    /// True when this app can fetch the words of a private notification from the home server (contract 0.10). Left out
+    /// otherwise: a server with `private` on then sends this device the plain alert, with no words.
+    var fetches: Bool?
+
+    init(token: String, environment: PushEnvironment, fetches: Bool? = nil) {
+        self.token = token; self.environment = environment; self.fetches = fetches
+    }
 
     /// Apple hands the token over as bytes; the server wants hex.
     static func hex(_ token: Data) -> String {
@@ -87,9 +94,13 @@ struct NotificationSettings: Codable, Hashable, Sendable {
     var on: Bool
     var kinds: Kinds
     var quiet: Quiet?
+    /// Contract 0.10: a push carries no words, and the app fetches them. Left out by older servers.
+    var isPrivate: Bool?
 
-    init(on: Bool = true, kinds: Kinds = Kinds(), quiet: Quiet? = nil) {
-        self.on = on; self.kinds = kinds; self.quiet = quiet
+    private enum CodingKeys: String, CodingKey { case on, kinds, quiet, isPrivate = "private" }
+
+    init(on: Bool = true, kinds: Kinds = Kinds(), quiet: Quiet? = nil, isPrivate: Bool? = nil) {
+        self.on = on; self.kinds = kinds; self.quiet = quiet; self.isPrivate = isPrivate
     }
 }
 
@@ -105,12 +116,14 @@ struct NotificationSettingsPatch: Encodable, Equatable, Sendable {
     /// By the wire name: `needs_you`, `reminders`, `done`, `suggestions`, `recap`.
     var kinds: [String: Bool]?
     var quiet: Quiet?
+    var isPrivate: Bool?
 
-    enum CodingKeys: String, CodingKey { case on, kinds, quiet }
+    enum CodingKeys: String, CodingKey { case on, kinds, quiet, isPrivate = "private" }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(on, forKey: .on)
+        try c.encodeIfPresent(isPrivate, forKey: .isPrivate)
         try c.encodeIfPresent(kinds, forKey: .kinds)
         switch quiet {
         case .set(let value): try c.encode(value, forKey: .quiet)

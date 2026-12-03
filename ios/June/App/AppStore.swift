@@ -130,6 +130,8 @@ final class AppStore {
         guard !text.isEmpty, case .failure(let problem) = ServerAddress.check(text) else { return nil }
         return problem
     }
+    /// True when the connection is saved where the notification extension can read it (contract 0.10, Private notifications).
+    var canFetchPrivateNotifications = false
     var isPairing = false
 
     // Data
