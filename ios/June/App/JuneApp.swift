@@ -82,6 +82,7 @@ struct JuneApp: App {
                 .environment(reminders)
                 .task {
                     store.reload()
+                    MacWindow.configure()
                     await PhoneTasks.run()
                 }
                 // Does this server have threads? (Today shows "Ask about this card" only if it does.)
@@ -117,6 +118,7 @@ struct JuneApp: App {
                     }
                 }
         }
+        .commands { JuneCommands(store: store) }
         // The background refresh (registered in project.yml): do the tasks, and ask for the next refresh.
         .backgroundTask(.appRefresh(PhoneTasks.refreshIdentifier)) {
             await MainActor.run { PhoneTasks.scheduleRefresh() }
