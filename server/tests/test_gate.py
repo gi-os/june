@@ -741,3 +741,25 @@ def test_pay_with_saved_card_takes_only_true_or_false(tmp_path):
         assert "true or false" in str(problem)
     else:
         raise AssertionError("a quoted false must not load")
+
+
+def test_a_file_hand_notes_what_the_file_said_when_it_runs_not_when_it_was_made(tmp_path):
+    notes = []
+    target = tmp_path / "a.txt"
+    target.write_text("first")
+    hand = gate.write_file(tmp_path, "a.txt", "third", first=lambda: notes.append(target.read_text()))
+    target.write_text("second")  # the owner edits it while the card waits
+    asyncio.run(hand._go())
+    assert notes == ["second"] and target.read_text() == "third"
+
+
+def test_a_skill_hand_notes_what_the_skill_was_when_it_runs():
+    seen = []
+
+    class Skills:
+        def save(self, name, description, instructions):
+            seen.append("saved")
+            return ("skill", True, "abc")
+
+    hand = gate.save_skill(Skills(), "tidy", "When asked", "Steps", first=lambda: seen.append("before"))
+    assert asyncio.run(hand._go()) == ("skill", True, "abc") and seen == ["before", "saved"]

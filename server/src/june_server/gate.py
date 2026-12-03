@@ -219,8 +219,16 @@ def command(commands: _commands.Commands, line: str, *, shell: bool, folder: str
     return hand
 
 
-def write_file(workspace, path: str, content: str) -> Hand:
-    return Hand("write a file", _sync(_commands.write_file, workspace, path, content), lambda said: "ok" if said.startswith("Wrote") else "not written")
+def write_file(workspace, path: str, content: str, *, first: Callable[[], Any] | None = None) -> Hand:
+    """``first`` runs just before the write, when it is carried out (an approval can wait a long time): to note what the
+    file said then."""
+
+    def go() -> str:
+        if first is not None:
+            first()
+        return _commands.write_file(workspace, path, content)
+
+    return Hand("write a file", _sync(go), lambda said: "ok" if said.startswith("Wrote") else "not written")
 
 
 def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None, asked_for: bool = False) -> Hand:
@@ -231,9 +239,15 @@ def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool,
     return Hand("note a fact", _sync(state.remember, about, kind, fact, said, cloud=cloud, **more))
 
 
-def save_skill(skills, name: str, description: str, instructions: str) -> Hand:
-    """Returns (skill, new, commit), as ``SkillStore.save`` does."""
-    return Hand("save a skill", _sync(skills.save, name, description, instructions))
+def save_skill(skills, name: str, description: str, instructions: str, *, first: Callable[[], Any] | None = None) -> Hand:
+    """Returns (skill, new, commit), as ``SkillStore.save`` does. ``first`` runs just before it is saved, when it is carried out."""
+
+    def go():
+        if first is not None:
+            first()
+        return skills.save(name, description, instructions)
+
+    return Hand("save a skill", _sync(go))
 
 
 def goto(backend, url: str) -> Hand:

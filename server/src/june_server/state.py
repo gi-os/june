@@ -1073,16 +1073,16 @@ class State:
             if name == "save_skill":
                 wanted, description = str(args.get("name", "")), str(args.get("description", ""))
                 instructions = str(args.get("instructions", ""))
-                before = self.skills.get(wanted.strip().lower())
                 asked_to = owner_asked("skill", asked, desk="run" in turn)
-                hand = hands.save_skill(self.skills, wanted, description, instructions)
+                seen: dict = {}  # what the skill was just before it was saved: an approval can wait while it changes
+                hand = hands.save_skill(self.skills, wanted, description, instructions, first=lambda: seen.update(before=self.skills.get(wanted.strip().lower())))
                 acted = await self.gate.act("skill.write", wanted, description, turn, hand, says=[wanted, description, instructions])
                 cloud = bool(turn.get("withheld"))
                 if not acted.ran:
 
                     def kept(value) -> tuple[bool, str]:
                         skill, new, commit = value
-                        self._skill_kept(skill, new, commit, before, asked_to, cloud)
+                        self._skill_kept(skill, new, commit, seen.get("before"), asked_to, cloud)
                         return True, f"Saved {skill.name}. It counts from the next message."
 
                     return await self._keep_after_ok(
@@ -1095,7 +1095,7 @@ class State:
                         approver, turn, kept,
                     )
                 skill, new, commit = acted.value
-                self._skill_kept(skill, new, commit, before, asked_to, cloud)
+                self._skill_kept(skill, new, commit, seen.get("before"), asked_to, cloud)
                 word = "learned" if new else "updated"
                 event = "new" if new else "used"
                 return (
@@ -1121,15 +1121,15 @@ class State:
             if name == "write_file":
                 path = str(args.get("path", "")).strip()
                 content = str(args.get("content", ""))
-                before = self.changes.file_before(path)
-                hand = hands.write_file(self.commands.workspace, path, content)
+                seen: dict = {}  # what the file said just before it was written: an approval can wait while it changes
+                hand = hands.write_file(self.commands.workspace, path, content, first=lambda: seen.update(before=self.changes.file_before(path)))
                 acted = await self.gate.act("file.write", path, "", turn, hand, says=[path, content])
                 if not acted.ran:
 
                     def written(said: str) -> tuple[bool, str]:
                         if said.startswith("Wrote"):
                             self.outside.wrote(path, content, own=False)  # written in a turn that read outside text
-                            self.changes.file_written(path, before, content)
+                            self.changes.file_written(path, seen.get("before", (False, None)), content)
                         return said.startswith("Wrote"), said
 
                     return await self._keep_after_ok(
@@ -1140,7 +1140,7 @@ class State:
                 said = acted.value
                 if said.startswith("Wrote"):
                     self.outside.wrote(path, content, own=not self.gate.tainted(turn))
-                    self.changes.file_written(path, before, content)
+                    self.changes.file_written(path, seen.get("before", (False, None)), content)
                 line = ToolLine(summary=f"wrote {path[:60]}") if said.startswith("Wrote") else None
                 return said, line, None, None
             if name.startswith("browser_"):

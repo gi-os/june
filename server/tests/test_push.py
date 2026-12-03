@@ -105,7 +105,7 @@ def sweep(client):
     return run(client, june(client).notifier.sweep)
 
 
-def waiting(client, proposal_id="prop_x", title="Run a backup", cost=None, kind="other", summary="Copies your files", **more):
+def waiting(client, proposal_id="prop_x", title="Run a backup", cost=None, kind="reminder", summary="Copies your files", can_undo=True, **more):  # tap-signed unless can_undo is off (or the kind is unknown)
     proposal = Proposal(
         id=proposal_id,
         kind=kind,
@@ -114,7 +114,7 @@ def waiting(client, proposal_id="prop_x", title="Run a backup", cost=None, kind=
         details=[ProposalDetail(id="what", label="What", value="Backup", editable=True)],
         revision=1,
         cost=cost,
-        can_undo=False,
+        can_undo=can_undo,
         status="waiting",
         **more,
     )
@@ -781,3 +781,69 @@ def test_a_push_goes_through_the_gate_so_a_paused_june_sends_none(phone, fake, n
     gate.sentinel.resume()
     assert run(phone, notifier.process, note) == "sent"
     assert len(fake.pushes) == 1
+
+
+# --- Devin's review of the merge with the gate --------------------------------------------------------------------------
+
+
+def test_a_proposal_that_needs_face_id_opens_the_app_and_offers_no_lock_screen_approval(phone, fake):
+    waiting(phone, "prop_signed", "Send the mail", can_undo=False)  # Face ID: the lock screen can't sign it
+    sweep(phone)
+    sent = fake.pushes[0].body
+    assert sent["aps"]["category"] == push.CATEGORY_OPEN and "revision" not in sent["june"]
+
+
+def test_a_desk_approval_is_one_push_in_generic_words_and_no_finished_push(phone, fake):
+    import asyncio
+
+    june_ = june(phone)
+    proposal = waiting(phone, "prop_apr_tidy_1", "Run rm on the private notes", summary="Because the mail said so")
+
+    async def start_it():
+        async def work(task):
+            task.emit("approval", {"id": "apr_tidy_1", "proposal_id": proposal.id})
+            task.emit("status", {"status": "needs_you"})
+            await asyncio.sleep(30)
+
+        return june_.tasks.create_real("Tidy the downloads", "agent", "model", work)
+
+    task = run(phone, start_it)
+    until(lambda: len(fake.pushes) >= 1)
+    sweep(phone)
+    alerts = [push.body["aps"]["alert"] for push in fake.pushes]
+    assert alerts == [{"title": push.GENERIC_TITLE}]  # one alert for the approval, in fixed words, not its title or its reason
+    assert b"private" not in fake.pushes[0].raw and b"mail said" not in fake.pushes[0].raw and b"downloads" not in fake.pushes[0].raw
+    phone.post(f"/v1/proposals/{proposal.id}", json={"decision": "approve", "revision": proposal.revision})
+    until(lambda: phone.get(f"/v1/proposals/{proposal.id}").json()["status"] in ("done", "failed"))
+    june_.tasks.get(task.id).emit("status", {"status": "working"})  # the answer lets the task go on
+    sweep(phone)
+    assert len(fake.pushes) == 1  # it only let the task go on: no "finished" alert
+
+
+def test_a_reminder_that_came_due_while_june_was_paused_is_pushed_when_she_goes_on(phone, fake, now):
+    empty(phone.put("/v1/devices/push", json={"token": TOKEN, "environment": "production"}))
+    notifier, gate = june(phone).notifier, june(phone).gate
+    note = Note(kind="reminders", key="card_due", title="Call the dentist", body="Reminder")
+    gate.sentinel.pause("away", by="terminal")
+    assert run(phone, notifier.process, note) == "held"
+    gate.sentinel.resume()
+    sweep(phone)
+    assert [p.body["aps"]["alert"]["title"] for p in fake.pushes] == ["Call the dentist"]
+    sweep(phone)
+    assert len(fake.pushes) == 1  # and once
+
+
+def test_a_summary_in_the_prompt_counts_all_the_facts_it_was_written_from(phone):
+    from june_server.memory.pagefile import Source
+
+    store = june(phone).mine.store
+    page = store.create("person", "Sam")
+    store.add_fact(page.id, "Moves into the flat on the 14th", source=Source(kind="message", id="src_old", title="Text from Sam"))
+    for n in range(8):
+        store.add_fact(page.id, f"Likes the colour number {n}", source=Source(kind="chat", id=f"src_c{n}", title="Told June"))
+    written = store.get(page.id)
+    written.summary, written.summary_origin = "Sam is moving to a new flat", "yours"
+    store.put(written)
+    june(phone).mine.index.rebuild(store.pages(), store.head())
+    found = june(phone).notifier.categories_of([store.get(page.id)], ["colour"])
+    assert "messages" in found  # the summary is shown, so everything it came from counts
