@@ -135,13 +135,18 @@ App rooms get their own, which reads inside https:
 
 | Kind | Default | Floor | Limit |
 |---|---|---|---|
-| `app.read` | allow | | 300 an hour |
+| `app.read` | allow (a "reads" kind) | | |
 | `app.change` | ask | | 60 an hour |
 | `app.spend` | ask | ask | 10 a day |
-| `app.run` | allow | | 960 a day (96 per app, counted per app) |
+| `app.run` | allow (a "reads" kind) | | 96 a day per app, counted by the app store |
 | `app.install` | ask | ask | 10 a day |
-| `app.remove` | ask | | 10 a day |
-| `app.write` | ask | | 30 an hour |
+| `app.remove` | ask | ask | 10 an hour |
+| `app.write` | ask | ask | 20 an hour |
+
+`app.read`, `app.run` and `app.remove` are also the 0.9 apps' kinds (PR 120) and are written as that PR writes them, so
+the two agree on main. A "reads" kind is allowed while June is paused, so the app store refuses an app tool read and a
+background run itself while she is paused. `app.change` here is an app tool that changes something (contract 0.11);
+0.11 calls June changing one of her own apps `app.write`.
 
 `app.spend` is money to `intents.py` and `grants.py`: Face ID, and a grant needs a cap. `app.install` is once only.
 

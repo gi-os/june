@@ -405,7 +405,7 @@ class Store:
 
     def did(self, kind: str, title: str, *, install_id: str, detail: str = "", why: str = "", on_her_own: bool = False,
             undo: str = "", until: str = "", trigger: str = "", source: str = "", note_id: str = "", grant_id: str = "",
-            extra: dict | None = None) -> dict:  # fmt: skip
+            extra: dict | None = None, public: bool = True) -> dict:  # fmt: skip
         """One What June Did item (contract ``Activity``): kept in ``did.jsonl`` (with what the limits on notes count), and
         published to What June Did's own log through ``publish``. Undo there isn't wired yet; ``undo`` here says what it
         would be."""
@@ -421,7 +421,7 @@ class Store:
             item["undo"] = {"label": undo, **({"until": until} if until else {})}
         for key, value in (extra or {}).items():  # the server's own bookkeeping (a note's call), kept beside the item
             item.setdefault(key, value)
-        if self.publish is not None:
+        if self.publish is not None and public:  # one the owner approved on a card is in What June Did from the card
             try:
                 item["public_id"] = self.publish(item) or ""
             except Exception:  # the package's own line is still kept

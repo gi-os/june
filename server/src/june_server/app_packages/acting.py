@@ -406,7 +406,7 @@ class Acting_:
             )  # fmt: skip
             packages.store.did(
                 "paid" if kind == "app.spend" else "changed", f"{tool.name} in {other.name}", install_id=record.install_id,
-                why=f"{record.name}: {note.text}"[:120], trigger="app", source=record.install_id, note_id=note.id,
+                why=f"{record.name}: {note.text}"[:120], trigger="app", source=record.install_id, note_id=note.id, public=False,
             )  # fmt: skip
             return not failed, "Done." if not failed else "The tool said it failed."
 
