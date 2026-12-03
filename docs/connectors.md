@@ -53,3 +53,7 @@ An entry with a built-in's id replaces it (a different address, say). A service 
 ## Try it
 
 `server/tests/fake_oauth_mcp.py` is an invented service with a fake MCP server and OAuth sign-in. The tests use it (`server/tests/test_connectors.py`) to run the whole round trip, with the phone's part done by hand. The sample server (no config file) shows Notion connected and two more suggested, and never reaches a service.
+
+## A new connector needs your OK
+
+Signing in is not enough. When the service's page sends you back, the connector stays `connecting` (detail "Waiting for your OK") and June uses none of its tools, until you approve a `mcp.connect` proposal (tier `auth`: it asks for Face ID) that names the service and what June could do with it. A no signs out and forgets the sign-in. The approval is kept with the tokens, so a restart keeps a connector you approved and drops one you never did. Signing in again to a service you already approved is not asked again.

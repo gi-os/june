@@ -87,13 +87,29 @@ def source(client, source_id=ACME):
     return next(s for s in ok(client.get("/v1/setup/connectors"), [contract.SOURCE]) if s["id"] == source_id)
 
 
-def sign_in(client, acme):
-    """The whole sign-in, with the phone's part done by hand: open the service's page, follow where it sends you."""
+def waiting_ok(client):
+    """The ``mcp.connect`` proposal a new sign-in waits on."""
+    return until(lambda: next((p for p in client.get("/v1/proposals", params={"status": "waiting"}).json() if p["title"].startswith("Connect ")), None))
+
+
+def decide(client, proposal, decision="approve"):
+    response = client.post(f"/v1/proposals/{proposal['id']}", json={"decision": decision, "revision": proposal.get("revision", 1)})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def sign_in(client, acme, approve=True):
+    """The whole sign-in, with the phone's part done by hand: open the service's page, follow where it sends you, and
+    say yes to June using it (a new connector needs that: ``mcp.connect``)."""
     answer = ok(client.post(f"/v1/sources/{ACME}/connect", json={}), OPEN_URL)
     back = acme.page(answer["url"])
     callback = client.get("/connectors/callback", params=query_of(back))
     assert callback.status_code == 200, callback.text
-    until(lambda: source(client)["status"] == "on")
+    # A service June was already approved for is on at once; a new one waits for the OK.
+    until(lambda: source(client)["status"] == "on" or (source(client)["status"] == "connecting" and source(client).get("detail") == "Waiting for your OK"))
+    if approve and source(client)["status"] != "on":
+        decide(client, waiting_ok(client))
+        until(lambda: source(client)["status"] == "on")
     return answer
 
 
@@ -136,6 +152,8 @@ def test_a_sign_in_needs_the_state_june_sent(june, acme):
     assert june.get("/connectors/callback", params={"code": back["code"]}).status_code == 400
     assert source(june)["status"] == "connecting"
     assert june.get("/connectors/callback", params=back).status_code == 200  # the right one still works
+    until(lambda: source(june).get("detail") == "Waiting for your OK")
+    decide(june, waiting_ok(june))
     until(lambda: source(june)["status"] == "on")
 
 
@@ -237,11 +255,6 @@ def offered(model_call) -> list[str]:
 
 def proposal_of(events):
     return events[-1][1]["proposals"][0]
-
-
-def decide(client, proposal, decision):
-    response = client.post(f"/v1/proposals/{proposal['id']}", json={"decision": decision, "revision": 1})
-    assert response.status_code == 200, response.text
 
 
 def test_nothing_is_offered_or_sent_before_you_sign_in(june, acme, fake_model):
@@ -1111,3 +1124,51 @@ def test_a_connector_card_can_be_rated_on_the_sample_server(client):
 def test_a_connector_card_can_be_rated_on_a_real_server(june):
     say(june, "add this to my Acme")
     assert june.post("/v1/feedback", json={"target_type": "card", "target_id": "card_con_acme", "rating": "down"}).status_code == 204
+
+
+# --- a new connector needs the owner's OK (mcp.connect) ---------------------------------------------------------
+
+
+def test_a_signed_in_service_is_not_junes_to_use_until_you_approve_it(june, acme, fake_model):
+    sign_in(june, acme, approve=False)
+    assert source(june)["status"] == "connecting" and source(june)["detail"] == "Waiting for your OK"
+    proposal = waiting_ok(june)
+    assert proposal["tier"] == "auth" and proposal["intent"]["kind"] == "mcp.connect" and proposal["intent"]["target"] == ACME
+    assert "Acme" in proposal["title"] and "Read and add pages" in [d["value"] for d in proposal["details"]]
+    fake_model.replies.append("hi")
+    send(june, text="hey", agent="local")
+    assert not [name for name in offered(fake_model.calls[-1]) if name.startswith("mcp__")]  # none of its tools is offered yet
+    decide(june, proposal)
+    until(lambda: source(june)["status"] == "on")
+    assert "detail" not in source(june)
+
+
+def test_saying_no_signs_the_service_out(june, acme):
+    sign_in(june, acme, approve=False)
+    decide(june, waiting_ok(june), "deny")
+    until(lambda: source(june)["status"] == "off")
+    assert not (june.app.state.june.connectors.items[ACME].tokens.signed_in())
+
+
+def test_a_sign_in_nobody_approved_is_not_on_after_a_restart(real_settings, acme, fake_model):
+    settings = serving(real_settings, acme)
+    first = start(settings)
+    try:
+        sign_in(first, acme, approve=False)
+    finally:
+        first.__exit__(None, None, None)
+    second = start(settings)
+    try:
+        assert source(second)["status"] == "off"
+    finally:
+        second.__exit__(None, None, None)
+
+
+def test_the_yes_is_for_the_sign_in_it_was_asked_on(june, acme):
+    sign_in(june, acme, approve=False)
+    proposal = waiting_ok(june)
+    june.delete(f"/v1/sources/{ACME}")  # signed out while the card waited
+    until(lambda: source(june)["status"] == "off")
+    decide(june, proposal)
+    until(lambda: june.get(f"/v1/proposals/{proposal['id']}").json()["status"] in ("done", "failed"))
+    assert june.get(f"/v1/proposals/{proposal['id']}").json()["status"] == "failed" and source(june)["status"] == "off"

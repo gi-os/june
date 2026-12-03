@@ -39,6 +39,7 @@ LOOK_EVERY = dt.timedelta(minutes=10)  # how often June looks at your mail for s
 TURNED_OFF = "Turned off in the server's config"
 LISTED_ELSEWHERE = "Already set up in the server's config"
 NOT_NOW = "act_not_now"
+WAITING_FOR_OK = "Waiting for your OK"
 
 # --- which tools change something --------------------------------------------------------
 
@@ -91,12 +92,30 @@ class Connector(McpSignIn):
         self.generation = 0  # which sign-in this is: it changes when you sign in or out, so an old OK can't act on a new one
         self._link: Link | None = None
         self.detail: str | None = blocked
-        self.status = "on" if blocked is None and self.tokens is not None and self.tokens.signed_in() else "off"
+        # Signed in is not enough: the owner has to have said yes to June using it (``mcp.connect``, see ``approved``).
+        self.status = "on" if blocked is None and self.approved else "off"
         self.signed_in_hook: Callable[[Connector], None] = lambda connector: None
 
     @property
     def id(self) -> str:
         return self.settings.id
+
+    @property
+    def approved(self) -> bool:
+        """Whether the owner approved June using this sign-in. Tokens alone are not a yes: a new connector waits for it."""
+        return self.tokens is not None and self.tokens.approved()
+
+    def waiting_for_ok(self) -> None:
+        self.status, self.detail = "connecting", WAITING_FOR_OK
+
+    async def approve(self) -> None:
+        """The owner said yes (the ``mcp.connect`` proposal, run by the gate): June may use this sign-in now."""
+        if self.tokens is None or not self.tokens.signed_in():
+            raise RuntimeError("signed out")  # signed out while the card waited
+        await asyncio.to_thread(self.tokens.approve)
+        self.generation += 1
+        self.expired = False
+        self.status, self.detail = "on", None
 
     def link(self) -> Link:
         """The connection, through the MCP client (its timeouts), made the first time it is needed."""
@@ -128,6 +147,8 @@ class Connector(McpSignIn):
         if self.status == "on":
             self.expired = False
             self.generation += 1
+            if not self.approved:
+                self.waiting_for_ok()  # signed in, but not June's to use until they approve it
             self.signed_in_hook(self)
 
     async def sign_out(self) -> None:
@@ -172,6 +193,8 @@ class Connectors:
         self._looked: dt.datetime | None = None
         self._connecting: dict[str, float] = {}  # the sample server: when "connecting" began
         self._soon: set[asyncio.Task] = set()
+        # Told when a connector is signed in and not yet approved: the server asks the owner (State sets it). Until then it stays connecting.
+        self.ask_to_connect: Callable[[Connector], None] = lambda connector: None
         if not self._real:
             self._seed_sample()
 
@@ -332,7 +355,10 @@ class Connectors:
         return card.model_copy(update={"actions": []})
 
     def _signed_in(self, connector: Connector) -> None:
-        self.suggestions.done(connector.id)
+        if connector.status == "on":
+            self.suggestions.done(connector.id)
+        else:
+            self.ask_to_connect(connector)
 
     # --- connecting ---
 
@@ -357,7 +383,11 @@ class Connectors:
             if not await self._answers(connector):
                 connector.status, connector.detail = "error", f"{name} didn't let June in"
                 raise ApiError(503, "unavailable", f"Couldn't reach {name}")
-            self.suggestions.done(source_id)
+            if connector.approved:
+                self.suggestions.done(source_id)
+            else:  # the sign-in still worked, but nobody has said yes to it yet
+                connector.waiting_for_ok()
+                self.ask_to_connect(connector)
         return result
 
     def _connect_sample(self, connector: Connector) -> ConnectResult:

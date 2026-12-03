@@ -112,6 +112,13 @@ class TokenFile:
     def signed_in(self) -> bool:
         return bool(self._read().get("tokens"))
 
+    def approved(self) -> bool:
+        """Whether the owner said yes to June using this sign-in (``mcp.connect``). Kept with the tokens, so it goes when they do."""
+        return bool(self._read().get("approved")) and self.signed_in()
+
+    def approve(self) -> None:
+        self._write("approved", True)  # type: ignore[arg-type]
+
     def forget_client_unless(self, redirect_uri: str) -> None:
         """June registered with the service for one return address. If the phone now reaches the server at
         another one, the service would turn the old registration down: register again."""

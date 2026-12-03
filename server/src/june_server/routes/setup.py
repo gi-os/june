@@ -5,7 +5,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..importer import safe_take
 from ..pair_page import base_address
-from ..deps import OUT, get_state
+from ..deps import OUT, bearer_token, get_state
 from ..errors import not_found
 from ..models import (
     AnswerBody,
@@ -21,6 +21,11 @@ from ..models import (
     StyleCheck,
 )
 from ..state import State
+
+def _device(request: Request, state: State) -> str | None:
+    """The key of the paired device that is asking."""
+    return request.app.state.devices.key_of(bearer_token(request.headers.get("authorization")) or "")
+
 
 router = APIRouter(tags=["Setup"])
 
@@ -54,6 +59,8 @@ def _disconnect(state: State, source_id: str, forget: bool) -> None:
         state.services.disconnect(source_id, forget)
         return
     state.onboarding.disconnect(source_id, forget)
+    if source_id == "reminders":
+        state.phone.forget()  # nothing is asked of Reminders once it is off
     state.disconnect_style(source_id, forget)
     if forget:
         # Take out of your wiki what June learned only from this source.
@@ -62,8 +69,13 @@ def _disconnect(state: State, source_id: str, forget: bool) -> None:
 
 
 @router.post("/ingest", response_model=IngestResult, **OUT)
-def ingest(body: IngestBody, state: State = Depends(get_state)) -> IngestResult:
+def ingest(body: IngestBody, request: Request, state: State = Depends(get_state)) -> IngestResult:
     accepted, refused, taken = state.onboarding.ingest(body)
+    if body.source == "reminders":
+        # A batch is the phone saying it was allowed to read Reminders (connecting alone says nothing: it may have said no).
+        key = _device(request, state)
+        state.phone.note_device(key)
+        state.phone.note_items(key, [i.id for i in taken if not i.deleted], [i.id for i in taken if i.deleted])
     # What was kept goes into your wiki: people, places and dated facts.
     safe_take(state.importer, body.source, taken)
     return IngestResult(accepted=accepted, refused=refused or None)

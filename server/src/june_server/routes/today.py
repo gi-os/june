@@ -42,6 +42,8 @@ async def today_stream(state: State = Depends(get_state)) -> StreamingResponse:
 async def card_action(card_id: str, action_id: str, state: State = Depends(get_state)) -> Card:
     if state.connectors.owns_card(card_id):  # a suggested connector: "Not now"
         return state.connectors.press(card_id, action_id, state.today.hide)
+    if state.real and card_id not in state.today.cards:
+        return await state.press_card(card_id, action_id)  # a card built from your data: Done on a reminder
     return state.today.press(card_id, action_id)
 
 
