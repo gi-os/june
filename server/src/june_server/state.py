@@ -135,6 +135,7 @@ from .life import REMINDER_DONE, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
+from june_keys.client import KeysClient
 from .app_packages import Packages
 from .app_packages.catalog import CHECKOUT as CATALOG, Catalog
 from .app_packages.hooks import StateHooks
@@ -330,7 +331,8 @@ class State:
             ("mcp.call", "mcp.trusted"), f"{connector_id}/", "sign-in changed", suffix=f"@{account_id}"
         )
         # A work Microsoft 365 account, read only (outlook/, issue 391): a connector with no MCP server, signed in on Microsoft's page.
-        self.outlook = Outlook(settings, data if self.real else None, keys_on=Zones.load(settings.source).keys_on)
+        zoned = Zones.load(settings.source)
+        self.outlook = Outlook(settings, data if self.real else None, keys=KeysClient(zoned.keys_socket) if zoned.keys_on else None)
         self.outlook.ask_to_connect = self._ask_to_connect  # a new sign-in waits for the owner's OK, as a connector's does
         self.outlook.gate = self.gate
         self._connect_asks: set[asyncio.Task] = set()

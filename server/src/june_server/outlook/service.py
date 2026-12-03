@@ -1,8 +1,8 @@
 """The ``con_outlook`` connector: one work Microsoft 365 account, read only, signed in with Microsoft's own page.
 
 It is a connector the way Setup and the contract see one (``kind: connector``, an id that can go in ``never_send``, the
-``mcp.connect`` OK), but it has no MCP server and no tools of its own. This piece signs in and keeps the tokens; reading
-mail, calendar and contacts comes later and asks ``access_token`` for a token. The design is issue 391.
+``mcp.connect`` OK), but it has no MCP server and no tools of its own. This piece signs in, keeps the tokens (or has
+Keys keep them) and makes Graph reads (``get``); reading mail, calendar and contacts comes later. The design is issue 391.
 
 - **Read only for good.** The scopes read and nothing else (``microsoft.SCOPES``). ``allow_changes`` and the ``ask``
   mode are refused.
@@ -15,8 +15,11 @@ mail, calendar and contacts comes later and asks ``access_token`` for a token. T
 - **Kept home.** A new sign-in puts ``con_outlook`` in ``never_send`` before anything can be read. Taking it out is the
   owner's choice, a ``policy.change`` like any loosening.
 - **Logs.** The connector's id, and Microsoft's error word and AADSTS number. Never a token, a tenant or a user id.
-- **Where the tokens are.** ``vault.Vault``, in ``<data_dir>/secrets/``. With Keys on (``[zones]``) the tokens belong
-  to Keys, which isn't built yet, so Outlook can't be connected there.
+- **Where the tokens are.** With Keys on (``[zones] keys_socket``) in Keys (``june_keys.outlook``): Core hands it the
+  code and the verifier, and asks it for Graph reads, so Core never holds a token. With Keys off, in
+  ``<data_dir>/secrets/outlook.json`` (``vault.Vault``). Either way that file keeps the pinned tenant and user, which
+  sign-in this is, the owner's OK and the label; with Keys on it holds no token.
+- **Graph.** ``GET`` on the read paths alone (``june_keys.microsoft.graph_path``), to ``graph.microsoft.com`` alone.
 """
 
 from __future__ import annotations
@@ -33,7 +36,13 @@ from .. import gate as hands
 from ..config import Settings
 from ..errors import ApiError, not_found
 from ..models import ConnectorAccount, ConnectResult, Source
-from .microsoft import GRAPH_SCOPES, Challenge, Granted, MicrosoftError, TokenClient, authorize_url
+import httpx2
+
+from june_keys.client import KeysClient, KeysError
+
+from .microsoft import (
+    GRAPH_HOST, GRAPH_SCOPES, Challenge, ForeignHost, Granted, MicrosoftError, TokenClient, authorize_url, graph_path, only_hosts, refuses,
+)
 from .vault import Saved, Vault
 
 log = logging.getLogger("june.outlook")
@@ -44,10 +53,18 @@ DOES = "Read your work mail, calendar and contacts"
 STATE_LIFETIME = 600.0  # seconds a sign-in's state is good for
 REFRESH_BEFORE = 300.0  # seconds before an access token runs out that it is refreshed
 WORK_OFF = "Work accounts are off in the server's config"
-KEYS_ON = "Outlook can't be connected while Keys is on yet"
 READ_ONLY = "Outlook is read only: June can't change anything there"
 WAITING_FOR_OK = "Waiting for your OK"
 SIGN_IN_AGAIN = "Sign in again"
+MOST_READ = 8_000_000  # bytes of one Graph answer
+# What a refused answer means, in words for Setup (``june_keys.microsoft.refuses``).
+REFUSED = {
+    "scopes": "Microsoft gave other permissions than June asked for",
+    "audience": "Microsoft's answer wasn't made for June",
+    "who": f"{NAME} didn't say which account this is",
+    "tenant": "That account isn't in the tenant the server's config names",
+    "account": f"That's another account. Disconnect {NAME} first to change accounts",
+}
 
 
 class SignedOut(Exception):
@@ -83,14 +100,15 @@ class Outlook:
     mode = "read_only"
 
     def __init__(
-        self, settings: Settings, folder: Path | None, *, keys_on: bool = False, transport=None,
+        self, settings: Settings, folder: Path | None, *, keys: KeysClient | None = None, transport=None,
         now: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
     ) -> None:
         self.cfg = settings.outlook
         self.configured = bool(self.cfg.client_id) and folder is not None
         self.settings = _Info(NAME, DOES)
         self.vault = Vault(folder / "secrets" / "outlook.json", self.cfg.client_id) if self.configured else None
-        self.blocked = WORK_OFF if not settings.privacy.work_accounts else (KEYS_ON if keys_on else None)
+        self.blocked = WORK_OFF if not settings.privacy.work_accounts else None
+        self.keys = keys  # Keys holds the tokens (zones on), or None: they are in ``vault``
         self.client = TokenClient(self.cfg.client_id, transport)
         self._now, self._wall = now, wall
         self._pending: _Pending | None = None
@@ -176,6 +194,15 @@ class Outlook:
         self.status, self.detail = "off", self.blocked
         self.sign_in_changed(ID, "main")
         log.info("%s signed out", ID)
+        if self.keys is not None:
+            await self._clear_keys()
+
+    async def _clear_keys(self) -> None:
+        try:
+            await asyncio.to_thread(self.keys.outlook_clear)
+        except KeysError:
+            log.warning("%s: Keys didn't answer, so it may still hold the tokens", ID)
+            raise ApiError(503, "unavailable", "Couldn't reach June's keys to remove Outlook's tokens. Disconnect again.") from None
 
     async def decline(self) -> None:
         await self.sign_out()
@@ -218,7 +245,7 @@ class Outlook:
         saved = self._saved()
         if self.status == "on" and saved is not None and saved.approved:
             try:
-                await self.access_token()
+                await self.check()
                 return ConnectResult(next="done")
             except SignedOut:
                 pass  # sign in again, below
@@ -257,35 +284,44 @@ class Outlook:
             log.info("%s sign-in didn't finish", ID)
             return True
         outs = self._outs
+        saved = self._saved()
+        pin = (saved.tenant, saved.user) if saved is not None else None
         try:
-            granted = await self.client.trade_code(pending.tenant, code, pending.challenge)
+            granted = await self._trade(pending, code, pin)
         except MicrosoftError as problem:
             if self._outs == outs:
-                self._failed(f"{NAME} didn't let June in", problem.code or problem.kind)
+                words = REFUSED.get(problem.code) if problem.kind == "refused" else None
+                self._failed(words or f"{NAME} didn't let June in", problem.code or problem.kind)
             return True
         if self._outs != outs:
             log.info("%s was disconnected while its sign-in finished: nothing kept", ID)
+            if self.keys is not None:
+                await self._clear_keys()  # Keys saved the answer after the sign-out's clear: clear it again
             return True
         self._signed_in(granted)
         return True
 
-    def _refuses(self, granted: Granted, saved: Saved | None) -> str | None:
-        """Why a token answer isn't this account's, in words for Setup, or None when it is."""
-        if granted.scopes != GRAPH_SCOPES:
-            return "Microsoft gave other permissions than June asked for"
-        if not granted.tenant or not granted.user:
-            return f"{NAME} didn't say which account this is"
-        if self.cfg.tenant and granted.tenant != self.cfg.tenant:
-            return "That account isn't in the tenant the server's config names"
-        if saved is not None and (granted.tenant != saved.tenant or granted.user != saved.user):
-            return f"That's another account. Disconnect {NAME} first to change accounts"
-        return None
+    async def _trade(self, pending: _Pending, code: str, pin: tuple[str, str] | None) -> Granted:
+        """Trade the code for tokens, here or in Keys, and check the answer is this account's. With Keys the tokens stay
+        there and what comes back has none."""
+        if self.keys is None:
+            found = await self.client.trade_code(pending.tenant, code, pending.challenge)
+            if why := refuses(found, self.cfg.client_id, tenant=self.cfg.tenant, pin=pin, first=True):
+                raise MicrosoftError("refused", why)
+            return found
+        try:
+            who = await asyncio.to_thread(
+                self.keys.outlook_trade, self.cfg.client_id, pending.tenant, code, pending.challenge.verifier, self.cfg.tenant, pin,
+            )
+        except KeysError as problem:
+            raise MicrosoftError(problem.kind or "later", problem.code or "keys") from None
+        tenant, user = who.get("tenant"), who.get("user")
+        if not isinstance(tenant, str) or not isinstance(user, str) or not tenant or not user:
+            raise MicrosoftError("refused", "who")
+        return Granted(access_token="", refresh_token="", expires_in=0.0, scopes=GRAPH_SCOPES, tenant=tenant, user=user, id_token=True)
 
     def _signed_in(self, granted: Granted) -> None:
         saved = self._saved()
-        if (why := self._refuses(granted, saved)) is not None:
-            self._failed(why, "refused")
-            return  # the tokens are dropped, and what was saved stays as it was
         fresh = saved is None
         approved = saved is not None and saved.approved
         self.vault.save(Saved(
@@ -304,11 +340,84 @@ class Outlook:
             self.status, self.detail = "connecting", WAITING_FOR_OK
             self.ask_to_connect(self)
 
-    # --- a token for reading ---
+    # --- reading ---
+
+    def _usable(self) -> Saved:
+        saved = self._saved()
+        if saved is None or not saved.approved or self.status != "on":
+            raise SignedOut()
+        return saved
+
+    async def check(self) -> None:
+        """That there is a working token, refreshed if it had to be. ``SignedOut`` or ``Unavailable`` if not."""
+        if self.keys is None:
+            await self.access_token()
+            return
+        saved, outs = self._usable(), self._outs
+        try:
+            await asyncio.to_thread(self.keys.outlook_check)
+        except KeysError as problem:
+            self._from_keys(problem, outs, saved)
+
+    def _from_keys(self, problem: KeysError, outs: int, saved: Saved) -> None:
+        """What Keys said no with, as ``SignedOut`` or ``Unavailable``."""
+        if problem.kind in ("sign_in", "refused"):
+            if self._same(outs, saved) is not None:
+                self._sign_in_again(problem.code or problem.kind)
+            raise SignedOut() from None
+        raise Unavailable() from None
+
+    async def get(self, target: str, headers: dict | None = None, most: int = MOST_READ) -> tuple[int, dict, bytes]:
+        """One Graph read: ``GET`` of a path and query under the read paths, with the account's token on (here, or in
+        Keys). Answers (status, headers, at most ``most`` bytes). ``SignedOut`` when the owner has to sign in (again),
+        ``Unavailable`` when Microsoft or Keys didn't answer. A sign-out while it waited drops the answer."""
+        if graph_path(target) is None:
+            raise ValueError("not a Graph read June may make")
+        wanted = {k.lower(): v for k, v in (headers or {}).items() if k.lower() in ("accept", "prefer")}
+        saved, outs = self._usable(), self._outs
+        if self.keys is not None:
+            try:
+                answer = await asyncio.to_thread(self.keys.outlook_get, target, wanted, most)
+            except KeysError as problem:
+                self._from_keys(problem, outs, saved)
+        else:
+            answer = await self._get_here(target, wanted, most)
+        if self._same(outs, saved) is None:
+            raise SignedOut()
+        if answer[0] == 401:  # Graph turned down a token that was just refreshed: only a new sign-in helps
+            self._sign_in_again("graph_401")
+            raise SignedOut()
+        return answer
+
+    async def _get_here(self, target: str, headers: dict, most: int) -> tuple[int, dict, bytes]:
+        for fresh in (False, True):  # a token Graph turns down is refreshed once
+            if fresh:
+                self.vault.update(access_token="", expires_at=0.0)
+            token = await self.access_token()
+            try:
+                async with httpx2.AsyncClient(
+                    transport=self.transport, timeout=60, follow_redirects=False, event_hooks=only_hosts([GRAPH_HOST]),
+                ) as http:
+                    async with http.stream("GET", f"https://{GRAPH_HOST}{target}", headers={**headers, "authorization": f"Bearer {token}"}) as response:
+                        body = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            body += chunk
+                            if len(body) >= most:
+                                break
+                        answer = (response.status_code, {k.lower(): v for k, v in response.headers.items() if k.lower() in ("content-type", "retry-after", "www-authenticate")}, bytes(body[:most]))
+            except ForeignHost:
+                raise ValueError("not a Graph read June may make") from None
+            except httpx2.HTTPError:
+                raise Unavailable() from None
+            if answer[0] != 401:
+                return answer
+        return answer
 
     async def access_token(self) -> str:
-        """A working access token, refreshed when it has less than five minutes left. One refresh at a time; the new
-        refresh token is saved before the new access token is used."""
+        """A working access token, when Keys is off, refreshed when it has less than five minutes left. One refresh at a
+        time; the new refresh token is saved before the new access token is used."""
+        if self.keys is not None:
+            raise RuntimeError("Keys holds the tokens: ask it with get()")
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
@@ -332,8 +441,8 @@ class Outlook:
             current = self._same(outs, saved)
             if current is None:
                 raise SignedOut()
-            if (granted.tenant and granted.tenant != saved.tenant) or (granted.user and granted.user != saved.user) or granted.scopes != GRAPH_SCOPES:
-                self._sign_in_again("refused")
+            if why := refuses(granted, self.cfg.client_id, pin=(saved.tenant, saved.user), first=False):
+                self._sign_in_again(f"refused:{why}")
                 raise SignedOut()
             self.vault.save(replace(
                 current, refresh_token=granted.refresh_token or current.refresh_token, access_token=granted.access_token,
