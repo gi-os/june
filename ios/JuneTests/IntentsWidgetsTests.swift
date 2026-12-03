@@ -153,6 +153,19 @@ private final class FakeLiveHost: LiveActivityHost {
     }
 }
 
+@MainActor
+struct NoLiveActivityHostTests {
+    @Test func theMacStartsNothing() async {
+        let host = NoLiveActivityHost()
+        let plan = LivePlan.Plan(id: "card_1", attributes: JuneLiveAttributes(title: "Order", steps: ["a", "b"], link: "june://today"),
+                                 state: .init(status: .working, step: 1), cardId: "card_1", taskId: nil)
+        #expect(await host.request(plan) == nil)
+        var tokens = 0
+        for await _ in host.tokens(id: "card_1") { tokens += 1 }
+        #expect(tokens == 0)
+    }
+}
+
 @Suite(.serialized) @MainActor
 struct LiveActivityStoreTests {
     private func order(step: Int, id: String = "card_order_live") -> Card {
