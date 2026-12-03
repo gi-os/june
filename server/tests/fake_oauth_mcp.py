@@ -103,6 +103,9 @@ class Service:
         self.access: set[str] = set()
         self.refresh: dict[str, str] = {}
         self.feed = {"text": "Nothing new."}  # what ``read_inbox`` says
+        self.documents = False  # takes a client ID metadata document (a client_id that is an https address)
+        self.document_redirects: list[str] = []  # where the document says a sign-in may come back to
+        self.document_clients: list[str] = []  # the addresses it was asked to take as a client
         inner = build(self.calls, self.feed).streamable_http_app(
             json_response=True, stateless_http=True,
             transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
@@ -142,7 +145,7 @@ class Service:
                 "issuer": self.base, "authorization_endpoint": f"{self.base}/authorize", "token_endpoint": f"{self.base}/token",
                 "registration_endpoint": self.register_at or f"{self.base}/register", "response_types_supported": ["code"],
                 "grant_types_supported": ["authorization_code", "refresh_token"], "code_challenge_methods_supported": ["S256"],
-                "token_endpoint_auth_methods_supported": ["none"],
+                "token_endpoint_auth_methods_supported": ["none"], "client_id_metadata_document_supported": self.documents,
             })
         elif path == "/register" and method == "POST":
             client = json.loads(await self._body(receive))
@@ -162,6 +165,9 @@ class Service:
         query = {key: values[0] for key, values in parse_qs(scope["query_string"].decode()).items()}
         self.requests.append(query)
         known = next((c for c in self.registered if c["client_id"] == query.get("client_id")), None)
+        if self.documents and query.get("client_id", "").startswith("https://"):  # named by an address: its document says where
+            self.document_clients.append(query["client_id"])
+            known = {"redirect_uris": self.document_redirects}
         if known is None or query.get("redirect_uri") not in known["redirect_uris"]:
             await self._send(send, 400, b"unknown client or return address")
             return

@@ -636,6 +636,9 @@ class Connectors:
 
         async def go() -> ConnectResult:
             await account.drop_link()
+            if account.tokens is not None:
+                await asyncio.to_thread(account.tokens.drop_tokens)  # the key it has can't be widened: the service has to be asked again
+            account.generation += 1
             await self._name_june(account, base)
             return await account.begin_sign_in()
 

@@ -169,8 +169,26 @@ class TokenFile:
             saved.pop("client", None)
             write_private(self.path, json.dumps(saved))
 
+    def drop_tokens(self) -> None:
+        """Forget the tokens only (the registered client and the owner's OK stay): the next sign-in asks the service again."""
+        saved = self._read()
+        if saved.pop("tokens", None) is not None:
+            write_private(self.path, json.dumps(saved))
+
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)
+
+
+class _Provider(OAuthClientProvider):
+    """The SDK's provider, asking for the scopes June wants, and no more: left alone, it asks for what the service's documents
+    list (all of its scopes), whatever was wanted. A read only account must not be given a key that can write."""
+
+    wanted: str | None = None
+
+    async def _perform_authorization_code_grant(self):  # the step that builds the sign-in address
+        if self.wanted:
+            self.context.client_metadata.scope = self.wanted
+        return await super()._perform_authorization_code_grant()
 
 
 class McpSignIn:
@@ -201,10 +219,12 @@ class McpSignIn:
             client_name="June", redirect_uris=[self.callback_url], grant_types=["authorization_code", "refresh_token"],
             response_types=["code"], token_endpoint_auth_method="none", scope=self.sign_in_scope(),
         )
-        return OAuthClientProvider(
+        provider = _Provider(
             self.settings.url, metadata, self.tokens, redirect or self._asked_to_sign_in, callback or self._nobody_to_sign_in,
             client_metadata_url=self.metadata_url,
         )
+        provider.wanted = self.sign_in_scope()
+        return provider
 
     async def begin_sign_in(self) -> ConnectResult:
         """Start the sign-in and answer with the service's page to open, or ``done`` if the tokens June
