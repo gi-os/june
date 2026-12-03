@@ -317,6 +317,11 @@ def tick_off(state, item_id: str, card=None) -> Hand:
     return Hand("tick off a reminder", _sync(state.reminder_done, item_id, card))
 
 
+def sign_in(work) -> Hand:
+    """Starting a connector's sign-in, or checking that the service still lets June in (``Connectors.connect``)."""
+    return Hand("sign in to a service", work)
+
+
 def connect(connector) -> Hand:
     """Say yes to a service June signed in to (``connectors.Connector.approve``): after this its tools are hers to use."""
     return Hand("connect a service", connector.approve)

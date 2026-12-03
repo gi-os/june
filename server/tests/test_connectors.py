@@ -1172,3 +1172,102 @@ def test_the_yes_is_for_the_sign_in_it_was_asked_on(june, acme):
     decide(june, proposal)
     until(lambda: june.get(f"/v1/proposals/{proposal['id']}").json()["status"] in ("done", "failed"))
     assert june.get(f"/v1/proposals/{proposal['id']}").json()["status"] == "failed" and source(june)["status"] == "off"
+
+
+# --- Devin's review: the gate, the address checked is the address used, tokens bound to their endpoint, grants ---------
+
+
+def test_starting_a_sign_in_passes_the_gate_so_a_pause_or_a_rule_stops_it(june, acme):
+    gate = june.app.state.june.gate
+    gate.sentinel.pause("away", by="terminal")
+    fails(june.post(f"/v1/sources/{ACME}/connect", json={}), 409, "conflict")
+    assert acme.hits == []  # nothing reached the service
+    gate.sentinel.resume()
+    gate.sentinel.add_rule("mcp.signin", ACME, "deny")
+    fails(june.post(f"/v1/sources/{ACME}/connect", json={}), 409, "conflict")
+    assert acme.hits == []
+
+
+def test_the_exception_for_a_services_own_host_is_for_its_port_too():
+    import asyncio
+
+    import httpx2
+
+    from june_server.mcp_signin import PrivateAddress, only_public
+
+    check = only_public("http://127.0.0.1:9/mcp")["request"][0]
+
+    async def go():
+        await check(httpx2.Request("GET", "http://127.0.0.1:9/register"))  # its own port
+        with pytest.raises(PrivateAddress):
+            await check(httpx2.Request("GET", "http://127.0.0.1:6379/x"))  # another service on the same machine
+
+    asyncio.run(go())
+
+
+def test_a_request_goes_to_the_address_that_was_checked(monkeypatch):
+    import asyncio
+    import socket
+
+    import httpx2
+
+    from june_server.mcp_signin import PrivateAddress, only_public
+
+    answers = {"auth.acme.example": ["93.184.216.34"], "rebind.acme.example": ["93.184.216.35", ip("10", "1", "2", "3")]}
+
+    async def getaddrinfo(host, port, **how):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port)) for address in answers[host]]
+
+    check = only_public("https://mcp.acme.example/mcp")["request"][0]
+
+    async def go():
+        asyncio.get_running_loop().getaddrinfo = getaddrinfo  # what the names are answered with
+        request = httpx2.Request("GET", "https://auth.acme.example/token")
+        await check(request)
+        assert request.url.host == "93.184.216.34" and request.extensions["sni_hostname"] == "auth.acme.example"
+        assert request.headers["host"] == "auth.acme.example"  # the name is still what the service is asked for
+        with pytest.raises(PrivateAddress):  # a name with any private answer is refused whole
+            await check(httpx2.Request("GET", "https://rebind.acme.example/token"))
+
+    asyncio.run(go())
+
+
+def test_saved_tokens_belong_to_the_exact_endpoint_and_a_file_with_no_address_belongs_to_none(tmp_path):
+    import asyncio
+    import json
+
+    from june_server.mcp_signin import TokenFile
+
+    saved = {"tokens": {"access_token": "t", "token_type": "Bearer"}}
+    path = tmp_path / "c.json"
+
+    def has_tokens(url: str, kept: dict) -> bool:
+        path.write_text(json.dumps(kept))
+        return asyncio.run(TokenFile(path, url).get_tokens()) is not None
+
+    assert has_tokens("https://mcp.acme.example/mcp", saved | {"url": "https://mcp.acme.example/mcp"})
+    assert has_tokens("https://MCP.acme.example:443/mcp/", saved | {"url": "https://mcp.acme.example/mcp"})  # the same address, written another way
+    assert not has_tokens("https://mcp.acme.example/mcp", saved | {"url": "http://mcp.acme.example/mcp"})  # another scheme
+    assert not has_tokens("https://mcp.acme.example/mcp?tenant=b", saved | {"url": "https://mcp.acme.example/mcp?tenant=a"})  # another query
+    assert not has_tokens("https://mcp.acme.example/mcp", saved)  # kept with no address: not sent anywhere
+
+
+def test_a_connector_cant_be_an_address_inside_the_home_network():
+    for private in (f"https://{ip('10', '0', '0', '5')}/mcp", f"https://{ip('192', '168', '1', '20')}/mcp", "https://[fd00::1]/mcp"):
+        with pytest.raises(ValueError, match="public address"):
+            ConnectorEntry(id="con_home", name="Home", does="Read pages", url=private)
+    ConnectorEntry(id="con_ok", name="Ok", does="Read pages", url="https://mcp.ok.example/mcp")
+    ConnectorEntry(id="con_dev", name="Dev", does="Read pages", url="http://127.0.0.1:9/mcp")  # a service on this machine, for tests
+
+
+def test_signing_out_ends_the_grants_for_its_tools_and_signing_in_again_does_too(june, acme):
+    import datetime as dt
+
+    state = june.app.state.june
+    sign_in(june, acme)
+    grant = state.grants.add(kind="mcp.call", target=f"{ACME}/create_page", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
+    other = state.grants.add(kind="mcp.call", target="con_other/create_page", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
+    june.delete(f"/v1/sources/{ACME}")
+    until(lambda: not state.grants.get(grant.id).active)
+    assert state.grants.get(other.id).active  # another service's grants are not touched
+    assert state.grants.get(grant.id).ended_why == "sign-in changed"

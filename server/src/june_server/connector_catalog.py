@@ -9,12 +9,21 @@ A service June could not confirm that way is left out; the server's config can a
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 CONNECTOR_ID = re.compile(r"con_[a-z0-9]{1,20}")
 DOMAIN = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
+
+
+def _private_address(host: str | None) -> bool:
+    """An address written out (not a name) that is inside the home network or this machine."""
+    try:
+        return not ipaddress.ip_address((host or "").strip("[]")).is_global
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -44,6 +53,8 @@ class Entry:
         local = address.scheme == "http" and address.hostname in ("127.0.0.1", "localhost", "::1")
         if not (address.scheme == "https" and address.hostname) and not local:
             raise ValueError(f"{where}: url is https (http only for this machine)")
+        if address.scheme == "https" and _private_address(address.hostname):
+            raise ValueError(f"{where}: url is a public address (an address inside the home network can't be reached)")
         if not all(isinstance(domain, str) and DOMAIN.fullmatch(domain) for domain in self.domains):
             raise ValueError(f"{where}: domains are lower-case host names like notion.so")
         if self.approve not in ("writes", "all"):

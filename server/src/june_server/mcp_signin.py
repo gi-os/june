@@ -25,7 +25,6 @@ from mcp.client.auth import OAuthClientProvider
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
-from .config import same_address
 from .errors import ApiError
 from .models import ConnectResult
 
@@ -44,24 +43,42 @@ class PrivateAddress(Exception):
 
 
 def only_public(own_url: str) -> dict:
-    """Event hooks for a client that talks to a service: a request goes only to a public address, or to the
-    service's own host. The sign-in documents a service sends name other addresses (where to register, where to swap
-    a code for tokens), and a service must not be able to aim June at a machine at home."""
-    own = (urlsplit(own_url).hostname or "").lower()
+    """Event hooks for a client that talks to a service: a request goes only to a public address, or to the service's own
+    host and port. The sign-in documents a service sends name other addresses (where to register, where to swap a code for
+    tokens), and a service must not be able to aim June at a machine at home.
+
+    The address that was checked is the one connected to: the request is sent to that address (with the host name kept for
+    the Host header and the certificate), so the name can't be answered differently a moment later."""
+    own_parts = urlsplit(own_url)
+    ports = {"https": 443, "http": 80}
+    own = ((own_parts.hostname or "").lower(), own_parts.port or ports.get(own_parts.scheme))
 
     async def check(request: httpx2.Request) -> None:
         host = (request.url.host or "").lower()
-        if not host or host == own:
+        port = request.url.port or ports.get(request.url.scheme)
+        if not host or (host, port) == own:
             return
         try:
-            found = await asyncio.get_running_loop().getaddrinfo(host, request.url.port or 443, type=socket.SOCK_STREAM)
+            found = await asyncio.get_running_loop().getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
         except OSError:
             return  # it can't be found, so the request fails by itself
-        for info in found:
-            if not ipaddress.ip_address(info[4][0].split("%")[0]).is_global:
-                raise PrivateAddress("a sign-in address inside the home network")
+        addresses = [info[4][0].split("%")[0] for info in found]
+        if any(not ipaddress.ip_address(address).is_global for address in addresses):
+            raise PrivateAddress("a sign-in address inside the home network")
+        if _is_ip(host):
+            return  # already an address, and a public one
+        request.extensions["sni_hostname"] = host  # the Host header and the certificate stay the service's name
+        request.url = request.url.copy_with(host=addresses[0])
 
     return {"request": [check]}
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return True
 
 
 def write_private(path: Path, text: str) -> None:
@@ -72,6 +89,20 @@ def write_private(path: Path, text: str) -> None:
     with os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
         handle.write(text)
     os.replace(partial, path)
+
+
+def _same_endpoint(kept: str, url: str) -> bool:
+    """Whether credentials kept for ``kept`` belong to ``url``: the same scheme, host, port, path and query (a trailing
+    slash and the case of the host aside). ``config.same_address`` is looser, for finding duplicates."""
+    if not kept:
+        return False
+    a, b = urlsplit(kept), urlsplit(url)
+    ports = {"https": 443, "http": 80}
+    return (
+        a.scheme == b.scheme and (a.hostname or "").lower() == (b.hostname or "").lower()
+        and (a.port or ports.get(a.scheme)) == (b.port or ports.get(b.scheme))
+        and a.path.rstrip("/") == b.path.rstrip("/") and a.query == b.query
+    )
 
 
 class TokenFile:
@@ -88,8 +119,8 @@ class TokenFile:
             return {}
         if not isinstance(saved, dict):
             return {}
-        if self.url and saved.get("url") and not same_address(str(saved["url"]), self.url):
-            return {}  # signed in to a service at another address: never send its tokens to this one
+        if self.url and not _same_endpoint(str(saved.get("url") or ""), self.url):
+            return {}  # signed in to a service at another address (or kept with none): never send its tokens to this one
         return saved
 
     def _write(self, key: str, value: dict) -> None:

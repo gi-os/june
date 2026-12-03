@@ -274,6 +274,9 @@ class State:
             rooms=self.rooms,
         )
         self.connectors.ask_to_connect = self._ask_to_connect  # a new sign-in waits for the owner's OK (``mcp.connect``)
+        self.connectors.gate = self.gate  # reaching a service for its sign-in passes the gate (``mcp.signin``)
+        # A grant is for a tool by name: when the sign-in changes (out, or in again as someone else) the grants for its tools end.
+        self.connectors.sign_in_changed = lambda connector_id: self.grants.end_target_prefix(("mcp.call", "mcp.trusted"), f"{connector_id}/", "sign-in changed")
         self._connect_asks: set[asyncio.Task] = set()
         self.mcp = McpHub(settings, self.connectors, rooms=self.rooms)  # other tool servers, connected the first time a message needs their tools
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)

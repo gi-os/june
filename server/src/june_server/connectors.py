@@ -24,6 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import clock, sample_life
+from . import gate as hands
 from .config import McpServerSettings, Settings, same_address
 from .connector_catalog import Entry, catalog
 from .connector_suggest import Suggestions, from_chat, from_mail
@@ -95,6 +96,7 @@ class Connector(McpSignIn):
         # Signed in is not enough: the owner has to have said yes to June using it (``mcp.connect``, see ``approved``).
         self.status = "on" if blocked is None and self.approved else "off"
         self.signed_in_hook: Callable[[Connector], None] = lambda connector: None
+        self.sign_in_changed: Callable[[str], None] = lambda connector_id: None  # told when the sign-in is not the one before
 
     @property
     def id(self) -> str:
@@ -147,12 +149,14 @@ class Connector(McpSignIn):
         if self.status == "on":
             self.expired = False
             self.generation += 1
+            self.sign_in_changed(self.id)  # a grant for its tools was for the sign-in before: perhaps another account
             if not self.approved:
                 self.waiting_for_ok()  # signed in, but not June's to use until they approve it
             self.signed_in_hook(self)
 
     async def sign_out(self) -> None:
         self.generation += 1
+        self.sign_in_changed(self.id)
         self.cancel_sign_in()
         if self.tokens is not None:
             await asyncio.to_thread(self.tokens.clear)
@@ -188,6 +192,7 @@ class Connectors:
             )
             connector = Connector(entry, folder, settings, blocked, rooms)
             connector.signed_in_hook = self._signed_in
+            connector.sign_in_changed = lambda connector_id: self.sign_in_changed(connector_id)
             self.items[entry.id] = connector
         self.suggestions = Suggestions(folder / "connectors" / "suggestions.json" if folder is not None else None)
         self._looked: dt.datetime | None = None
@@ -195,6 +200,8 @@ class Connectors:
         self._soon: set[asyncio.Task] = set()
         # Told when a connector is signed in and not yet approved: the server asks the owner (State sets it). Until then it stays connecting.
         self.ask_to_connect: Callable[[Connector], None] = lambda connector: None
+        self.sign_in_changed: Callable[[str], None] = lambda connector_id: None  # State ends the grants for its tools
+        self.gate = None  # State sets it: reaching a service passes the gate (``mcp.signin``)
         if not self._real:
             self._seed_sample()
 
@@ -372,6 +379,18 @@ class Connectors:
         if not self._real:
             return self._connect_sample(connector)
         connector.callback_url = base + "/connectors/callback"
+
+        async def go() -> ConnectResult:
+            return await self._sign_in(connector, source_id, name)
+
+        if self.gate is None:
+            return await go()
+        acted = await self.gate.act("mcp.signin", source_id, "", None, hands.sign_in(go), says="")
+        if not acted.ran:
+            raise ApiError(409, "conflict", acted.why_not or f"June isn't reaching {name} right now")
+        return acted.value
+
+    async def _sign_in(self, connector: Connector, source_id: str, name: str) -> ConnectResult:
         await connector.drop_link()
         if connector.status == "on" and await self._answers(connector):
             self.suggestions.done(source_id)
