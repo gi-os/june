@@ -109,16 +109,20 @@ needs_sandbox = pytest.mark.skipif(sandbox.backend() is None, reason="needs macO
 
 @needs_sandbox
 def test_a_sandboxed_command_is_ended_with_its_wrapper_and_children(tmp_path, monkeypatch):
+    """Checked by what the command's child would do later, not by its pid: inside the sandbox it has a pid of its own (a pid
+    namespace), which means nothing out here."""
     monkeypatch.delenv(sandbox.OFF_VARIABLE, raising=False)
     workspace = tmp_path / "data" / "workspace"
     workspace.mkdir(parents=True)
     commands = Commands(workspace, data_dir=tmp_path / "data")
     stop = StopHandle()
-    thread, out = run_in_thread(commands, "sleep 60 & echo $! > child; wait", stop)
-    child = int(wait_for(workspace / "child"))
+    thread, out = run_in_thread(commands, "echo up > up; (sleep 3; echo late > late) & wait", stop)
+    wait_for(workspace / "up")
     stop.stop()
     thread.join(15)
-    assert not thread.is_alive() and not alive(child)
+    assert not thread.is_alive()
+    time.sleep(4.5)  # long enough for the child, if it were still there, to write its file
+    assert not (workspace / "late").exists()
 
 
 def test_the_gate_waits_for_the_command_to_end_when_the_task_is_cancelled_and_records_it(tmp_path, rig):
@@ -163,3 +167,27 @@ def test_a_second_cancel_while_waiting_still_leaves_no_command_running(tmp_path,
         return pid
 
     assert not alive(asyncio.run(go()))
+
+
+def test_a_timed_out_command_that_left_a_pipe_open_does_not_hang_the_caller(rig, monkeypatch):
+    from june_server import commands
+
+    monkeypatch.setattr(commands, "TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(commands, "DRAIN_SECONDS", 1.0)
+    began = time.monotonic()
+    # A helper in a session of its own holds the output pipe past the group's end: the caller must still get its answer.
+    code, output = rig.run("python3 -c \"import subprocess;subprocess.Popen(['sleep','20'],start_new_session=True)\"; sleep 60", shell=True)
+    assert code == 124 and time.monotonic() - began < 8
+
+
+def test_output_that_is_not_text_comes_back_as_text(rig):
+    code, output = rig.run("printf 'a\\377b'", shell=True)
+    assert code == 0 and output.startswith("a") and output.endswith("b")  # the bad byte is replaced, not an error
+
+
+def test_a_timed_out_command_that_printed_bad_text_still_says_it_timed_out(rig, monkeypatch):
+    from june_server import commands
+
+    monkeypatch.setattr(commands, "TIMEOUT_SECONDS", 1)
+    code, output = rig.run("printf 'a\\377b'; sleep 60", shell=True)
+    assert code == 124 and "stopped after 1 s" in output

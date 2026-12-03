@@ -47,6 +47,23 @@ TIMEOUT_SECONDS = 60
 GRACE_SECONDS = 2.0  # a command told to stop has this long to end by itself before it is killed
 
 
+DRAIN_SECONDS = 5.0  # after a command was killed, the pipes are read for this long and then let go
+
+
+def _drain(child: subprocess.Popen) -> None:
+    """Collect what a killed command left in its pipes, for a bounded time: a program that detached itself (``setsid``) can hold a
+    pipe open after the group is gone, and the caller must not wait on it. The pipes are closed if it does."""
+    try:
+        child.communicate(timeout=DRAIN_SECONDS)
+    except subprocess.TimeoutExpired:
+        for pipe in (child.stdout, child.stderr):
+            if pipe is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
+        with contextlib.suppress(ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+            child.wait(timeout=DRAIN_SECONDS)
+
+
 def end_group(child: subprocess.Popen, grace: float = GRACE_SECONDS) -> None:
     """End a command and everything it started: ``child`` leads its own process group (``start_new_session``), so the whole
     group is sent SIGTERM, then, if any of it is still there after ``grace`` seconds, SIGKILL. A program that starts itself
@@ -353,8 +370,8 @@ class Commands:
         try:
             # Its own session, so the command and what it starts are one group that can be ended together (``end_group``).
             child = subprocess.Popen(
-                argv, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                start_new_session=True,
+                argv, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                start_new_session=True,  # bytes: what it prints is read as it is, then decoded without assuming it is valid text
             )
         except OSError as problem:
             if private_temp is not None:
@@ -368,14 +385,14 @@ class Commands:
                 out, err = child.communicate(timeout=TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
                 end_group(child, 0)  # out of time: the whole group goes, not only the command
-                child.communicate()
+                _drain(child)
                 return 124, f"stopped after {TIMEOUT_SECONDS} s"
             if stop is not None and stop.stopped:
                 end_group(child, 0)  # the leader may have gone with children left: they go too
         finally:
             if private_temp is not None:
                 shutil.rmtree(private_temp, ignore_errors=True)
-        output = ((out or "") + (err or "")).strip()
+        output = ((out or b"") + (err or b"")).decode("utf-8", "replace").strip()
         if len(output) > MOST_OUTPUT:
             output = "…" + output[-MOST_OUTPUT:]
         return child.returncode, output
