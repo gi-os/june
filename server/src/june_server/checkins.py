@@ -328,7 +328,7 @@ class Checkins:
             return "no model"
         now = clock.now()
         self._sync_cards()
-        if (reason := self._skip(now)) is not None:
+        if (reason := self._skip(now) or state.gate.holds("model.background", "check-in")) is not None:
             log.debug("No check-in: %s", reason)
             return reason
         if not self._reserve_look(now):
@@ -346,7 +346,7 @@ class Checkins:
         ]
 
         async def rewrite(words: str, hits) -> str:
-            if not self._reserve_look(clock.now()):
+            if not self._reserve_look(clock.now()) or state.gate.holds("model.background", "check-in rewrite"):
                 raise _LookLimit
             return await brain.rewrite(prompt, words, hits)
 

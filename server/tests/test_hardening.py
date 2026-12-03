@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -235,3 +236,14 @@ def test_check_all_runs_every_part(data, tmp_path):
     found = h.check_all(settings)
     assert levels(found, "Only you can open") == {"ok"}
     assert levels(found, "spending cap") == {"warn"}
+
+
+def test_a_relative_config_path_is_checked_like_the_absolute_one(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text("*.local.toml\n")
+    (tmp_path / "config").mkdir()
+    config = tmp_path / "config" / "june.local.toml"
+    config.write_text("x")
+    monkeypatch.chdir(tmp_path)
+    assert h._git_ignores(config) is True
+    assert h._git_ignores(Path("config/june.local.toml")) is True

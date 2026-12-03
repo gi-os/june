@@ -28,6 +28,7 @@ from collections.abc import Iterable
 
 from . import clock
 from .errors import ApiError
+from .gate import Gate
 from .importer import clean
 from .models import DraftPatch, ToolLine
 from .proposals import draft_card
@@ -346,7 +347,7 @@ class AgentTools:
 
     @staticmethod
     def _read_outside(turn: dict) -> bool:
-        return bool(turn.get("browsed") or turn.get("fetched") or turn.get("read"))
+        return Gate.tainted(turn)
 
     def remind_me(self, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
         if self._read_outside(turn):
