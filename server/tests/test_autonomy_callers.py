@@ -6,6 +6,8 @@ wrote) is its own asking; Never, a pause, outside text and a rule of theirs stil
 
 from __future__ import annotations
 
+import asyncio
+
 import contract
 from helpers import fails, ok
 from test_phone_reminders import due_card, phone  # noqa: F401 (fixture)
@@ -40,3 +42,16 @@ def test_a_question_the_owner_wrote_runs_when_browse_and_click_is_ask_me_and_nev
     never.gate.sentinel.autonomy.set({"browsing": "deny"})
     stopped = research(never, Scripted("NOTHING"), Web(PAGES), "how do heat pumps work")
     assert stopped.task.status == "failed"
+
+
+def test_a_settings_file_that_cannot_be_read_is_not_the_owners_word_so_their_step_is_not_the_asking(tmp_path):
+    from june_server.research import started_by_owner
+    from june_server.state import _their_tap
+
+    state = make_state(tmp_path)
+    autonomy = state.gate.sentinel.autonomy
+    autonomy.problem = "autonomy.json can't be read (ValueError)"  # what a bad file leaves: groups that were Just do it ask
+    seen = {kind: state.gate.sentinel.check_now(kind, "x") for kind in ("reminder.write", "browser.navigate")}
+    assert all(d.verdict == "ask" and d.rule != "setting" for d in seen.values())
+    for decision in seen.values():
+        assert asyncio.run(started_by_owner(decision)) is None and asyncio.run(_their_tap(decision)) is None

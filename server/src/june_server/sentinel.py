@@ -653,7 +653,9 @@ class Sentinel:
         # policy file below can only make it stricter, never looser, so the two can't disagree about what June may do.
         chosen = self.autonomy.choice_for(kind) if self.autonomy is not None else None
         if chosen is not None and chosen != verdict:
-            verdict, rule = chosen, "setting"
+            # A file that can't be read makes the group ask, but that is a fallback, not the owner's word: a step of
+            # theirs (research, a Done tap) must not count it as the asking, and a saved Never may be behind it.
+            verdict, rule = chosen, ("default" if self.autonomy.problem else "setting")
 
         def say(said: str, how: str) -> None:
             nonlocal verdict, rule
