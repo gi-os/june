@@ -145,10 +145,12 @@ def tokens_in(value: Any) -> int:
 def said_tokens(message: dict) -> int:
     """About how many tokens one message or answer is, each part once. A Claude reply carries its own blocks (``RAW``:
     its text, tool calls and thinking) beside the same text and calls made plain: what goes back to Claude is the
-    blocks, so they are what counts."""
+    blocks, so they are what counts. A local model's thinking (``reasoning_content``) counts on the answer it came
+    with; it is never sent back, so a prompt never holds it."""
     if RAW in message:
         return tokens_in(message[RAW])
-    return tokens_in({key: value for key, value in message.items() if key in ("role", "content", "tool_calls", "tool_call_id")})
+    kept = ("role", "content", "tool_calls", "tool_call_id", "reasoning_content")
+    return tokens_in({key: value for key, value in message.items() if key in kept})
 
 
 def prompt_tokens(messages: list[dict]) -> int:

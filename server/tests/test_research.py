@@ -542,6 +542,8 @@ def test_a_claude_reply_is_counted_once():
     assert research_module.said_tokens(answer) == research_module.tokens_in(blocks)  # the text once, thinking included
     plain = {"role": "assistant", "content": "x" * 400}
     assert research_module.prompt_tokens([plain, answer]) == research_module.said_tokens(plain) + research_module.tokens_in(blocks)
+    thinking = {"role": "assistant", "content": "x" * 400, "reasoning_content": "t" * 1800}  # a local model's thinking
+    assert research_module.said_tokens(thinking) >= research_module.said_tokens(plain) + 450
 
 
 def test_what_a_room_says_is_checked_before_it_is_used():
