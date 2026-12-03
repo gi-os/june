@@ -18,6 +18,7 @@ import importlib.util
 import ipaddress
 import json
 import shutil
+import socket
 import subprocess
 import sys
 from collections.abc import Callable
@@ -270,13 +271,23 @@ def describe(entry: dict) -> list[str]:
 
 
 def _is_this_computer(base_url: str) -> bool:
-    """True when the address points at this computer (localhost or a loopback address)."""
+    """True when the address points at this computer: localhost, a loopback address, or an address of its own."""
     host = (urlparse(base_url).hostname or "").casefold()
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        address = ipaddress.ip_address(host)
     except ValueError:
+        return False  # a name June cannot place: treat it as another computer
+    if address.is_loopback:
+        return True
+    # An address on one of this computer's own network interfaces: it can be bound here, another computer's cannot.
+    family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.bind((host, 0))
+        return True
+    except OSError:
         return False
 
 

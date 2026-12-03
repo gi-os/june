@@ -368,6 +368,32 @@ def test_pull_for_lemonade_on_another_computer_prints_the_command_even_with_the_
         assert program.ran == [["lemonade", "pull", "ggml-org/gpt-oss-20b-GGUF:MXFP4"]]
 
 
+def test_an_address_on_this_computers_own_network_card_counts_as_this_computer(config, monkeypatch):
+    """The setup step lets the owner type the machine's own LAN address; a real LAN address cannot be used in a test,
+    so the bind check answers for a documentation address."""
+    owned = {"203.0.113.7"}
+
+    class FakeSocket:
+        def __init__(self, family, kind):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *problem):
+            return False
+
+        def bind(self, address):
+            if address[0] not in owned:
+                raise OSError("Cannot assign requested address")
+
+    monkeypatch.setattr(modelctl.socket, "socket", FakeSocket)
+    _, _, program = pull(home.load_view(config("http://203.0.113.7:13305/v1")), "gpt-oss-20b", yes=True)
+    assert program.ran == [["lemonade", "pull", "ggml-org/gpt-oss-20b-GGUF:MXFP4"]]  # its own address: run it here
+    code, out, program = pull(home.load_view(config("http://100.64.0.1:13305/v1")), "gpt-oss-20b", yes=True)
+    assert program.ran == [] and "another computer" in out  # someone else's address: print the command
+
+
 def test_pull_with_llama_server_prints_the_exact_command_sized_to_the_memory(config):
     view = runtime_view(config, 9931)
     code, out, program = pull(view, "gpt-oss-20b", total=64.0)
