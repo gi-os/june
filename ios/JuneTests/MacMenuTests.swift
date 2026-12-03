@@ -22,8 +22,27 @@ struct MacMenuTests {
         app.showSettings = true
         JuneMenu.perform(.show(.chat), on: app)
         #expect(app.tab == .chat && !app.showSettings)
+        // Desk is only on the spread: in a narrow window the menu doesn't take you to Today instead.
+        app.isWide = false
+        JuneMenu.perform(.show(.desk), on: app)
+        #expect(app.tab == .chat)
+        app.isWide = true
         JuneMenu.perform(.show(.desk), on: app)
         #expect(app.tab == .desk)
+    }
+
+    @Test func aTabItemClosesTheSheetsOnTheNarrowLayoutOnly() {
+        let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
+        app.isWide = false
+        app.openApps("app_budget")
+        app.meetingRoute = "meet_1"
+        JuneMenu.perform(.show(.chat), on: app)
+        #expect(app.tab == .chat && app.appsRoute == nil && app.meetingRoute == nil)
+        // On the spread the right page stays while you move between tabs.
+        app.isWide = true
+        app.openApps("app_budget")
+        JuneMenu.perform(.show(.today), on: app)
+        #expect(app.tab == .today && app.appsRoute != nil)
     }
 
     @Test func settingsOpensSettings() {

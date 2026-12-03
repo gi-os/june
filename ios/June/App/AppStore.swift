@@ -555,6 +555,18 @@ final class AppStore {
         proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
     }
 
+    /// A tab chosen from the menu or the keyboard: what covers the tabs goes (on the phone layout, the details are sheets; on
+    /// the spread they are the right page and stay). Desk is only there on the spread, so on the phone layout it isn't chosen.
+    func showTabFromMenu(_ tab: JuneTab) {
+        if tab == .desk, !isWide { return }
+        showSettings = false
+        if !isWide {
+            proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; appsRoute = nil; wikiRoute = nil
+        }
+        meetingRoute = nil
+        self.tab = tab
+    }
+
     /// Shows the apps June made, or one of them: a sheet on the phone, the right page on the spread.
     func openApps(_ id: String? = nil) {
         if showSettings { applyServerAddress() }

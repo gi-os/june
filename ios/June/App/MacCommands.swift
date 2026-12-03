@@ -26,8 +26,7 @@ enum JuneMenu {
         switch action {
         case .show(let tab):
             // A tab's page is what the person asked for: whatever sheet was open goes.
-            store.showSettings = false
-            store.tab = tab
+            store.showTabFromMenu(tab)
         case .settings:
             store.showSettings = true
         }
@@ -46,6 +45,8 @@ struct JuneCommands: Commands {
             ForEach(JuneMenu.goItems) { item in
                 Button(item.title) { JuneMenu.perform(item.action, on: store) }
                     .keyboardShortcut(KeyEquivalent(item.key), modifiers: .command)
+                    // Desk is a page of the spread: a narrow window has no Desk to go to.
+                    .disabled(item.action == .show(.desk) && !store.isWide)
             }
         }
     }
