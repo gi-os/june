@@ -74,7 +74,8 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
             # Pictures go only to a cloud model, and only the ones picked for this message.
             reply = None
             try:
-                async for kind, value in state.think(body.text, brain, images):
+                # Only `auto` lets the server choose: a stuck turn at home may then go to Claude (hustle.py).
+                async for kind, value in state.think(body.text, brain, images, hand_off=body.agent == "auto"):
                     if kind == "done":
                         reply = value
                     elif kind == "delta":

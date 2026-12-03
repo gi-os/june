@@ -13,12 +13,20 @@ what she didn't check or asks something back. It is a cheap check on words, not 
 the prompt's rule asks for.
 
 **Stuck at home.** The model at home is stuck when its reply comes out garbled (``looks_broken``) after the
-retry, when it runs out of tool rounds, or when the same tool fails twice. Then the turn goes to Claude if a key
-is set and the privacy settings allow it for this message (``PrivacyStore.hand_off_blocked``): Claude starts the
-turn afresh from your message, with its own shielded notes and history, so nothing the model at home read in this
-turn (mail, a page, a command's output) goes with it. The reply says in a few words that Claude took it. When
-Claude may not take it, the reply says which setting stands in the way. When no Claude is set up at all, it says
-nothing about Claude: a server that runs only at home isn't nagged.
+retry, when it runs out of tool rounds, or when the same tool fails twice. Then the turn may go to Claude, only
+when all of these hold:
+
+- the message was sent with ``agent: "auto"``: only ``auto`` lets the server choose (docs/api.md), so a message
+  sent to ``local``, or with no agent, never leaves home;
+- a key is set, and the privacy settings allow it for this message (``PrivacyStore.hand_off_blocked``);
+- nothing in the turn changed anything yet: no reminder set, file written, card opened or command run that isn't
+  a read. Claude starts the turn afresh, so it would do those again (two reminders, a card that drops out of the
+  chat). A tool that might have changed something counts as a change.
+
+Claude starts afresh from your message, with its own shielded notes and history, so nothing the model at home
+read in this turn (mail, a page, a command's output) goes with it. The reply says in a few words that Claude took
+it. When Claude may not take it, the reply says what stood in the way. When no Claude is set up at all, or the
+message wasn't sent with ``auto``, it says nothing about Claude.
 """
 
 from __future__ import annotations
@@ -51,11 +59,19 @@ LOOK_FIRST = (
     "and what you'd need, instead of the answer."
 )
 
-# What a tool sends back when it didn't work. A card waiting for their OK is not a failure.
-_FAILED = re.compile(
-    r"^(?:exit (?!0\b)\d+|There's no tool called|Those arguments|That path leaves|That folder leaves|No file |"
-    r"No folder |No skill by that name|Could not|Couldn't|Error:)"
-)
+CHANGED = "this turn already did something here, so it stays here"
+
+# June's own words when a tool didn't run, for the tools whose results never start with outside text (a file's,
+# a page's or a tool server's). A card waiting for their OK is not a failure.
+_JUNE_SAYS_NO = re.compile(r"^(?:There's no tool called|Those arguments|No skill by that name|Not saved:|Say which)")
+_COMMAND_FAILED = re.compile(r"^exit (?!0\b)\d+\n")  # June's own first line, before any output
+_COMMAND_REFUSED = ("Say which command.", "That folder leaves the workspace.", "That command is too long")
+# Tools that only read. Anything else (and a run_command that isn't a safe read) changes something, or may have.
+READ_ONLY = {
+    "search_memory", "read_file", "list_files", "read_skill", "what_i_can_do", "search_messages", "read_message",
+    "calendar", "browser_open", "browser_read", "browser_scroll", "browser_back",
+}  # fmt: skip
+_GIT_WRITES = {"add", "commit", "restore", "switch", "checkout", "branch"}
 
 # --- does a message ask for facts, and does a reply state them -------------------------------------------
 
@@ -116,10 +132,44 @@ def states_facts(reply: str) -> bool:
 # --- tools that failed, and what tools read ------------------------------------------------------------
 
 
-def failed(result: str, line: ToolLine | None = None) -> bool:
-    """Whether a tool's result says it failed: a command that exited with an error, a path or name that wasn't
-    there, arguments that didn't fit, or a tool server that answered with an error."""
-    return bool(_FAILED.match(result or "")) or bool(line is not None and line.summary.startswith("tried "))
+def failed(state, name: str, args: dict | None, result: str, line: ToolLine | None = None) -> bool:
+    """Whether a tool didn't work, from what June knows rather than from the result's text alone: a file's
+    contents can start with "Error:" and still be a good read. ``args`` is None when they weren't JSON.
+
+    - arguments that weren't JSON, or a tool that doesn't exist;
+    - read_file and list_files: the path leaves the workspace or isn't there (looked at on disk);
+    - run_command: June's own "exit N" line with N not 0, or her refusal before running anything;
+    - a tool server that said it failed (its tool line says "tried");
+    - any other tool of June's own: her own words for a refusal. A browser page or a tool server's text is never
+      read as a failure."""
+    result = result or ""
+    if args is None or result == f"There's no tool called {name}.":
+        return True
+    if name in ("read_file", "list_files"):
+        path = state.commands.folder(str(args.get("path", "")).strip())
+        return path is None or not (path.is_file() if name == "read_file" else path.is_dir())
+    if name == "run_command":
+        return bool(_COMMAND_FAILED.match(result)) or result.startswith(_COMMAND_REFUSED)
+    if line is not None and line.summary.startswith("tried "):
+        return True
+    if name.startswith(("browser_", "mcp__")):
+        return False
+    return bool(_JUNE_SAYS_NO.match(result))
+
+
+def changes(state, name: str, args: dict | None) -> bool:
+    """Whether a tool call changed something, or may have: everything but a read. A run_command is a read only when
+    it is one of the safe basics, and not local git that writes."""
+    if name in READ_ONLY:
+        return False
+    if name == "scheduled":
+        return bool((args or {}).get("cancel"))
+    if name == "run_command":
+        command = str((args or {}).get("command", "")).strip()
+        if not command or not state.commands.is_safe(command):
+            return True  # an approval card, or something that ran: either way, not Claude's to do again
+        return any(part.split()[:1] == ["git"] and part.split()[1:2] and part.split()[1] in _GIT_WRITES for part in state.commands.parts(command))
+    return True
 
 
 def _source_id(*parts: str) -> str:
@@ -130,12 +180,15 @@ def _title(text: str, fallback: str) -> str:
     return " ".join(str(text or "").split())[:80].strip() or fallback
 
 
-def _arguments(call: dict) -> dict:
+def _arguments(call: dict) -> dict | None:
+    """The call's arguments, or None when they weren't a JSON object (or didn't fit, for Claude)."""
+    if call.get("invalid"):
+        return None
     try:
         args = json.loads((call.get("function") or {}).get("arguments") or "{}")
     except ValueError:
-        return {}
-    return args if isinstance(args, dict) else {}
+        return None
+    return args if isinstance(args, dict) else None
 
 
 def helper(state, text: str, images: int = 0):
@@ -164,6 +217,7 @@ class Watch:
         self.sources: list[SourceRef] = []
         self.memory: list[MemoryRef] = []
         self.failures: Counter[str] = Counter()
+        self.changed = False  # something in this turn changed something, or may have
         self.helper = None  # Claude, once it takes the turn
         self.blocked: str | None = None  # why Claude couldn't, once that was asked
         self._looked_again = False
@@ -227,6 +281,8 @@ class Watch:
         if not self._may or self.helper is not None:
             return self.helper is not None
         self.helper, self.blocked = helper(self.state, self.text, len(self.images or []))
+        if self.helper is not None and self.changed:
+            self.helper, self.blocked = None, CHANGED  # Claude would do it all again
         if self.helper is None:
             self._may = False  # asked once a turn: the answer won't change in the middle of it
         return self.helper is not None
@@ -236,8 +292,10 @@ class Watch:
         Claude, or, when Claude may not take it, tells the model to stop repeating itself."""
         self.used += 1
         name = (call.get("function") or {}).get("name", "")
-        if not failed(result, line):
-            self._read(name, _arguments(call), result, line)
+        args = _arguments(call)
+        self.changed = self.changed or changes(self.state, name, args)
+        if not failed(self.state, name, args, result, line):
+            self._read(name, args or {}, result, line)
             return result
         self.failures[name] += 1
         if self.failures[name] < 2 or self._hand_off():

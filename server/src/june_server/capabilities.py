@@ -6,7 +6,8 @@ turn and the summary is read only when she needs it, where a block would cost a 
 Nothing here is written by hand. Each line comes from what the server holds at that moment: the tools offered,
 the connectors in Setup and the tool servers in the config (with the reason one is down), the commands that run
 at once, the home machines in the config, the workspace folders, which models are ready, and what the privacy
-settings keep from the cloud. A cloud model is never told an address.
+settings keep from the cloud. A cloud model is never told an address, a count of items, a connector's detail
+(it can name a host) or a tool server's error, and a source the privacy settings keep home is only "kept home".
 
 Tools are offered whether or not they can work, so "Won't work right now" names the offered ones that can't and
 why: the browser without Chromium, sign-in and paying with the password manager locked, mail, Messages and the
@@ -111,8 +112,14 @@ def _sources(state) -> list | None:
         return None
 
 
-def _not_working(state, offered: set[str], sources: list | None) -> list[str]:
-    """The offered tools that can't work right now, and why, each in a few words."""
+def _kept(source, withheld: frozenset[str]) -> bool:
+    """Whether a Setup source is kept home from the cloud: its category is never sent, or its space is kept."""
+    return source.id in withheld or (getattr(source, "space", None) or "") in withheld
+
+
+def _not_working(state, offered: set[str], sources: list | None, withheld: frozenset[str] = frozenset()) -> list[str]:
+    """The offered tools that can't work right now, and why, each in a few words. For a cloud model, nothing about
+    a source that is kept home from it."""
     lines = []
     if offered & BROWSER_TOOL_NAMES:
         if not checks.playwright_present():
@@ -130,27 +137,32 @@ def _not_working(state, offered: set[str], sources: list | None) -> list[str]:
             lines.append("- browser_sign_in, browser_pay: the password manager couldn't be checked")
     if sources is not None:
         on = {source.id for source in sources if source.status == "on"}
-        if offered & {"search_messages", "read_message"} and not on & {"mail", "messages"}:
-            lines.append("- search_messages, read_message: no mail or Messages connected (Setup in the app)")
-        if "calendar" in offered and "calendar" not in on:
+        inbox = {"mail", "messages"} - withheld
+        if offered & {"search_messages", "read_message"} and inbox and not on & inbox:
+            names = " or ".join({"mail": "mail", "messages": "Messages"}[kind] for kind in sorted(inbox))
+            lines.append(f"- search_messages, read_message: no {names} connected (Setup in the app)")
+        if "calendar" in offered and "calendar" not in withheld and "calendar" not in on:
             lines.append("- calendar: no calendar connected (Setup in the app)")
     return lines
 
 
-def _connectors(sources: list | None) -> list[str]:
+def _connectors(sources: list | None, where: str = "local", withheld: frozenset[str] = frozenset()) -> list[str]:
     if sources is None:
         return ["- couldn't read them right now"]
     lines = []
+    home = where == "local"
     for source in sources:
-        status = {"on": "on", "off": "off", "connecting": "connecting", "error": "error"}.get(source.status, source.status)
-        count = f", {source.items} items" if source.status == "on" and source.items else ""
-        detail = f" ({source.detail})" if source.detail else ""
-        lines.append(f"- {source.name}: {status}{count}{detail}")
+        if not home and _kept(source, withheld):
+            lines.append(f"- {source.name}: kept home from the cloud")
+            continue
+        count = f", {source.items} items" if home and source.status == "on" and source.items else ""
+        detail = f" ({source.detail})" if home and source.detail else ""  # a detail can name a host
+        lines.append(f"- {source.name}: {source.status}{count}{detail}")
     lines.append("- one that is off is turned on from Setup in the app")
     return lines
 
 
-def _servers(state, servers: Counter[str]) -> list[str]:
+def _servers(state, servers: Counter[str], where: str = "local") -> list[str]:
     configured = list(state.settings.mcp.servers)
     if not configured:
         return ["- none set up. One goes in [[mcp.servers]] in the config"]
@@ -162,7 +174,7 @@ def _servers(state, servers: Counter[str]) -> list[str]:
             asks = "each call asks first" if server.approve == "all" else "runs without asking"
             lines.append(f"- {server.name}: {count} tools, {asks}")
         else:
-            why = getattr(links.get(server.name), "_why", "") or "not signed in, or not answering"
+            why = (getattr(links.get(server.name), "_why", "") if where == "local" else "") or "not signed in, or not answering"
             lines.append(f"- {server.name}: no tools right now ({why})")
     return lines
 
@@ -209,6 +221,7 @@ def _privacy(state, where: str) -> list[str]:
 def summary(state, turn: dict, offered: Iterable[dict]) -> str:
     """The whole summary, as short lines under a few headings."""
     where = _where(turn)
+    withheld = frozenset(turn.get("withheld") or ()) if where == "cloud" else frozenset()
     offered = list(offered)
     tools, servers = _tools(offered)
     names = {(tool.get("function") or {}).get("name", "") for tool in offered}
@@ -216,10 +229,10 @@ def summary(state, turn: dict, offered: Iterable[dict]) -> str:
     sections = [
         ("Models", _brains(state, where)),
         ("Tools this turn", tools),
-        ("Won't work right now", _not_working(state, names, sources)),
+        ("Won't work right now", _not_working(state, names, sources, withheld)),
         ("Commands", _commands()),
-        ("Connectors", _connectors(sources)),
-        ("Tool servers", _servers(state, servers)),
+        ("Connectors", _connectors(sources, where, withheld)),
+        ("Tool servers", _servers(state, servers, where)),
         ("Home machines", _machines(state, where)),
         ("Workspace", _workspace(state)),
         ("Privacy", _privacy(state, where)),

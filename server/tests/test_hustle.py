@@ -130,7 +130,7 @@ def test_a_garbled_reply_goes_to_claude_when_privacy_allows(home, fake_model, fa
     cloud(home, "allowed")
     fake_model.replies += [BROKEN, BROKEN]  # the streamed try, then the retry
     fake_claude.replies += [claude_tool("search_memory", query="disk"), "the disk is 88% full, mostly the photos folder."]
-    reply = done(send(home, text="why is the disk so full", agent="local"))
+    reply = done(send(home, text="why is the disk so full", agent="auto"))
     assert reply["where"] == "cloud" and reply["model"] == "claude-opus-5-5"
     assert reply["text"].startswith(hustle.HANDED)
     assert "88% full" in reply["text"]
@@ -152,7 +152,7 @@ def test_a_garbled_reply_goes_to_claude_when_privacy_allows(home, fake_model, fa
 def test_a_garbled_reply_says_which_setting_keeps_claude_out(home, fake_model, fake_claude, setting, text, why):
     cloud(home, setting)
     fake_model.replies += [BROKEN, BROKEN]
-    reply = done(send(home, text=text, agent="local"))
+    reply = done(send(home, text=text, agent="auto"))
     assert reply["where"] == "local"
     assert reply["text"].startswith("hm, that came out garbled, and Claude can't step in: " + why)
     assert fake_claude.calls == []
@@ -160,14 +160,14 @@ def test_a_garbled_reply_says_which_setting_keeps_claude_out(home, fake_model, f
 
 def test_without_claude_a_garbled_reply_says_nothing_about_it(home_only, fake_model):
     fake_model.replies += [BROKEN, BROKEN]
-    assert done(send(home_only, text="why is the disk so full", agent="local"))["text"] == hustle.GARBLED
+    assert done(send(home_only, text="why is the disk so full", agent="auto"))["text"] == hustle.GARBLED
 
 
 def test_the_same_tool_failing_twice_goes_to_claude(home, fake_model, fake_claude):
     cloud(home, "allowed")
     fake_model.replies += [failing_read(1), failing_read(2)]
     fake_claude.replies.append("found it: the notes are in june/notes.md.")
-    reply = done(send(home, text="open my notes file", agent="local"))
+    reply = done(send(home, text="open my notes file", agent="auto"))
     assert reply["where"] == "cloud" and "june/notes.md" in reply["text"]
     assert len(fake_model.calls) == 2  # no third try at home
     assert "missing-1" not in str(fake_claude.calls[0].body)  # what failed at home stays home
@@ -178,7 +178,7 @@ def test_once_claude_takes_over_the_rest_of_the_round_is_not_run_at_home(home, f
     card = tool_call("run_command", {"command": "touch made-at-home.txt", "why": "a test"}, "call_3")
     fake_model.replies.append({"tool_calls": [*failing_read(1)["tool_calls"], *failing_read(2)["tool_calls"], card]})
     fake_claude.replies.append("sorted.")
-    events = send(home, text="open my notes file", agent="local")
+    events = send(home, text="open my notes file", agent="auto")
     assert done(events)["where"] == "cloud"
     assert "proposal" not in [name for name, _ in events]  # the card at home was never made
     assert home.get("/v1/proposals").json() == []
@@ -197,7 +197,7 @@ def test_running_out_of_rounds_goes_to_claude(home, fake_model, fake_claude):
     cloud(home, "allowed")
     fake_model.replies += [{"tool_calls": [tool_call("search_memory", {"query": f"step {n}"}, f"call_{n}")]} for n in range(brain.MOST_TOOL_ROUNDS)]
     fake_claude.replies.append("done in one go.")
-    reply = done(send(home, text="sort out the backups", agent="local"))
+    reply = done(send(home, text="sort out the backups", agent="auto"))
     assert reply["where"] == "cloud" and "done in one go" in reply["text"]
     assert len(fake_model.calls) == brain.MOST_TOOL_ROUNDS
 
@@ -205,7 +205,7 @@ def test_running_out_of_rounds_goes_to_claude(home, fake_model, fake_claude):
 def test_running_out_of_rounds_without_claude_says_what_is_left_and_why(home, fake_model, fake_claude):
     fake_model.replies += [{"tool_calls": [tool_call("search_memory", {"query": f"step {n}"}, f"call_{n}")]} for n in range(brain.MOST_TOOL_ROUNDS)]
     fake_model.replies.append("got through half: the rest needs a look at the drive.")
-    reply = done(send(home, text="sort out the backups", agent="local"))
+    reply = done(send(home, text="sort out the backups", agent="auto"))
     assert reply["where"] == "local"
     last = fake_model.calls[-1]["messages"][-1]["content"]
     assert "You're out of steps for this message" in last
@@ -319,13 +319,15 @@ def test_what_tools_read_comes_back_as_sources(home, fake_model):
     assert "Garden shed" in [ref["title"] for ref in reply["memory"]]
 
 
-def test_a_web_page_a_mail_and_the_calendar_are_sources():
+def test_a_web_page_a_mail_and_the_calendar_are_sources(tmp_path):
     from types import SimpleNamespace
 
     from june_server.models import ToolLine
 
+    from june_server.commands import Commands
+
     browser = SimpleNamespace(status=lambda: {"state": "idle", "url": "https://larkspur.example.com/notes", "title": "Larkspur 4 release notes"})
-    state = SimpleNamespace(browser=browser, memory=None)
+    state = SimpleNamespace(browser=browser, memory=None, commands=Commands(tmp_path))
     watch = hustle.Watch(state, None, "what changed?")
     watch.saw(tool_call("browser_open", {"url": "https://larkspur.example.com/notes"}), "Larkspur 4 release notes\n\nNew: offline sync.")
     watch.saw(tool_call("read_message", {"id": "mail_1a2b3c4d5e"}), "Email thread: Lease", ToolLine(summary="read Lease renewal"))
@@ -348,3 +350,86 @@ def test_what_is_offered_but_wont_work_says_why(home, monkeypatch):
     assert "browser_sign_in, browser_pay: " in text  # no password manager on a test machine
     assert "search_messages, read_message: no mail or Messages connected" in text
     assert "calendar: no calendar connected" in text
+
+
+# --- review fixes: only auto, nothing done twice, real failures, and what Claude is told -------------------------
+
+
+@pytest.mark.parametrize("agent", ["local", None])
+def test_a_message_sent_to_local_or_to_no_agent_never_leaves_home(home, fake_model, fake_claude, agent):
+    cloud(home, "allowed")
+    fake_model.replies += [BROKEN, BROKEN]
+    reply = done(send(home, text="why is the disk so full", **({"agent": agent} if agent else {})))
+    assert reply["where"] == "local" and reply["text"] == hustle.GARBLED  # and not a word about Claude
+    assert fake_claude.calls == []
+
+
+def test_a_turn_that_set_a_reminder_is_not_done_again_by_claude(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    fake_model.replies += [
+        {"tool_calls": [tool_call("remind_me", {"text": "call the landlord", "when": "in 30 minutes"}, "call_r")]},
+        failing_read(1),
+        failing_read(2),
+        "set the reminder; couldn't find the notes file though.",
+    ]
+    reply = done(send(home, text="remind me to call the landlord and open my notes file", agent="auto"))
+    assert reply["where"] == "local" and fake_claude.calls == []
+    assert len(june(home).schedule.items) == 1  # one reminder, not two
+    told = fake_model.calls[3]["messages"][-1]["content"]
+    assert "That's the second time read_file failed" in told
+
+
+def test_a_card_opened_at_home_keeps_the_turn_at_home(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    fake_model.replies += [
+        {"tool_calls": [tool_call("run_command", {"command": "brew install ripgrep", "why": "to search code"}, "call_c")]},
+        BROKEN,
+        BROKEN,
+    ]
+    reply = done(send(home, text="install ripgrep", agent="auto"))
+    assert reply["where"] == "local" and fake_claude.calls == []
+    assert reply["text"] == f"hm, that came out garbled, and Claude can't step in: {hustle.CHANGED}. say it again?"
+    assert [p["title"] for p in reply["proposals"]] == ["Run a command on the home server"]  # the card stays in the chat
+
+
+def test_a_file_that_starts_with_error_is_a_good_read(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    logs = june(home).commands.workspace / "logs"
+    logs.mkdir(parents=True)
+    for name in ("a.log", "b.log"):
+        (logs / name).write_text("Error: disk quota exceeded\nretrying\n")
+    reads = [tool_call("read_file", {"path": f"logs/{name}"}, f"call_{name}") for name in ("a.log", "b.log")]
+    fake_model.replies += [{"tool_calls": reads}, "both logs say the disk quota ran out, then it retried."]
+    reply = done(send(home, text="what do the logs say?", agent="auto"))
+    assert reply["where"] == "local" and fake_claude.calls == []
+    assert all("second time" not in m["content"] for m in fake_model.calls[1]["messages"] if m["role"] == "tool")
+    assert [s["title"] for s in reply["sources"]] == ["logs/a.log", "logs/b.log"]
+
+
+def test_what_counts_as_a_change(home):
+    state = june(home)
+    assert not hustle.changes(state, "run_command", {"command": "df -h"})
+    assert not hustle.changes(state, "run_command", {"command": "git status && git log"})
+    assert hustle.changes(state, "run_command", {"command": "git commit -m done"})
+    assert hustle.changes(state, "run_command", {"command": "brew install ripgrep"})  # a card
+    assert hustle.changes(state, "remind_me", {"text": "x", "when": "09:00"})
+    assert hustle.changes(state, "mcp__notes__search", {})  # a tool server's tool may change anything
+    assert not hustle.changes(state, "scheduled", {}) and hustle.changes(state, "scheduled", {"cancel": "sch_1"})
+
+
+def test_claude_is_told_no_counts_details_or_what_stays_home(home, monkeypatch):
+    from types import SimpleNamespace
+
+    from june_server.models import Source
+
+    state = june(home)
+    sources = [
+        Source(id="mail", name="Mail", where="server", status="on", items=812, detail="mail.example.com is slow"),
+        Source(id="messages", name="Messages", where="server", status="on", items=40),
+    ]
+    monkeypatch.setattr(state.onboarding, "setup", lambda: SimpleNamespace(sources=sources))
+    at_home = capabilities.summary(state, {"brain": state.local_brain}, [])
+    assert "- Mail: on, 812 items (mail.example.com is slow)" in at_home and "- Messages: on, 40 items" in at_home
+    in_cloud = capabilities.summary(state, {"withheld": state.withheld_for(state.cloud_brain())}, [])
+    assert "- Mail: on\n" in in_cloud and "812" not in in_cloud and "example.com" not in in_cloud
+    assert "- Messages: kept home from the cloud" in in_cloud and "40" not in in_cloud
