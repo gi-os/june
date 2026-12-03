@@ -207,6 +207,15 @@ class PrivacyStore:
                 self.on_change()
             return self.settings
 
+    def keep_home(self, category: str) -> None:
+        """Put a category in never_send now. It only keeps more at home, so it needs nobody's OK (taking it out does)."""
+        if category not in self.categories():
+            raise ValueError(f"never_send: unknown category {category}")
+        with self._lock:
+            if category not in self.settings.never_send:
+                self.settings.never_send = self._ordered([*self.settings.never_send, category])
+                self._keep()
+
     def forget_remembered(self, consent_id: str) -> None:
         """Take back a "don't ask again"."""
         with self._lock:
