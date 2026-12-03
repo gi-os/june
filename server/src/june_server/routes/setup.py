@@ -40,6 +40,8 @@ def setup(state: State = Depends(get_state)) -> Setup:
 async def connect(source_id: str, request: Request, body: ConnectBody | None = None, state: State = Depends(get_state)) -> ConnectResult:
     # Where a sign-in page lives: the address the phone reached the server at.
     base = base_address(state.settings.server.public_url) or str(request.base_url).rstrip("/")
+    if source_id in state.outlook:  # a work Microsoft 365 account: only the device that starts the sign-in can finish it
+        return await state.outlook.connect(_device(request, state), bool(body and body.allow_changes))
     if source_id in state.connectors:
         return await state.connectors.connect(source_id, base, bool(body and body.allow_changes))
     if source_id in state.services:
@@ -49,6 +51,9 @@ async def connect(source_id: str, request: Request, body: ConnectBody | None = N
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)
 async def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_state)) -> None:
+    if source_id in state.outlook:
+        await state.outlook.disconnect(forget)
+        return
     if source_id in state.connectors:
         await state.connectors.disconnect(source_id, forget)
         return
@@ -96,7 +101,7 @@ def answer(question_id: str, body: AnswerBody, state: State = Depends(get_state)
 @router.get("/setup/connectors", response_model=list[Source], **OUT)
 def connectors(state: State = Depends(get_state)) -> list[Source]:
     """Every app and service June can sign in to as you, off ones too (the suggested first)."""
-    return state.connectors.sources()
+    return [*state.connectors.sources(), *state.outlook.sources()]
 
 
 @router.get("/setup/profile", response_model=list[ProfileItem], **OUT)
