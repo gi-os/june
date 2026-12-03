@@ -160,7 +160,7 @@ async def _change(state, apps: Apps, args: dict, approver, cloud: bool, turn: di
             return False, f"Not changed: {error}"
         if not ran.ok:
             return False, "Kept the old version: the new one didn't run." if coarse else f"Kept the old version: the new one didn't run ({ran.problem})."
-        state.suggestions.changed(meta, why, now, revision(code), "cloud" if cloud else "home")
+        state.suggestions.changed(meta, why, now, revision(code), meta.origin)  # put back as it was written: by whom, too
         return True, f"Changed {meta.title}."
 
     hand = hands.app("change an app", work, lambda value: "ok" if value[0] is not None and value[0].ok else "not changed")

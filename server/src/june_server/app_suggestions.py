@@ -81,7 +81,7 @@ class AppSuggestions:
     def made(self, meta: Meta, detail: str = "", why: str = "", on_her_own: bool = False) -> None:
         self.state.activity.record(
             "made", f"Made the {meta.title} app", detail=detail or None, why=why or None, on_her_own=on_her_own,
-            link=f"june://apps/{meta.id}", undo=Undo("app.remove", "Remove", {"id": meta.id}), key=f"app.made:{meta.id}",
+            link=f"june://apps/{meta.id}", undo=Undo("app.remove", "Remove", {"id": meta.id, "base": self._revision(meta.id)}), key=f"app.made:{meta.id}",
         )
 
     def changed(self, meta: Meta, detail: str, old: str, now: str, origin: str) -> None:
@@ -94,20 +94,42 @@ class AppSuggestions:
     def removed(self, meta: Meta) -> None:
         self.state.activity.record("removed", f"Removed the {meta.title} app")  # no undo: the card said it can't be
 
-    def _undo_made(self, args: dict) -> None:
+    def _revision(self, app_id: str) -> str:
         try:
-            self.apps.remove(str(args.get("id", "")))
+            return revision(self.apps.code(app_id))
         except ApiError:
-            raise ApiError(409, "conflict", "That app is already gone") from None
+            return ""
 
-    def _undo_changed(self, args: dict) -> None:
-        try:
-            ran = self.apps.change(str(args.get("id", "")), str(args.get("code", "")), base=str(args.get("base", "")), origin=str(args.get("origin", "home")))
-        except AppError:
-            raise ApiError(409, "conflict", "The app was changed since, so it can't be put back") from None
-        except ApiError:
-            raise ApiError(409, "conflict", "That app is gone") from None
-        if not ran.ok:
+    async def _undo_made(self, args: dict) -> None:
+        """Take a made app away again: only while it is still the code that was made (a later approved edit is theirs to keep)."""
+        app_id = str(args.get("id", ""))
+        if args.get("base") and self._revision(app_id) not in ("", str(args["base"])):
+            raise ApiError(409, "conflict", "The app was changed since, so it isn't removed")
+
+        def work() -> None:
+            try:
+                self.apps.remove(app_id)
+            except ApiError:
+                raise ApiError(409, "conflict", "That app is already gone") from None
+
+        await asyncio.to_thread(work)
+
+    async def _undo_changed(self, args: dict) -> None:
+        """Put back the code an edit replaced. It runs the program, so it passes the gate as running an app does and waits on a thread."""
+        app_id = str(args.get("id", ""))
+
+        def work():
+            try:
+                return self.apps.change(app_id, str(args.get("code", "")), base=str(args.get("base", "")), origin=str(args.get("origin", "home")))
+            except AppError:
+                raise ApiError(409, "conflict", "The app was changed since, so it can't be put back") from None
+            except ApiError:
+                raise ApiError(409, "conflict", "That app is gone") from None
+
+        acted = await self.state.gate.act("app.run", app_id, "", None, hands.app("put back an app", work), says="")
+        if not acted.ran:
+            raise ApiError(409, "conflict", acted.why_not or "June isn't running apps right now.")
+        if not acted.value.ok:
             raise ApiError(409, "conflict", "The old version doesn't run now, so it wasn't put back")
 
     # --- what has been offered (kept across a restart: she doesn't ask twice) ---

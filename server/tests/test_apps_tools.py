@@ -546,3 +546,39 @@ def test_reading_the_code_of_an_app_taints_the_turn(home):
     assert "Its code" in said and tainted  # a model wrote it, perhaps after reading outside text
     said, tainted = use()
     assert "Echo" in said and not tainted
+
+
+def test_removing_a_made_app_by_undo_never_deletes_a_later_approved_edit(home, fake_model):
+    apps = apps_of(home)
+    events, _ = asked(home, fake_model, "make_app", **MAKE)
+    decide(home, dict(events)["proposal"])
+    app_id = home.get("/v1/apps").json()[0]["id"]
+    made = next(i for i in home.get("/v1/activity").json()["items"] if i["kind"] == "made")
+    events, _ = asked(home, fake_model, "change_app", id=app_id, description="Say none", code=TALLY.replace("nothing yet", "none"))
+    decide(home, dict(events)["proposal"])
+    fails(home.post(f"/v1/activity/{made['id']}/undo", json={}), 409, "conflict")
+    assert app_id in apps.ids()  # the edit, and what it saved, are still there
+
+
+def _cloud_edit(home):
+    from june_server.apps import revision
+
+    apps, state = apps_of(home), home.app.state.june
+    meta, _ = apps.create("Tally", "sage", TALLY, ["money"], origin="home")  # written at home
+    newer = TALLY.replace("nothing yet", "none")
+    assert apps.change(meta.id, newer, origin="cloud").ok  # an approved edit by Claude
+    state.suggestions.changed(meta, "A cloud edit", TALLY, revision(newer), meta.origin)  # what the tool records: the old origin, to restore
+    return apps, state, meta, newer, home.get("/v1/activity").json()["items"][0]
+
+
+def test_putting_an_app_back_restores_who_wrote_the_old_code(home, fake_model):
+    apps, _, meta, _, entry = _cloud_edit(home)
+    assert home.post(f"/v1/activity/{entry['id']}/undo", json={}).status_code == 200
+    assert apps.code(meta.id) == TALLY and apps.meta(meta.id).origin == "home"  # back, and still home's: a cloud model can't see it
+
+
+def test_putting_an_app_back_passes_the_gate_like_running_it(home, fake_model):
+    apps, state, meta, newer, entry = _cloud_edit(home)
+    state.gate.sentinel.add_rule("app.run", meta.id, "deny")  # the owner turned running this app off
+    fails(home.post(f"/v1/activity/{entry['id']}/undo", json={}), 409, "conflict")
+    assert apps.code(meta.id) == newer  # it didn't run
