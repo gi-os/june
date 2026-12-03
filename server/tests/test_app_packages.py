@@ -570,3 +570,27 @@ def test_a_failed_update_keeps_what_the_owner_did_while_it_checked(tmp_path):
     record = rig.packages.store.get(install_id)
     assert said.startswith("failed: Nothing changed") and record.version == "1.0.0"
     assert record.paused and record.accounts == []  # the owner's pause and removal stand
+
+
+def test_a_view_run_doesnt_undo_what_changed_while_it_ran(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1"))
+        record = rig.packages.store.get(install_id)
+        record.held = ["list_loans"]
+        rig.packages.store.save(record)
+        run_part = rig.packages.runtime.run_part
+
+        async def slow_view(record, manifest, part, request, **more):
+            approved = rig.packages.store.get(install_id)  # the owner approves the tool's card while the page draws
+            approved.held = []
+            rig.packages.store.save(approved)
+            return await run_part(record, manifest, part, request, **more)
+
+        rig.packages.runtime.run_part = slow_view
+        await rig.packages.look(install_id)
+        return install_id
+
+    install_id = play(scenario)
+    assert rig.packages.store.get(install_id).held == []
