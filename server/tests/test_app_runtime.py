@@ -320,3 +320,18 @@ def test_a_token_in_a_chunk_trailer_or_after_a_head_answer_is_caught(tmp_path):
         with pytest.raises(_Refused):
             asyncio.run(AppProxy._answer(Remote(raw), writer, token, method))
         assert token.encode() not in writer.sent
+
+
+def test_an_answer_nested_too_deep_is_a_failed_run_on_any_python(tmp_path):
+    """Python 3.12 stops parsing deep JSON with a RecursionError (not a ValueError) and 3.14 parses on; either way the
+    room's answer is a failed run, never an error the server didn't expect."""
+    from june_server.app_packages.runtime import RunFailed
+    from june_server.apps import MOST_DEPTH
+    from june_server.workroom import RunResult
+
+    runtime = make_rig(tmp_path).packages.runtime
+    for deep in ("[" * 100_000 + "]" * 100_000, '{"blocks": ' + "[" * (MOST_DEPTH + 1) + "]" * (MOST_DEPTH + 1) + "}"):
+        with pytest.raises(RunFailed, match="isn't JSON"):
+            runtime._output(RunResult(0, deep.encode(), b""), 10_000_000)
+    fine = '{"blocks": [], "state": {"text": "' + "[" * 5000 + '", "n": ' + "[" * 50 + "]" * 50 + "}}"
+    assert runtime._output(RunResult(0, fine.encode(), b""), 10_000_000)["state"]["text"] == "[" * 5000  # brackets in strings don't count
