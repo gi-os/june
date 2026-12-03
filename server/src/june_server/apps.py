@@ -69,11 +69,31 @@ MOST_TITLE = 40
 MOST_STATE = 256_000
 MOST_INPUT = 3_000_000
 MOST_OUTPUT = 500_000
+MOST_DEPTH = 200  # lists and objects inside each other: far more than any app needs, and below Python 3.12's own limit
 RUN_SECONDS = 10.0
 MOST_SUMMARY = 120
 MOST_MESSAGE = 200
 COULDNT = "Couldn't refresh"
 NOT_YET = "Apps can't do that yet"
+
+
+# A string, closed or not, is one token, so the scan is one pass over the text whatever it holds (an unclosed
+# string full of escaped quotes included); a bracket is a token of its own.
+_TOKENS = re.compile(r'"(?:[^"\\]|\\.)*"?|[\[\]{}]')
+
+
+def nested_too_deep(text: str, most: int = MOST_DEPTH) -> bool:
+    """Whether JSON text nests lists and objects more than ``most`` deep (strings don't count). The parser's own limit
+    depends on the Python and the thread's stack; this one doesn't. One pass: about 30 ms for the most an app may print."""
+    depth = 0
+    for token in _TOKENS.finditer(text):
+        found = token.group()
+        if found[0] == '"':
+            continue
+        depth += 1 if found in "[{" else -1
+        if depth > most:
+            return True
+    return False
 
 
 class AppError(ValueError):
@@ -158,8 +178,11 @@ class SandboxRunner:
         if status != 0:
             return Outcome(problem=where_it_failed(err) if err else f"it didn't start (exit {status})")
         try:
-            output = json.loads(out.decode("utf-8"), parse_constant=_no_constants)
-        except (ValueError, UnicodeDecodeError, RecursionError):  # too deeply nested is not JSON we take
+            text = out.decode("utf-8")
+            if nested_too_deep(text):  # not JSON we take, on any Python (3.14 parses far deeper than 3.12)
+                return Outcome(problem="its answer wasn't JSON")
+            output = json.loads(text, parse_constant=_no_constants)
+        except (ValueError, UnicodeDecodeError, RecursionError):
             return Outcome(problem="its answer wasn't JSON")
         if not isinstance(output, dict):
             return Outcome(problem="its answer wasn't a JSON object")

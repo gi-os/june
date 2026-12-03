@@ -110,6 +110,7 @@ class ActivityLog:
         self._lock = threading.RLock()
         self._items: list[dict] = []  # oldest first
         self._handlers: dict[str, Callable] = {}
+        self._available: dict[str, Callable[[dict], bool]] = {}  # how -> whether an item can still be taken back
         self._load()
 
     # --- keeping it ---
@@ -176,9 +177,15 @@ class ActivityLog:
 
     # --- recording ---
 
-    def on_undo(self, how: str, handler: Callable) -> None:
-        """Say what to do to take back an item whose undo is named ``how``."""
+    def on_undo(self, how: str, handler: Callable, *, available: Callable[[dict], bool] | None = None) -> None:
+        """Say what to do to take back an item whose undo is named ``how``. ``available(args)`` says whether an item
+        can still be taken back, for what may have changed since (a sign-in that was replaced): when it says no, the
+        item shows no Undo."""
         self._handlers[how] = handler
+        if available is None:
+            self._available.pop(how, None)
+        else:
+            self._available[how] = available
 
     def record(
         self,
@@ -238,7 +245,15 @@ class ActivityLog:
         if not undo or item.get("undone_at") or undo.get("how") not in self._handlers:
             return False
         until = undo.get("until")
-        return not (until and dt.datetime.fromisoformat(until) <= now)
+        if until and dt.datetime.fromisoformat(until) <= now:
+            return False
+        check = self._available.get(undo["how"])
+        if check is None:
+            return True
+        try:
+            return bool(check(undo.get("args") or {}))
+        except Exception:  # noqa: BLE001 - when it can't be told, offering no Undo is the safe answer
+            return False
 
     def view(self, item: dict, now: dt.datetime | None = None) -> Activity:
         now = now or clock.now()
