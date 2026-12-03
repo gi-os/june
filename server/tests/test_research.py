@@ -578,3 +578,15 @@ def test_a_question_the_owner_typed_with_curly_quotes_runs_as_theirs(tmp_path):
     assert run.task.status == "done", steps(run)
     assert [entry["verdict"] for entry in audit(state, "research.run") if entry["ev"] == "check"] == ["allow"]
     assert [entry["verdict"] for entry in audit(state, "browser.search") if entry["ev"] == "check"] == ["allow"]
+
+
+@pytest.mark.parametrize(("question", "query"), [
+    ("Compare heat pumps…boilers in cold climates", "heat pumps cold climates"),  # an ellipsis with no spaces, copied
+    ("Explain ｈｅａｔ ｐｕｍｐｓ.", "ｈｅａｔ ｐｕｍｐｓ"),  # full-width words, searched without the full stop
+])  # fmt: skip
+def test_a_question_and_a_search_copied_from_it_are_the_owners(tmp_path, question, query):
+    state = make_state(tmp_path)
+    brain = Scripted(call("search", query=query), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
+    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), question)
+    assert run.task.status == "done", steps(run)
+    assert [entry["verdict"] for entry in audit(state, "browser.search") if entry["ev"] == "check"] == ["allow"]

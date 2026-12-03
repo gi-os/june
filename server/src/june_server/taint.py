@@ -368,34 +368,48 @@ _WORD = re.compile(r"[\w@.:/+-]+", re.UNICODE)
 # symbol, an emoji or a mark the owner didn't use is something they didn't say, so a call holding one asks.
 _SEPARATORS = frozenset(" \t\n.,:;'\"!?()-/&+#_")
 _MOST_BETWEEN = 3
+_PLAIN_SPACE = re.compile(r"[ \t\r\n]+")  # what splits a value into the pieces read as sent (NBSP and the like stay inside)
+_ELLIPSIS = re.compile(r"\.{2,}")
 
 
 def said_by_owner(arguments: Any, words: str) -> bool:
     """Whether everything in a tool's arguments is in what the owner asked: each word of each value appears there, and
     what is between the words is the owner's own punctuation or a short run of plain separators.
 
-    Words are compared in NFKC, but a value is read as it will be sent: a word or a character between words whose NFKC
-    form differs (full-width or another compatibility form) passes only as the owner typed it, or the choice between
-    the two forms could carry something out."""
+    Both sides are normalized (NFKC) and only then split into words, the same way, so a value copied from what the owner
+    wrote always matches it. Separately, a value is read as it will be sent: a piece of it (between spaces) that NFKC
+    would change (a full-width form, a decomposed accent, an ellipsis character) passes only where the owner typed that
+    very piece, or the choice between the two forms could carry something out."""
     def norm(word: str) -> str:
         return word.strip(".:/+-").lower()
 
     raw = words or ""
-    theirs = {norm(word) for word in _WORD.findall(unicodedata.normalize("NFKC", raw))}
-    typed_words, typed_gaps = set(_WORD.findall(raw)), set(_WORD.split(raw))
+    said = unicodedata.normalize("NFKC", raw)
+    tokens, typed_gaps = set(_WORD.findall(said)), set(_WORD.split(said))
+    # An ellipsis between two words joins them into one token once it is three dots: each word on its own is theirs too.
+    theirs = {norm(part) for word in tokens for part in (word, *_ELLIPSIS.split(word))}
     allowed = _SEPARATORS | {char for gap in typed_gaps for char in gap}
     for text in scalars(arguments):
-        for word in _WORD.findall(text):
-            if unicodedata.normalize("NFKC", word) != word and word not in typed_words:
+        for piece in _PLAIN_SPACE.split(text):
+            if piece and unicodedata.normalize("NFKC", piece) != piece and not _typed(piece, raw):
                 return False
-            plain = norm(unicodedata.normalize("NFKC", word))
-            if plain and plain not in theirs:
+        plain = unicodedata.normalize("NFKC", text)
+        for word in _WORD.findall(plain):
+            if norm(word) and norm(word) not in theirs:
                 return False
-            if not plain and len(word) > _MOST_BETWEEN and word not in typed_words:  # a run of dots or dashes is a separator
+            if not norm(word) and len(word) > _MOST_BETWEEN and word not in tokens:  # a run of dots or dashes, as they typed it
                 return False
-        for gap in _WORD.split(text):
-            # Read as sent: the plain separators keep their form in NFKC, so a compatibility form between words (a
-            # full-width comma, an ellipsis character) passes only when the owner typed that very character.
+        for gap in _WORD.split(plain):
             if gap not in typed_gaps and (len(gap) > _MOST_BETWEEN or not set(gap) <= allowed):
                 return False
     return True
+
+
+def _typed(piece: str, raw: str) -> bool:
+    """Whether the owner typed ``piece`` as it is, compatibility characters and all. Plain ASCII punctuation at its
+    edges (a sentence's full stop, a comma) may be left off, as word matching ignores it: what is left must still be
+    in what they typed, character for character."""
+    if piece in raw:
+        return True
+    core = piece.strip(".,:;!?'\"()")
+    return bool(core) and core != piece and core in raw
