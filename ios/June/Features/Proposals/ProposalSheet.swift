@@ -57,6 +57,8 @@ struct ProposalSheet: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("proposal.decision")
                 }
             }
             .navigationTitle("Needs your OK")
@@ -209,7 +211,7 @@ struct ProposalSheet: View {
     @ViewBuilder
     private func fullContent(_ p: Proposal) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Full details").font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink2)
+            Text("Full details").font(.headline).foregroundStyle(Color.ink)
                 .accessibilityAddTraits(.isHeader)
             switch ProposalCheck.intentState(p) {
             case .updateJune:
