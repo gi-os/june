@@ -477,6 +477,7 @@ extension MockJuneAPI {
             p.status = decision == .approve ? .approved : .denied
         }
         guard let updated else { throw Self.notFound }
+        if decision == .approve { MockGateState.shared.approved(id) }   // a policy change takes effect
         let fromChat = MockState.shared.wasRaisedInChat(id)
         if decision == .approve {
             // The answer comes back at once; the outcome arrives later as a `proposal` event on the Today stream.
