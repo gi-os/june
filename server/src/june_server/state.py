@@ -613,7 +613,16 @@ class State:
             if not await self.connectors.undo_connection(str(args.get("id", "")), args.get("sign_in")):
                 raise ApiError(409, "conflict", "This can't be undone any more")  # signed out, or in again, since
 
-        self.activity.on_undo("connector.disconnect", undo_connection)
+        self.activity.on_undo(
+            "connector.disconnect", undo_connection,
+            available=lambda args: self.connectors.is_current(str(args.get("id", "")), args.get("sign_in")),  # not once it is signed out or in again
+        )
+
+        def reconnected(entry, sign_in: str | None) -> None:
+            self.record_change(  # the new sign-in has no card to say it: its Disconnect is for this one
+                "connected", f"Signed in to {entry.name} again", detail=entry.does, key=f"sign_in:{entry.id}:{sign_in}",
+                undo=Undo("connector.disconnect", "Disconnect", {"id": entry.id, "sign_in": sign_in}),
+            )
 
         def suggested(entry, why: str, origin: str) -> None:
             # No card id: it holds the connector's id, and a push kept home still carries its card id to Apple. The link
@@ -623,7 +632,7 @@ class State:
                 categories=(entry.id, "mail") if origin == "mail" else (entry.id,),  # kept home, it goes out as the generic words
             ))
 
-        self.connectors.on_suggested = suggested
+        self.connectors.on_suggested, self.connectors.on_reconnected = suggested, reconnected
 
     def _undo_for_reminders(self) -> None:
         self.activity.on_undo("reminders.remove", lambda args: self.phone.take_back(list(args.get("tasks", []))))

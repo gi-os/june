@@ -206,6 +206,7 @@ class Connectors:
         self._looked: dt.datetime | None = None
         self._connecting: dict[str, float] = {}  # the sample server: when "connecting" began
         self._soon: set[asyncio.Task] = set()
+        self.on_reconnected: Callable[[Entry, str | None], None] = lambda entry, sign_in: None  # signed in again, already approved (set by the State)
         self.on_suggested: Callable[[Entry, str, str], None] = lambda entry, why, origin: None  # a new suggestion: (entry, why, "mail" or "chat"), set by the State
         # Told when a connector is signed in and not yet approved: the server asks the owner (State sets it). Until then it stays connecting.
         self.ask_to_connect: Callable[[Connector], None] = lambda connector: None
@@ -377,8 +378,12 @@ class Connectors:
         return card.model_copy(update={"actions": []})
 
     def _signed_in(self, connector: Connector) -> None:
-        if connector.status == "on":
+        if connector.status == "on":  # signed in again, and approved before: no card, so it is said here
             self.suggestions.done(connector.id)
+            try:
+                self.on_reconnected(connector.settings, connector.sign_in_id())
+            except Exception as problem:  # noqa: BLE001 - the log is a bonus: it never fails a sign-in
+                log.warning("Couldn't say that a connector was signed in again: %s", type(problem).__name__)
         else:
             self.ask_to_connect(connector)
 
@@ -458,6 +463,10 @@ class Connectors:
         """Which sign-in a connector is on (None when it isn't signed in)."""
         connector = self.items.get(source_id)
         return connector.sign_in_id() if connector is not None else None
+
+    def is_current(self, source_id: str, sign_in: object) -> bool:
+        """Whether this is still the sign-in a connection was made on."""
+        return isinstance(sign_in, str) and bool(sign_in) and self.sign_in_id(source_id) == sign_in
 
     async def undo_connection(self, source_id: str, sign_in: object) -> bool:
         """Take back a connection from What June Did: sign out, but only of the sign-in the entry was about. After a
