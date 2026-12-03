@@ -208,6 +208,8 @@ final class AccessibilityAuditTests: XCTestCase {
                     if partial, let frame = issue.element?.frame, !frame.isEmpty, !area.contains(frame) { return true }
                     let key = Found(type: issue.auditType.rawValue, label: label)
                     found.insert(key)
+                    // Every run lists what it saw, so an audit that times out later still leaves its findings in the log.
+                    print("A11Y-SEEN | \(screen) | audit \(finished + 1) | \(issue.auditType) | \(issue.compactDescription) | \(label) | \(issue.element?.elementType.rawValue ?? 0) | \(issue.element?.frame ?? .zero)")
                     guard let reports, reports.contains(key) else { return true }
                     print("A11Y-ISSUE | \(screen) | \(issue.auditType) | \(issue.compactDescription) | \(label) | \(issue.element?.elementType.rawValue ?? 0) | \(issue.element?.frame ?? .zero) | \(issue.detailedDescription.prefix(300))")
                     return false
