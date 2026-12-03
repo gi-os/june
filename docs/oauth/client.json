@@ -1,0 +1,9 @@
+{
+  "client_id": "https://raw.githubusercontent.com/gi-os/june/main/docs/oauth/client.json",
+  "client_name": "June",
+  "client_uri": "https://github.com/gi-os/june",
+  "redirect_uris": ["june://oauth/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}
