@@ -13,7 +13,6 @@ import email.header
 import email.policy
 import re
 from dataclasses import dataclass, field
-from email.utils import getaddresses, parseaddr
 from html.parser import HTMLParser
 
 MOST_TEXT = 3000
@@ -154,7 +153,7 @@ def classify(headers: dict[str, str], from_addr: str, subject: str, text: str) -
 
 def _addressed_to_one(headers: dict[str, str]) -> bool:
     to = {key.lower(): value for key, value in headers.items()}.get("to", "")
-    return len(getaddresses([to])) <= 2
+    return len(_pieces(to)) <= 2
 
 
 def thread_root(mail: Mail) -> str:
@@ -165,40 +164,147 @@ def thread_root(mail: Mail) -> str:
 
 
 _LOCAL = r'(?:"(?:[^"\\]|\\.)*"|[^<>\s@,;:"()\[\]\\]+)'  # before the @: a quoted string (it may hold commas and an @) or plain characters
-_ADDRESS = _LOCAL + r"@[^<>\s@,;:\"()\[\]\\]+"  # something that looks like an address
-_ANGLED = re.compile(r"<\s*(" + _ADDRESS + r")\s*>")
-_LISTY = re.compile(r"[,;:\"]")  # what makes a name part something other than a plain name: a list, a group, a quoted string
+_ADDRESS = re.compile(_LOCAL + r"@[^<>\s@,;:\"()\[\]\\]+")  # something that looks like an address
+
+
+def _read(text: str):
+    """One mailbox, taken apart by its structure (quoted strings, comments, one pair of angle brackets) and not by counting
+    characters: ``(name, inside the brackets, after them, comments, separators outside any of these)``, or None when it doesn't
+    close properly. A quoted name or local part keeps its text exactly (spaces too); comments are set aside."""
+    name: list[str] = []
+    written: list[str] = []  # the part before any bracket exactly as it was written (a bare address keeps its quotes)
+    angle: list[str] = []
+    after: list[str] = []
+    comments: list[str] = []
+    seps, state, i, n = 0, "name", 0, len(text)
+    while i < n:
+        c = text[i]
+        bucket = {"name": name, "angle": angle, "after": after}[state]
+        if c == '"':
+            j, chunk = i + 1, []
+            while j < n and text[j] != '"':
+                if text[j] == "\\" and j + 1 < n:
+                    chunk.append(text[j + 1])
+                    j += 2
+                else:
+                    chunk.append(text[j])
+                    j += 1
+            if j >= n:
+                return None  # a quote that is never closed
+            bucket.append('"' + text[i + 1 : j] + '"' if state == "angle" else "".join(chunk))  # a local part keeps its quotes
+            if state == "name":
+                written.append(text[i : j + 1])
+            i = j + 1
+            continue
+        if c == "(":
+            depth, j, chunk = 1, i + 1, []
+            while j < n and depth:
+                if text[j] == "\\" and j + 1 < n:
+                    chunk.append(text[j + 1])
+                    j += 2
+                    continue
+                depth += (text[j] == "(") - (text[j] == ")")
+                if depth:
+                    chunk.append(text[j])
+                j += 1
+            if depth:
+                return None
+            comments.append("".join(chunk))
+            i = j
+            continue
+        if c == "<":
+            if state != "name":
+                return None  # a second pair of brackets: a second mailbox
+            state = "angle"
+        elif c == ">":
+            if state != "angle":
+                return None
+            state = "after"
+        else:
+            if state != "angle" and c in ",;:":
+                seps += 1
+            bucket.append(c)
+            if state == "name":
+                written.append(c)
+        i += 1
+    if state == "angle":
+        return None
+    return name, angle, after, comments, seps, state == "after", written
+
+
+def _mailbox(text: str) -> tuple[str, str] | None:
+    """The display name (as sent, encoded words not decoded: see ``decoded``) and address of ONE mailbox, or None.
+
+    Read as it was sent, before anything is decoded, so no encoded word can add structure, and the same on every Python (no
+    library parser: its strictness has differed between releases). The mailbox is the one inside a single pair of angle brackets
+    (comments around it are fine) with nothing after it, or a bare address with comments. A comma, semicolon or colon outside
+    quotes and comments makes it a list or a group: no mailbox. A name holding an ``@`` is left out of the name, never taken for
+    the address. What is inside the brackets has to look like an address (a quoted local part is fine)."""
+    found = _read(text)
+    if found is None:
+        return None
+    name, angle, after, comments, seps, angled, written = found
+    if seps:
+        return None
+    if angled:
+        if "".join(after).strip():
+            return None  # something after the mailbox: a second one, or text that isn't a comment
+        address, shown = "".join(angle).strip(), "".join(name)
+    else:
+        address, shown = "".join(written).strip(), comments[0] if comments else ""
+    if not _ADDRESS.fullmatch(address):
+        return None
+    shown = " ".join(shown.split())
+    return ("" if "@" in shown else shown), address
+
+
+def _pieces(text: str) -> list[str]:
+    """A list of mailboxes cut at the commas and semicolons that are outside quotes, comments and angle brackets."""
+    pieces, current, quoted, depth, angle, i = [], [], False, 0, False, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and (quoted or depth) and i + 1 < len(text):
+            current.append(text[i : i + 2])
+            i += 2
+            continue
+        if c == '"' and not depth:
+            quoted = not quoted
+        elif not quoted and c == "(":
+            depth += 1
+        elif not quoted and c == ")" and depth:
+            depth -= 1
+        elif not quoted and not depth and c == "<":
+            angle = True
+        elif not quoted and not depth and c == ">":
+            angle = False
+        elif c in ",;" and not (quoted or depth or angle):
+            pieces.append("".join(current))
+            current = []
+            i += 1
+            continue
+        current.append(c)
+        i += 1
+    pieces.append("".join(current))
+    return [piece for piece in pieces if piece.strip()]
 
 
 def sender_of(header: str) -> tuple[str, str]:
-    """The display name (as sent, encoded words not decoded: see ``decoded``) and the address in a From header, or ("", "") when
-    the header does not name exactly one mailbox. It is read as it was sent, before anything is decoded, so no encoded word can add
-    structure.
+    """The name (as sent) and address of a From header, or ("", "") unless it names exactly one mailbox."""
+    return _mailbox(header or "") or ("", "")
 
-    Real mail has display names that break the rules (``Robin [Vale]`` unquoted); some Python releases read those and later ones give
-    nothing. The mailbox is the one in ``<angle brackets>``: exactly one pair, nothing after it but a comment, and a name part
-    that is not a list (no comma, semicolon, colon or double quote of its own). A name that holds an ``@`` is kept out of the name,
-    never taken for the address. A header with a second mailbox anywhere, in the library's reading or in the text, has no sender."""
-    header = " ".join((header or "").split())
-    if header.startswith('"') and header.endswith('"') and header.count('"') == 2:
-        return parseaddr(header)  # one quoted string and nothing else: one mailbox as the library reads it (its commas are not a list)
-    entries = [(name, address) for name, address in getaddresses([header]) if address]
-    if len(entries) > 1 or header.count("<") > 1 or header.count(">") > 1:
-        return "", ""
-    angled = list(_ANGLED.finditer(header))
-    if not angled:
-        return entries[0] if len(entries) == 1 and "<" not in header and ">" not in header else ("", "")
-    found = angled[0]
-    tail = header[found.end():].strip()
-    if tail and not tail.startswith("("):
-        return "", ""  # something after the mailbox: a second one, or text that is not a comment
-    address = found.group(1)
-    if entries and entries[0][1].lower() == address.lower():
-        return entries[0][0], address  # the library agrees: its name, quotes and escapes handled
-    before = header[: found.start()].strip()
-    if _LISTY.search(before):
-        return "", ""
-    return ("" if "@" in before else before), address
+
+def recipients_of(*headers: str) -> list[tuple[str, str]]:
+    """The mailboxes in To and Cc headers, each read the same way (one that doesn't read is left out)."""
+    return [found for header in headers for piece in _pieces(header) if (found := _mailbox(piece))]
+
+
+def _sent(value) -> str:
+    """A header as the message carried it: non-ASCII bytes made back into text (the parser keeps them as surrogates, which a
+    database refuses), and folding removed (a line break and its indent), with the spaces inside quotes left as they were."""
+    text = str(value)
+    if any("\ud800" <= ch <= "\udfff" for ch in text):
+        text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    return re.sub(r"\r?\n(?=[ \t])", "", text).replace("\r", "").replace("\n", " ").strip()
 
 
 def decoded(text: str) -> str:
@@ -227,7 +333,7 @@ def parse(raw: bytes) -> Mail | None:
     except Exception:
         return None
     headers = {key: _plain(value) for key, value in message.raw_items()}
-    sent = {key.title(): " ".join(str(value).split()) for key, value in message.raw_items() if key.lower() in ("from", "to", "cc")}
+    sent = {key.title(): _sent(value) for key, value in message.raw_items() if key.lower() in ("from", "to", "cc")}
     headers.update(sent)  # who it is from and for: as it was sent, never the decoded text
     name, address = sender_of(sent.get("From", ""))
     address = address.lower()
@@ -237,7 +343,7 @@ def parse(raw: bytes) -> Mail | None:
         subject = strip_subject(str(message.get("Subject", "") or ""))
     except Exception:
         subject = ""
-    recipients = getaddresses([sent.get("To", ""), sent.get("Cc", "")])
+    recipients = recipients_of(sent.get("To", ""), sent.get("Cc", ""))
     references = _ID.findall(headers.get("References", ""))
     reply_to = _ID.findall(headers.get("In-Reply-To", ""))
     own_id = _ID.findall(headers.get("Message-ID", ""))

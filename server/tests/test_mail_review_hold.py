@@ -235,10 +235,16 @@ def test_a_sender_address_is_not_split_at_commas(rig):
         ("Robin [Vale] <robin@example.org>", "Robin [Vale]", "robin@example.org"),  # brackets, unquoted
         ('"Robin [Vale]" <robin@example.org>', "Robin [Vale]", "robin@example.org"),
         ('"Vale, Robin" <robin@example.org>', "Vale, Robin", "robin@example.org"),  # a comma in a quoted name
-        ("Robin (Vale) <robin@example.org>", "Robin (Vale)", "robin@example.org"),
+        ("Robin (Vale) <robin@example.org>", "Robin", "robin@example.org"),  # a comment is not part of the name
         ("Robin <robin@example.org>", "Robin", "robin@example.org"),
         ("robin@example.org", "", "robin@example.org"),
         ("<robin@example.org>", "", "robin@example.org"),
+        ('"Ops <West>" <robin@example.org>', "Ops <West>", "robin@example.org"),  # brackets inside a quoted name are not a mailbox
+        ("robin@example.org (Team, West)", "Team, West", "robin@example.org"),  # a comma in a comment is not a list
+        ("Robin (Team, West) <robin@example.org>", "Robin", "robin@example.org"),
+        ("Robin <robin@example.org (work)>", "Robin", "robin@example.org"),  # a comment inside the brackets
+        ('"a  b"@example.org', "", '"a  b"@example.org'),  # the spaces in a quoted local part are kept: not the same mailbox as "a b"
+        ('"a b"@example.org', "", '"a b"@example.org'),
         ('Robin <"a,b@example.com"@example.net>', "Robin", '"a,b@example.com"@example.net'),  # a quoted local part may hold a comma and an @
         ("known@example.org <mallory@example.net>", "", "mallory@example.net"),  # a name that is an address is not the address
     ],
@@ -254,6 +260,9 @@ def test_the_from_header_is_read_whatever_the_name_holds(header, name, address):
     [
         "",
         "Robin [Vale]",
+        "=?utf-8?q?Robin?=",  # an encoded word alone: no address in it
+        "Robin <>",
+        "<@example.org>",
         "mallory@example.net, Known <known@example.org>",  # two mailboxes, the known one last
         "Known <known@example.org>, mallory@example.net",  # and the other way round
         "Known <known@example.org>; mallory@example.net",
@@ -298,3 +307,22 @@ def test_mail_from_such_headers_is_filed_under_the_mailbox_in_it_or_not_at_all()
     assert read("mallory@example.net, Known <known@example.org>") is None
     mail = read("=?utf-8?q?Known_=3Cknown=40example.org=3E?= <mallory@example.net>")
     assert mail is not None and mail.from_addr == "mallory@example.net" and mail.from_name == "Known <known@example.org>"
+
+
+def test_two_quoted_mailboxes_that_differ_only_in_spaces_are_two_mailboxes():
+    from june_server.inbox.mailparse import sender_of
+
+    assert sender_of('"a  b"@example.org')[1] != sender_of('"a b"@example.org')[1]
+
+
+def test_a_literal_utf8_name_and_commented_recipients_are_read_and_safe_to_store():
+    from fake_imap import address, make_mail
+    from june_server.inbox.mailparse import parse
+
+    raw = make_mail("robin", "owner", "Hello", "Hi there.", when(days=1), "m9")
+    raw = raw.replace(b"From: " + address("robin").encode(), "From: Rôbin Valé <robin@example.org>".encode(), 1)
+    raw = raw.replace(b"To: " + address("owner").encode(), b"To: owner@example.org (Team, West), Sam <sam@example.org>", 1)
+    mail = parse(raw)
+    assert mail is not None and (mail.from_name, mail.from_addr) == ("Rôbin Valé", "robin@example.org")
+    mail.from_name.encode("utf-8")  # no surrogate characters: a database takes it
+    assert mail.to == ["owner@example.org", "sam@example.org"] and mail.to_names == ["Team, West", "Sam"]
