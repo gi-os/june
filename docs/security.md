@@ -25,7 +25,7 @@ Updated 2026-12-01. "Today" means `main` at that date, plus what the Sentinel pu
 7. **Tokens are scoped, hashed and revocable** by the owner from a terminal and from the phone. A token made for Claude Code cannot approve anything.
 8. **The public address answers as little as possible.** Only what a cloud service must reach (`/mcp`, `/oauth`, `/.well-known`) is on the tunnel.
 9. **Anything that can run away has a limit**: actions per hour, money per day, model calls per day, and one switch that pauses all of it.
-10. **Fail closed.** An unreadable policy file pauses June. A log that cannot be written stops her acting. A kind of action nobody has heard of needs approval.
+10. **Fail closed.** An unreadable policy file stops June, reading included. A log that cannot be written stops her acting. A kind of action nobody has heard of needs approval.
 11. **Say what happened.** Every outward action is in the audit log; everything June learns is in Learned with an undo.
 12. **This repo is public.** No personal data, hostnames, addresses or keys, ever (`AGENTS.md`, `tools/privacy-check`, `tests/test_public_repo.py`).
 
