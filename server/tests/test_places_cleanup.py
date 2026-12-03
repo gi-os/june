@@ -1,0 +1,196 @@
+"""One page per place (``june places``): the plan only looks, apply collapses and merges as one change, undo takes it back."""
+
+import datetime as dt
+import json
+
+import pytest
+
+from june_server import places
+from june_server.memory.pagefile import Source
+from june_server.places import PlacesError
+from test_map_places import CLIFF, HARBOR, NEARBY, photo, visit
+from test_real_server import frozen, local, real, real_settings, send_items  # noqa: F401 (fixtures)
+
+FAR = {"lat": 35.5, "lon": -30.25}  # the same name in another city, a long way off
+DAY = dt.date(2026, 12, 1)
+
+
+def kept(real):
+    state = real.app.state.june
+    return state, state.importer, state.mine.store
+
+
+def build(real):
+    """A server with pages made the way they were before: a fact per place and day, and a model's facts."""
+    state, importer, store = kept(real)
+    importer._made["_places_mode"] = {"one_page": False}
+    send_items(
+        real,
+        "photos",
+        photo(1, 9, "Harbor Cafe, Seaview"),
+        photo(2, 10, "Harbor Cafe, Seaview"),
+        photo(3, 11, "Harbor Cafe, Seaview"),
+        photo(4, 9, "Harbor Cafe, Seaview", day=2),
+        photo(5, 9, "Harbor Café, Seaview", NEARBY, day=3),
+        photo(6, 10, "Harbor Café, Seaview", NEARBY, day=3),
+        photo(7, 9, "Harbor Cafe, Elsewhere", FAR),
+        photo(8, 9, "Gull Cliff, Seaview", CLIFF),
+        photo(9, 10, "Gull Cliff, Seaview", CLIFF),
+        photo(10, 9, "Quiet Yard, Seaview", CLIFF),
+    )
+    send_items(real, "location", visit(1, 15, "Gull Cliff, Seaview", day=2))
+    send_items(real, "calendar", {"id": "e1", "kind": "event", "at": local(10, day=2), "title": "Dentist"})
+    cafe = store.find("Harbor Cafe, Seaview")
+    source = Source(kind="photo", id="src_one", title="Photos at Harbor Cafe, Seaview")
+    importer.attach("photos", "p1", cafe.id, "Three photos were taken at the cafe", DAY, source, None)  # nothing else that day
+    importer.attach("photos", "p4", cafe.id, "A photo was taken after the dentist", dt.date(2026, 12, 2), source, None)  # the calendar has the day
+    yard = store.find("Quiet Yard, Seaview")
+    store.add_fact(yard.id, "The owner's own note about the yard", by="you")
+    return state, importer, store
+
+
+def shape(store):
+    return {
+        page.id: (page.title, sorted(page.aliases), page.summary, [(f.id, f.text, f.date.isoformat(), f.set_by) for f in page.facts])
+        for page in store.pages()
+    }
+
+
+def texts(store, title):
+    return sorted(f.text for f in store.find(title).facts)
+
+
+def test_the_plan_only_looks_and_says_counts(real, tmp_path):
+    state, importer, store = build(real)
+    before_made, before_pages, head = json.dumps(importer._made, sort_keys=True), shape(store), store.head()
+    path = tmp_path / "plan.json"
+    plan = places.write_plan(importer, store, path)
+    assert plan.counts() == {
+        "places": 5,
+        "pages_to_collapse": 4,
+        "per_day_facts": 6,  # cafe 2 days, the other cafe 1, the cliff 1 + 1 visit, one of the accented cafe
+        "model_facts": 1,  # the day with nothing on the calendar; the other day keeps its fact
+        "merge_pages": 1,
+        "merge_groups": 1,
+        "skipped": 1,  # the page that holds the owner's words
+    }
+    assert (json.dumps(importer._made, sort_keys=True), shape(store), store.head()) == (before_made, before_pages, head)
+    # The file has ids and counts only: no names, no coordinates.
+    written = path.read_text()
+    assert path.stat().st_mode & 0o777 == 0o600
+    for word in ("Harbor", "Gull", "Quiet", "Seaview", "10.123", "-40.456", "-20.5", "50.25"):
+        assert word not in written
+
+
+def test_apply_collapses_merges_and_leaves_the_owners_pages(real, tmp_path):
+    state, importer, store = build(real)
+    items = {name: (importer.folder / f"{name}.json").read_bytes() for name in ("photos", "location")}
+    yard = shape(store)[store.find("Quiet Yard, Seaview").id]
+    path = tmp_path / "plan.json"
+    places.write_plan(importer, store, path)
+    result = places.apply(importer, store, path, index=state.mine.index)
+    assert (result["removed"], result["merge_pages"], result["skipped"]) == (7, 1, 1)
+
+    # One count fact per place, dated by the newest; a model's fact about a day with something on the calendar stays.
+    cafe = store.find("Harbor Cafe, Seaview")
+    assert texts(store, "Harbor Cafe, Seaview") == ["A photo was taken after the dentist", "Took 6 photos"]
+    assert max(f.date for f in cafe.facts) == dt.date(2026, 12, 3)
+    assert texts(store, "Gull Cliff, Seaview") == ["Took 2 photos", "Visited"]
+    assert texts(store, "Harbor Cafe, Elsewhere") == ["Took 1 photo"]
+    # The two cafés are one page; the old title still finds it.
+    assert store.find("Harbor Café, Seaview").id == cafe.id
+    assert store.find("Harbor Cafe, Elsewhere").id != cafe.id  # another city is another place
+    # What holds the owner's words is as it was, and so are the phone's photos and visits.
+    assert shape(store)[store.find("Quiet Yard, Seaview").id] == yard
+    assert {name: (importer.folder / f"{name}.json").read_bytes() for name in ("photos", "location")} == items
+    # The map: one pin for the cafés, with all their photos.
+    pins = {p.name: (p.count, p.lat, p.lon) for p in state.life.places()}
+    assert pins["Harbor Cafe, Seaview"] == (6, HARBOR["lat"], HARBOR["lon"])
+    assert "Harbor Café, Seaview" not in pins and len(pins) == 4
+
+
+def test_after_apply_new_photos_update_the_one_count(real, tmp_path):
+    state, importer, store = build(real)
+    path = tmp_path / "plan.json"
+    places.write_plan(importer, store, path)
+    places.apply(importer, store, path, index=state.mine.index)
+    send_items(real, "photos", photo(11, 12, "Gull Cliff, Seaview", CLIFF, day=4))
+    assert texts(store, "Gull Cliff, Seaview") == ["Took 3 photos", "Visited"]
+    assert [f.date.isoformat() for f in store.find("Gull Cliff, Seaview").facts if f.text == "Took 3 photos"] == ["2026-12-04"]
+
+
+def test_a_plan_that_went_stale_or_was_applied_is_refused(real, tmp_path):
+    state, importer, store = build(real)
+    path = tmp_path / "plan.json"
+    places.write_plan(importer, store, path)
+    send_items(real, "photos", photo(12, 9, "Corner Bench, Seaview", FAR))  # something new: a new place with its own fact
+    with pytest.raises(PlacesError, match="plan again"):
+        places.apply(importer, store, path)
+    places.write_plan(importer, store, path)
+    places.apply(importer, store, path, index=state.mine.index)
+    with pytest.raises(PlacesError, match="applied already"):
+        places.apply(importer, store, path)
+
+
+def test_undo_brings_back_both_pages_and_the_notes(real, tmp_path):
+    state, importer, store = build(real)
+    pages, made = shape(store), json.dumps(importer._made, sort_keys=True)
+    path = tmp_path / "plan.json"
+    places.write_plan(importer, store, path)
+    places.apply(importer, store, path, index=state.mine.index)
+    assert shape(store) != pages
+    places.undo(importer, store, path, index=state.mine.index)
+    assert shape(store) == pages  # both cafés, every fact with its id
+    assert json.dumps(importer._made, sort_keys=True) == made
+    assert store.find("Harbor Café, Seaview").title == "Harbor Café, Seaview"
+    with pytest.raises(PlacesError, match="nothing to undo"):
+        places.undo(importer, store, path)
+    # The importer goes on the way it did before: a fact per place and day.
+    send_items(real, "photos", photo(13, 9, "Gull Cliff, Seaview", CLIFF, day=5))
+    assert [f.date.isoformat() for f in store.find("Gull Cliff, Seaview").facts if f.text == "Took 1 photo"] == ["2026-12-05"]
+
+
+def test_an_undo_that_would_conflict_stops_and_changes_nothing(real, tmp_path):
+    state, importer, store = build(real)
+    path = tmp_path / "plan.json"
+    places.write_plan(importer, store, path)
+    places.apply(importer, store, path, index=state.mine.index)
+    # Someone took out the count the apply wrote: the apply's change can't be reverted cleanly now.
+    cliff = store.find("Gull Cliff, Seaview")
+    count = next(f for f in cliff.facts if f.text.startswith("Took"))
+    store.remove_fact(cliff.id, count.id, by="you")
+    pages, made, head = shape(store), json.dumps(importer._made, sort_keys=True), store.head()
+    with pytest.raises(PlacesError, match="Nothing was changed"):
+        places.undo(importer, store, path)
+    assert (shape(store), json.dumps(importer._made, sort_keys=True), store.head()) == (pages, made, head)
+    assert json.load(open(path))["applied"]["undone"] is False
+
+
+def test_no_merge_on_distance_alone(real, tmp_path):
+    state, importer, store = build(real)
+    send_items(real, "photos", photo(14, 9, "Totally Other Place, Seaview", HARBOR))  # on the cafe's spot, another name
+    send_items(real, "photos", photo(15, 9, "Harbor Cafe, Seaview ", FAR))  # the cafe's name from far away: still the cafe, at the spot most photos share
+    plan = places.make_plan(importer, store)
+    drops = {store.get(step["drop"]).title for step in plan.merges}
+    assert drops == {"Harbor Café, Seaview"}
+
+
+def test_the_command(real):
+    state, importer, store = build(real)
+    folder = real.app.state.june.settings.server.data_dir
+    said = []
+    args = ["--config", str(state.settings.source), "--data-dir", str(folder)]
+    assert places.run([*args, "plan"], said.append) == 0
+    shown = "\n".join(said)
+    assert "Nothing was changed" in shown and "Pages that would be merged into another: 1" in shown
+    for word in ("Harbor", "Gull", "Quiet", "Seaview"):
+        assert word not in shown  # counts only
+    said.clear()
+    assert places.run([*args, "apply"], said.append, running=lambda view: True) == 1
+    assert "June is running" in said[0]
+    said.clear()
+    assert places.run([*args, "apply"], said.append, running=lambda view: False) == 0
+    assert "Done" in said[0]
+    said.clear()
+    assert places.run([*args, "undo"], said.append, running=lambda view: False) == 0
+    assert "Undone" in said[0]

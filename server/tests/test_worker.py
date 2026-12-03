@@ -392,6 +392,17 @@ def test_photos_and_places_are_read_as_groups(june, lm, when):
     assert "Took photos while at the dentist" in facts_on(june, "Corner Clinic")
 
 
+def test_a_group_of_photos_with_nothing_on_the_calendar_is_not_read_by_a_model(june, lm, when):
+    when(18, 0)
+    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])
+    answering(lm, **{"New items from": finds(lm, about="Corner Clinic", kind="place", fact="Took photos while at the dentist")})
+    assert june.worker.status()["queued"] == 2
+    steps(june)
+    assert asked(lm, "New items from") == []  # a model was not asked: the page's own count says how many
+    assert june.worker.status()["queued"] == 0
+    assert facts_on(june, "Corner Clinic") == ["Took 2 photos"]
+
+
 def test_a_name_or_time_the_items_dont_have_is_refused(june, lm):
     june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
     for invented in (
@@ -1486,6 +1497,7 @@ def test_an_item_edited_while_the_model_is_reading_it_is_read_again(june, lm):
 
 def test_a_photo_group_is_read_again_without_the_photo_that_was_deleted(june, lm, when):
     when(18, 0)
+    june.importer.take("calendar", [event(9, "Dentist", 15, place="Corner Clinic")])  # a group is read when the calendar has something to add
     june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic")])
     answering(lm, **{"New items from": finds(lm, about="Corner Clinic", kind="place", fact="Took photos while at the dentist")})
     step(june)
@@ -1699,6 +1711,7 @@ def test_the_digest_of_pages_ignores_fact_ids_and_sees_every_word():
 
 def test_a_group_of_photos_that_grew_is_read_again_and_the_smaller_reading_goes(june, lm, when):
     when(18, 0)
+    june.importer.take("calendar", [event(9, "Dentist", 15, place="Corner Clinic")])  # a group is read when the calendar has something to add
     june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])
 
     def answer(body):
@@ -1722,6 +1735,7 @@ def test_a_group_of_photos_that_grew_is_read_again_and_the_smaller_reading_goes(
 
 def test_a_new_first_photo_also_replaces_the_older_reading(june, lm, when):
     when(18, 0)
+    june.importer.take("calendar", [event(9, "Dentist", 15, place="Corner Clinic")])  # a group is read when the calendar has something to add
     june.importer.take("photos", [photo(2, "Corner Clinic", hour=15), photo(3, "Corner Clinic", hour=16)])
     lm.answer = lambda body: finds(lm, about="Corner Clinic", kind="place", fact="Took 3 photos during the visit" if "3 photos" in prompt_text(body) else "Took 2 photos during the visit") if "New items from" in prompt_text(body) else "ok"
     step(june)
