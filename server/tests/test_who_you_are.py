@@ -63,6 +63,12 @@ def test_a_call_has_no_tools_so_it_offers_no_profile_line():
         ("Name: Sam", "Sam"),
         ("I work nights. Just call me Robin!", "Robin"),
         ("My dog will call me out on it", ""),  # not a name
+        ("Call me Gio.\nCall me Jo.", "Jo"),  # the latest line wins: an approved card adds its line at the end
+        ("Call me अनन्या", "अनन्या"),  # combining marks are part of a name
+        ("Call me E\u0301lodie", "Élodie"),  # a decomposed accent, read as one letter
+        ("Call me Sam for short", "Sam"),
+        ("My name is Ana Lima for the record", "Ana Lima"),
+        ("Call me Jan van Dijk", "Jan van Dijk"),
         ("I run on weekday mornings.", ""),
     ],
 )

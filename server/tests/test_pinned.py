@@ -408,6 +408,9 @@ def test_call_me_becomes_a_card_and_then_her_name_for_them(client):
     assert proposal is not None and june(client).your_name() == before  # nothing changes until they approve
     assert approve(client, client.get(f"/v1/proposals/{proposal.id}").json())["status"] == "done"
     assert june(client).your_name() == "Gio"
+    said, again = offer(client, {**turn, "asked": "actually, call me Jo"}, "profile", "Call me Jo.")
+    assert again is not None and approve(client, client.get(f"/v1/proposals/{again.id}").json())["status"] == "done"
+    assert june(client).your_name() == "Jo"  # the newer card wins over the line before it
 
 
 @pytest.mark.parametrize("source", ["page", "tool", "mail", "messages", "calendar", "file", "earlier", "memory", "skill", "schedule"])

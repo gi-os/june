@@ -33,6 +33,7 @@ import logging
 import re
 import secrets
 import threading
+import unicodedata
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -104,26 +105,43 @@ def fenced(field: str, text: str) -> str:
 
 # What June calls them, ahead of [you] name: "Call me Sam" in the profile, at the start of a line or a sentence or
 # after "but", "please", "just" (not "my dog will call me out"), or else "My name is Sam" / "Name: Sam" on a line.
-_NAME = r"([^\W\d_][\w'’-]*(?:[ \t]+[^\W\d_][\w'’-]*){0,2})"
+_REST = r"([^\n.,;:!?()\[\]\"“”]{1,80})"  # the words after it, up to the end of the clause
 _CALL_ME = re.compile(
-    rf"(?:^|(?<=[.!?;,])|\b(?:but|please|just|so|and)\b)[^\w\n]*(?:please\s+)?(?:call me|i go by)[ \t]+{_NAME}",
+    rf"(?:^|(?<=[.!?;,])|\b(?:but|please|just|so|and)\b)[^\w\n]*(?:please\s+)?(?:call me|i go by)[ \t]+{_REST}",
     re.IGNORECASE | re.MULTILINE,
 )
-_NAME_IS = re.compile(rf"^[^\w\n]*(?:my name is|my name's|name:)[ \t]*{_NAME}", re.IGNORECASE | re.MULTILINE)
-_NOT_A_NAME = {"but", "and", "or", "though", "although", "please", "not", "instead", "from", "now", "here", "there", "too"}
+_NAME_IS = re.compile(rf"^[^\w\n]*(?:my name is|my name's|name:)[ \t]*{_REST}", re.IGNORECASE | re.MULTILINE)
+# Words that end a name: "Sam for short", "Gio from now on", "Ana if you like", "Gio please".
+_NOT_A_NAME = {
+    "but", "and", "or", "though", "although", "please", "not", "instead", "from", "now", "here", "there", "too",
+    "for", "if", "when", "at", "in", "on", "to", "by", "with", "as", "is", "since", "because", "unless", "ok", "okay",
+}
+
+
+def _name_word(word: str) -> bool:
+    """A word of a name: starts with a letter, and holds only letters, combining marks (अनन्या, a decomposed é) and ' or -."""
+    return bool(word) and unicodedata.category(word[0]).startswith("L") and all(
+        unicodedata.category(char)[0] in "LM" or char in "'’-" for char in word
+    )
+
+
+def _name(words: str) -> str:
+    kept: list[str] = []
+    for word in words.split():
+        if len(kept) == 3 or word.lower() in _NOT_A_NAME or not _name_word(word):
+            break
+        kept.append(word)
+    return " ".join(kept)
 
 
 def called(profile: str) -> str:
-    """What their profile says to call them, up to three words: "Call me" first, then "my name is". "" if neither."""
+    """What their profile says to call them, up to three words: "Call me" first, then "my name is". The latest line
+    wins, since an approved "Call me" card adds its line at the end. "" if the profile says neither."""
+    text = unicodedata.normalize("NFC", profile or "")
     for pattern in (_CALL_ME, _NAME_IS):
-        for match in pattern.finditer(profile or ""):
-            words: list[str] = []
-            for word in match.group(1).split():
-                if word.lower() in _NOT_A_NAME:
-                    break
-                words.append(word)
-            if words:
-                return " ".join(words)
+        names = [name for match in pattern.finditer(text) if (name := _name(match.group(1)))]
+        if names:
+            return names[-1]
     return ""
 
 
