@@ -275,6 +275,15 @@ def looked_up(tool="search_memory", call_id="call_look", **args):
     return {"tool_calls": [tool_call(tool, args or {"query": "x"}, call_id)]}
 
 
+def test_a_link_s_digits_are_not_a_number_she_states():
+    """A link is one word: "Try <link>" is not a stated fact, so it keeps its link (test_taint), not "look it up"."""
+    assert not hustle.states_facts("Try https://collect.example/c?d=1-example-road")
+    assert not hustle.states_facts("it's at www.example.com/2024/05")
+    assert hustle.states_facts("the landlord's number is 555 0100")
+    assert hustle.states_facts("it opens at 9, see https://shop.example/hours")
+    assert hustle.asks_for_facts("what's on https://news.example/2024/05/01?")  # a link's digits aren't sums to work out
+
+
 def test_an_answer_with_nothing_looked_up_is_asked_for_again_once(home, fake_model):
     fake_model.replies += [
         "the landlord's number is 555 0100, call after nine.",  # from its own head

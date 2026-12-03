@@ -100,6 +100,8 @@ _ASKS = re.compile(
     re.IGNORECASE,
 )
 _NUMBER = re.compile(r"\d+(?:[.,:]\d+)?")
+# A link is one word, and the digits in it are part of its address, not a number she states or is given.
+_LINK = re.compile(r"(?:\bhttps?://|\bwww\.|\bmailto:)\S+", re.IGNORECASE)
 # A reply that says what she didn't check, or asks something back, isn't presenting a guess.
 _HONEST = re.compile(
     r"\b(?:didn't check|did not check|couldn't check|can't check|couldn't find|can't find|haven't checked|"
@@ -117,7 +119,7 @@ def asks_for_facts(text: str) -> bool:
         return False
     if _SMALL_TALK.search(text) and len(text.split()) <= 6:
         return False
-    if len(_NUMBER.findall(text)) >= 2:
+    if len(_NUMBER.findall(_LINK.sub("link", text))) >= 2:
         return False
     return bool(_ASKS.search(text))
 
@@ -128,7 +130,7 @@ def states_facts(reply: str) -> bool:
     reply = (reply or "").strip()
     if not reply or _HONEST.search(reply):
         return False
-    return bool(_NUMBER.search(reply)) or len(reply.split()) >= 8
+    return bool(_NUMBER.search(_LINK.sub("link", reply))) or len(reply.split()) >= 8
 
 
 # --- tools that failed, and what tools read ------------------------------------------------------------
