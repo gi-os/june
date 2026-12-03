@@ -709,15 +709,13 @@ struct RemindersDeepLinkTests {
         #expect(parse("june://reminders#x") == nil)
     }
 
-    @Test func aLinkActionFollowsIt() async {
+    @MainActor @Test func aLinkActionFollowsIt() {
         let suite = "RemindersDeepLinkTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        await MainActor.run {
-            let app = AppStore(defaults: defaults)
-            app.showWelcome = false
-            app.perform(Action(id: "act_r", label: "Reminders", kind: .link, target: "june://reminders"))
-            #expect(app.remindersRoute)
-        }
+        let app = AppStore(defaults: defaults)
+        app.showWelcome = false
+        app.perform(Action(id: "act_r", label: "Reminders", kind: .link, target: "june://reminders"))
+        #expect(app.remindersRoute)
     }
 }
