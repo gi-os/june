@@ -60,6 +60,7 @@ HEAD_SECONDS = 10
 IDLE_SECONDS = 600
 MOST_CONNECTIONS = 256
 CHUNK = 64 * 1024
+KEEP_EVERY = 1.0  # how often, at most, an open connection asks whether it may still carry bytes
 # Names that only mean something inside the home or this machine.
 PRIVATE_SUFFIXES = (".local", ".localhost", ".internal", ".home.arpa", ".lan", ".home")
 # Request headers that are about the hop to the proxy, not for the site.
@@ -181,12 +182,30 @@ async def _read_head(reader: asyncio.StreamReader) -> tuple[str, list[tuple[str,
     return lines[0], headers
 
 
-async def _relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+class _Keep:
+    """Whether a connection may still carry bytes (June isn't paused), asked at most every ``KEEP_EVERY`` seconds."""
+
+    def __init__(self, still: Callable[[], bool] | None) -> None:
+        self.still, self.asked = still, -KEEP_EVERY
+
+    def check(self) -> None:
+        if self.still is None:
+            return
+        now = asyncio.get_running_loop().time()
+        if now - self.asked >= KEEP_EVERY:
+            self.asked = now
+            if not self.still():
+                raise ConnectionAbortedError("closed by June")
+
+
+async def _relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, keep: _Keep | None = None) -> None:
     while True:
         async with asyncio.timeout(IDLE_SECONDS):
             data = await reader.read(CHUNK)
         if not data:
             break
+        if keep is not None:
+            keep.check()
         writer.write(data)
         await writer.drain()
     if writer.can_write_eof():
@@ -194,18 +213,20 @@ async def _relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
             writer.write_eof()
 
 
-async def _copy_exactly(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, size: int) -> None:
+async def _copy_exactly(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, size: int, keep: _Keep | None = None) -> None:
     while size > 0:
         async with asyncio.timeout(IDLE_SECONDS):
             data = await reader.read(min(size, CHUNK))
         if not data:
             raise asyncio.IncompleteReadError(b"", size)
+        if keep is not None:
+            keep.check()
         writer.write(data)
         await writer.drain()
         size -= len(data)
 
 
-async def _copy_chunked(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _copy_chunked(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, keep: _Keep | None = None) -> None:
     """A chunked body, to its end and not a byte further."""
     while True:
         async with asyncio.timeout(IDLE_SECONDS):
@@ -220,7 +241,7 @@ async def _copy_chunked(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 if trailer == b"\r\n":
                     await writer.drain()
                     return
-        await _copy_exactly(reader, writer, size)
+        await _copy_exactly(reader, writer, size, keep)
         async with asyncio.timeout(IDLE_SECONDS):
             end = await reader.readexactly(2)
         if end != b"\r\n":
@@ -238,6 +259,7 @@ class EgressProxy:
         connect: Connector = connect_public,
         ask_seconds: float = 120,
         stand_ins: StandIns | None = None,
+        keep_open: Callable[[], bool] | None = None,
     ) -> None:
         self._policy = policy
         self._ask = ask
@@ -246,6 +268,8 @@ class EgressProxy:
         self._connect = connect
         self._ask_seconds = ask_seconds
         self._stand_ins = stand_ins
+        # Asked while a connection carries bytes: False closes it (June was paused after it opened).
+        self._keep_open = keep_open
         self._server: asyncio.Server | None = None
         self._connections: set[asyncio.Task] = set()
         self._doors: dict[str, str] = {}  # password -> who
@@ -395,9 +419,10 @@ class EgressProxy:
                     remote, upstream = await self._open(host, port, method, None, who)
                     writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
                     await writer.drain()
+                    keep = _Keep(self._keep_open)
                     async with asyncio.TaskGroup() as tasks:
-                        tasks.create_task(_relay(client, upstream))
-                        tasks.create_task(_relay(remote, writer))
+                        tasks.create_task(_relay(client, upstream, keep))
+                        tasks.create_task(_relay(remote, writer, keep))
                     return
                 remote, upstream = await self._forward(client, writer, method, target, headers, who)
             except (TimeoutError, ValueError, asyncio.IncompleteReadError) as error:
@@ -433,6 +458,7 @@ class EgressProxy:
         if len(lengths) > 1 or (lengths and not next(iter(lengths)).isdigit()):
             raise _Refused(400, "Bad request")
         remote, upstream = await self._open(host, port, method, path, who)
+        keep = _Keep(self._keep_open)
         try:
             kept = [(name, value) for name, value in headers if name.lower() not in HOP_HEADERS | listed]
             request = [f"{method} {path}{'?' + url.query if url.query else ''} HTTP/1.1",
@@ -445,9 +471,9 @@ class EgressProxy:
 
             async def body() -> None:
                 if coding:
-                    await _copy_chunked(client, upstream)
+                    await _copy_chunked(client, upstream, keep)
                 elif lengths:
-                    await _copy_exactly(client, upstream, int(next(iter(lengths))))
+                    await _copy_exactly(client, upstream, int(next(iter(lengths))), keep)
 
             async def answer() -> None:
                 try:
@@ -460,7 +486,7 @@ class EgressProxy:
                 kept = [f"{name}: {value}" for name, value in reply if name.lower() not in ("connection", "keep-alive", "proxy-connection")]
                 writer.write(("\r\n".join([status, *kept, "Connection: close"]) + "\r\n\r\n").encode("latin-1"))
                 await writer.drain()
-                await _relay(remote, writer)
+                await _relay(remote, writer, keep)
 
             # The answer may come before the whole body was sent (a site that refuses an upload early).
             sending, answering = asyncio.create_task(body()), asyncio.create_task(answer())

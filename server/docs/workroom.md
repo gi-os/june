@@ -51,7 +51,7 @@ backend = ""          # "container", "lima" or "podman"; empty: the first one in
 tools_on_server = []  # tool servers whose program still starts on the server
 ```
 
-- `auto`: the hands use a workroom when this machine has a back end installed. With none, everything runs as before.
+- `auto`: the hands use a workroom when this machine has a back end installed whose rooms have no network of their own (Lima, Podman). With none, everything runs as before. Apple's `container` tool isn't used for the hands while its rooms have a host-only network: they could reach this machine without the gate.
 - `never`: as before, workroom or not.
 - `always`: in the workroom, and with none here June runs no approved command, no browser and no tool program. The read-only basics still run.
 
@@ -64,6 +64,7 @@ Once `auto` has found a back end, a room that fails to start (no image yet, the 
 ```
 ok  Workroom     lima: approved commands, the browser and tool programs run there
 ??  Workroom     none here, so commands run in the command sandbox, and the browser and tool programs on this machine
+??  Workroom     not used: The container back end gives its rooms a host-only network, which can reach this machine without the gate, so June doesn't put her hands there.
 !!  Workroom     use = "always" and there is none here, so June runs no commands, browser or tool programs
 ```
 
@@ -74,7 +75,9 @@ An approved command runs in the `commands` room as `/bin/sh -c <line>`, in `/wor
 The room has no folders from the server, so the workspace is copied:
 
 - **In, before each command**: what changed in the server's `<data>/workspace` since the last copy (new and changed files, with their executable bit; what was removed). The first command after a room starts copies the whole workspace. Links and anything that isn't a file or a folder stay behind.
-- **Back, after each command**: what the command changed in the room. Only files and folders come back. Never a link (it could point anywhere on the server), and never executable: every file that comes back is written `0644`, through no link already on the server, by a new file and one rename. A file the command removed is removed here too, if the server's copy is still the one the room had.
+- **Back, after each command**: what the command changed in the room. Only files and folders come back. Never a link (it could point anywhere on the server), and never executable: every file that comes back is written `0644`, through no link already on the server, by a new file and one rename. A file the command removed is removed here too. Removals go first, then folders, then files, so a rename (even one that only changes case, which on a Mac's disk is the same file) and a file that became a folder, or the other way round, come back whole.
+- **The owner's copy wins.** Nothing replaces or removes a file on the server that changed while the command ran (the owner saved it, or June's `write_file` did): the server's copy is kept, June is told which files didn't come back, and the server's copy goes into the room before the next command. A folder the command made unreadable is left as it was, not taken as removed. What couldn't come back is tried again after the next command.
+- A file counts as changed when its size, its modification time or its change time changed (a program can put a modification time back, never a change time), or when its contents' SHA-256 did.
 - **Git**: from a `.git` folder only git's objects, refs, their logs, the index, `HEAD` and a few files of state come back. Its `config`, `hooks/`, `info/`, `modules/`, `worktrees/`, `objects/info/alternates`, a rebase's todo list, and a `.git` that is a file never do: with any of those, a plain `git status` on the server could run a program the room chose. Names are compared the way a Mac's disk compares them (case, accents and invisible characters ignored), so `.GIT/config` is `.git/config`.
 - What the room keeps to itself (a link it made, its own `.git/config`) lasts as long as the room. The server's copy is the one that lasts.
 
@@ -96,7 +99,7 @@ Chromium runs in the `browser` room. It is started there on its debugging pipe (
 
 - Every request a page makes goes through the room's proxy, loopback included (`--proxy-bypass-list=<-loopback>`), which refuses anything that isn't a public address. A page never gets a route to the home network, to the server, or to the room's own debugging pipe.
 - Each request is a gate decision (`net.fetch`, detail "June's browser"), recorded. What June does with a page already passed the gate as `browser.navigate`, `browser.type` and the rest.
-- Sign-ins last between runs: when the browser stops, its cookies and site storage are saved to `<data>/browser/room-state.json` (owner-only), and loaded into a fresh room next time. The old profile folder isn't used while the room is on.
+- Sign-ins last between runs: when the browser stops, its cookies and site storage (IndexedDB included) are saved to `<data>/browser/room-state.json` (owner-only), and loaded into a fresh room next time. The old profile folder isn't used while the room is on.
 - **A password and a card still cross the core's memory.** At the last moment, after the owner's approval, the core fetches them from the password manager and types them into the page in the room through the debugging pipe. On the way they are in the core's memory, on the pipe, and in the room's runner and Chromium, which is where a page that holds them is anyway. When the Keys daemon (PR 152) can type them itself, the core won't need to hold them.
 - **Chromium's own sandbox is off in the room** (`--no-sandbox`). It needs user namespaces, which a room with no capabilities doesn't give. A page that breaks Chromium's renderer gets the browser room, which holds the browser's cookies for as long as it runs and nothing else: no workspace, no tool programs, no secrets, no network but the proxy. On the server, Chromium kept its own sandbox, but a renderer that broke out of it was on the server.
 
@@ -115,7 +118,7 @@ The proxy's policy is `GatePolicy` (`rooms.py`):
 - Every request from a room, and from a tool server's door, is `Gate.check("net.fetch", target, detail)`. The target is `host:port`, and for plain http `host:port/path` (never the query). The detail says which hand: a command's line, "June's browser", "the notes tool server".
 - It is written to the audit log like any other decision, with `tainted` when the turn had read outside text. A refusal that nobody could be asked about is recorded as `refused: nobody to ask`.
 - It counts against no limit: the action that started it already did (`command.run`, `mcp.call`, `browser.navigate`), and one `npm install` makes hundreds of requests.
-- The owner's rules apply to every room: `june sentinel rule net.fetch '*.tracker.example*' deny` blocks a host for commands, the browser and tools alike. A pause stops every room's traffic.
+- The owner's rules apply to every room: `june sentinel rule net.fetch '*.tracker.example*' deny` blocks a host for commands, the browser and tools alike. A pause refuses every new request, and a connection already open carries no more bytes once it sees the pause (it asks at most once a second while bytes flow). A command that was waiting for its turn when June was paused doesn't start.
 - A read counts as a way out: a `GET` with what June knows in its address sends it as surely as a `POST`. So the taint rule above applies to every request a command makes, not just to uploads.
 - Inside https the proxy sees only the host and port. A site can serve another site's name inside TLS (domain fronting). Reading inside https is the stand-in's job, below.
 - Grants: `Gate.check` is where PR 150's grants turn an `ask` into an `allow`, so once it lands a grant for `net.fetch` on a host covers it here with no change. Until then, a command that needs a host after outside text names it in an address.
@@ -146,11 +149,11 @@ Streams the room opens have numbers above zero; streams for programs the core st
 
 ## Back ends
 
-Chosen at start-up, the first one installed here, or the one `[workroom] backend` names. When none is installed, `pick_backend` raises `WorkroomUnavailable` with one plain sentence.
+Chosen at start-up, the first one installed here, or the one `[workroom] backend` names. When none is installed, `pick_backend` raises `WorkroomUnavailable` with one plain sentence. June's hands take only a back end whose rooms have no network of their own (`pick_backend(sealed=True)`): today Lima or Podman.
 
 | Back end | Where | Kernel | Network | Notes |
 |---|---|---|---|---|
-| `container` | Apple's `container` tool, macOS 26 or later, Apple silicon | Its own: one lightweight VM per room | Host-only (see below) | The best fit on a Mac, once its network is closed. **Untested**: not installed on the machine this was built on. |
+| `container` | Apple's `container` tool, macOS 26 or later, Apple silicon | Its own: one lightweight VM per room | Host-only (see below) | The best fit on a Mac, once its network is closed. **Not used for June's hands** until then, and **untested**: not installed on the machine this was built on. |
 | `lima` | Lima 2, any Mac | Its own: one Linux VM for all rooms | None for the rooms | Each room is a rootless container (`nerdctl`, `--network none`, no capabilities) in a VM made from Lima's own default template: no folder from the Mac, no ports forwarded, none of its proxy settings, at most 4 CPUs, 4 GiB of memory and a 20 GiB disk. **The only back end that has run for real.** |
 | `podman` | Podman, Linux | gVisor's when `runsc` is installed, else the server's | None | `--cap-drop ALL`, `no-new-privileges`, a process and memory cap, no log of the channel, none of the server's proxy settings. **Untested** for the same reason. |
 | `fake` | This machine | The server's | The server's | The runner as a plain program in a temporary folder. No walls at all: for tests. |
@@ -158,7 +161,7 @@ Chosen at start-up, the first one installed here, or the one `[workroom] backend
 What each one really gives:
 
 - **Lima**: the rooms share one VM, so between rooms the wall is the container's, and between the rooms and the Mac it is the VM's. Inside the VM, the container is also the only network wall: run as root in the VM itself, where a container escape would land, the escape check fails, because the VM reaches the Mac (two of its ports answer), the internet directly, and name servers. A kernel bug that lets a room out of its container gets the VM, the other rooms, and the network. It does not get the Mac's files or June's secrets. Lima's SSH runs over its usual port forward, not over vsock: on the first try (Lima 2.3, macOS 27) the vsock forwarder fell into a loop that wrote about 5 GB of the same error line to its log in a quarter of an hour.
-- **Apple's `container`** runs each room as its own small VM, so a kernel bug in one room stays in that room. Its documentation has no network-less mode yet, so every room shares a host-only network (`container network create --internal june-workroom`) with no DNS. That network has no internet and no home network, but a room can reach this Mac's own address on it, and the other rooms. Anything on the Mac that listens on all addresses (June on `0.0.0.0`, Remote Login, the AirPlay receiver) answers. **The escape check fails while that is so.** Two ways to close it: start the rooms with `AppleContainer(network="none")` once `container run --help` lists a none network, or block the rooms' network on the Mac with a `pf` rule (needs an admin once).
+- **Apple's `container`** runs each room as its own small VM, so a kernel bug in one room stays in that room. Its documentation has no network-less mode yet, so every room shares a host-only network (`container network create --internal june-workroom`) with no DNS. That network has no internet and no home network, but a room can reach this Mac's own address on it, and the other rooms. Anything on the Mac that listens on all addresses (June on `0.0.0.0`, Remote Login, the AirPlay receiver) answers. **The escape check fails while that is so**, so June doesn't put her hands there (`auto` skips it, and naming it in `[workroom] backend` is refused with words); `python -m june_server.workroom` still can. Two ways to close it: start the rooms with `AppleContainer(network="none")` once `container run --help` lists a none network, or block the rooms' network on the Mac with a `pf` rule (needs an admin once).
 - **Podman** without gVisor is a container on the server's own kernel, the setup that failed for Muse. With gVisor the rooms talk to a kernel written in user space instead. A microVM runtime (Kata or Firecracker) would give a real second kernel on Linux; that is not done.
 
 The image is the same for all three ([`Containerfile`](../workroom/Containerfile)): Debian 13 slim, Python, `tini`, `curl`, `git`, `node` and `npm`, `uv`, and Chromium's headless shell with its libraries through Playwright at the version in `uv.lock`, started as `june-chromium`. The runner runs as the user `june` (uid 1000) in `/work`. No program in the image is set-user-ID, so nothing in it can make a user root.

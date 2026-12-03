@@ -85,7 +85,7 @@ class Runner:
         self.tasks: set[asyncio.Task] = set()
         self.children: set[asyncio.subprocess.Process] = set()
         self.programs: dict[int, asyncio.subprocess.Process] = {}  # a stream's long-lived program
-        self.hashes: dict[str, tuple[int, int, int, str]] = {}  # path -> (inode, size, mtime, sha-256), for scans
+        self.hashes: dict[str, tuple[int, int, int, int, str]] = {}  # path -> (inode, size, mtime, ctime, sha-256)
 
     async def send(self, message: dict) -> None:
         line = json.dumps(message, separators=(",", ":")).encode() + b"\n"
@@ -247,7 +247,8 @@ class Runner:
     def scan(self, message: dict) -> dict:
         """Everything under a folder, links not followed: [path, kind, size, mode, sha-256].
 
-        Kind is "d" (a folder), "f" (a file, with its hash), "l" (a link) or "o" (anything else)."""
+        Kind is "d" (a folder), "f" (a file, with its hash), "l" (a link), "o" (anything else), or "?": a folder or
+        file that couldn't be read. What is under a "?" isn't listed, and isn't gone either."""
         top = self.inside(message.get("path", "."), follow=False)
         entries: list[list] = []
         if not top.is_dir() or top.is_symlink():
@@ -259,6 +260,8 @@ class Runner:
             try:
                 listed = sorted(os.scandir(folder), key=lambda entry: entry.name)
             except OSError:
+                if folder != top:
+                    entries.append([os.path.relpath(folder, top), "?", 0, 0, ""])
                 continue
             for entry in listed:
                 if len(entries) >= MOST_ENTRIES:
@@ -267,13 +270,15 @@ class Runner:
                 try:
                     info = entry.stat(follow_symlinks=False)
                 except OSError:
+                    entries.append([name, "?", 0, 0, ""])
                     continue
                 mode = stat.S_IMODE(info.st_mode)
                 if stat.S_ISDIR(info.st_mode):
                     entries.append([name, "d", 0, mode, ""])
                     pending.append(Path(entry.path))
                 elif stat.S_ISREG(info.st_mode):
-                    entries.append([name, "f", info.st_size, mode, self.hash(entry.path, info)])
+                    digest = self.hash(entry.path, info)
+                    entries.append([name, "f", info.st_size, mode, digest] if digest else [name, "?", 0, 0, ""])
                     seen.add(entry.path)
                 else:
                     entries.append([name, "l" if stat.S_ISLNK(info.st_mode) else "o", 0, mode, ""])
@@ -283,9 +288,12 @@ class Runner:
         return {"entries": entries}
 
     def hash(self, path: str, info: os.stat_result) -> str:
+        """A file's SHA-256, kept while its inode, size and both times stay the same ("" if it can't be read).
+        The change time is in it: a program can put back a modification time, never a change time."""
+        stamp = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
         known = self.hashes.get(path)
-        if known and known[:3] == (info.st_ino, info.st_size, info.st_mtime_ns):
-            return known[3]
+        if known and known[:4] == stamp:
+            return known[4]
         digest = hashlib.sha256()
         try:
             with open(path, "rb", buffering=0) as file:
@@ -293,7 +301,7 @@ class Runner:
                     digest.update(block)
         except OSError:
             return ""
-        self.hashes[path] = (info.st_ino, info.st_size, info.st_mtime_ns, digest.hexdigest())
+        self.hashes[path] = (*stamp, digest.hexdigest())
         return digest.hexdigest()
 
     def remove(self, message: dict) -> dict:

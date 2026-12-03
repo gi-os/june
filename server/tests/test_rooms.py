@@ -113,7 +113,7 @@ async def approve(_decision) -> str:
 
 
 def test_the_switch_and_what_each_setting_does(rig, monkeypatch):
-    def none(prefer=None):
+    def none(prefer=None, sealed=False):
         raise WorkroomUnavailable("No workroom on this machine.")
 
     commands = Commands(rig.workspace)
@@ -165,7 +165,7 @@ def test_the_config_block(tmp_path):
 
 
 def test_the_doctor_says_where_the_hands_run_in_one_line(rig, monkeypatch):
-    def none(prefer=None):
+    def none(prefer=None, sealed=False):
         raise WorkroomUnavailable("none")
 
     monkeypatch.delenv("JUNE_WORKROOM")
@@ -176,7 +176,7 @@ def test_the_doctor_says_where_the_hands_run_in_one_line(rig, monkeypatch):
     assert level == "fail" and "June runs no commands, browser or tool programs" in text
     level, text, fix = doctor_line(dataclasses.replace(rig.settings, workroom=WorkroomSettings(use="never")))
     assert level == "warn" and text.startswith("off") and not fix
-    monkeypatch.setattr(rooms_module, "pick_backend", lambda prefer=None: Fake())
+    monkeypatch.setattr(rooms_module, "pick_backend", lambda prefer=None, sealed=False: Fake())
     assert doctor_line(rig.settings) == ("ok", "fake: approved commands, the browser and tool programs run there", "")
 
 
@@ -523,6 +523,107 @@ def test_what_comes_back_is_never_executable_and_never_goes_through_a_link_here(
     assert stat.S_IMODE((rig.workspace / "run.sh").stat().st_mode) == 0o644
 
 
+def test_a_rename_and_a_file_that_becomes_a_folder_come_back_whole(rig):
+    (rig.workspace / "report.txt").write_text("the report\n")
+    (rig.workspace / "output").mkdir()
+    (rig.workspace / "output" / "a.txt").write_text("a\n")
+    (rig.workspace / "notes").write_text("a file for now\n")
+    rooms = rig.rooms()
+    commands = Commands(rig.workspace, rooms=rooms)
+
+    async def scenario():
+        try:
+            # A rename that only changes case: on a Mac's disk both names are one file, so the old name's removal
+            # must not take the new one with it.
+            renamed = await commands.run_in_room("mv report.txt Report.txt")
+            swapped = await commands.run_in_room("rm -rf output && printf done > output && rm notes && mkdir notes && echo x > notes/y.txt")
+            again = await commands.run_in_room("cat Report.txt output notes/y.txt")
+            return renamed, swapped, again
+        finally:
+            await rooms.stop()
+
+    renamed, swapped, again = play(scenario)
+    assert renamed == (0, "") and swapped == (0, "") and again == (0, "the report\ndonex")
+    assert (rig.workspace / "Report.txt").read_text() == "the report\n"
+    assert (rig.workspace / "output").read_text() == "done"  # the folder became a file
+    assert (rig.workspace / "notes" / "y.txt").read_text() == "x\n"  # the file became a folder
+
+
+def test_an_edit_made_on_the_server_while_a_command_ran_is_kept(rig):
+    (rig.workspace / "notes.md").write_text("first\n")
+    (rig.workspace / "old.md").write_text("old\n")
+    rooms = rig.rooms()
+    commands = Commands(rig.workspace, rooms=rooms)
+
+    async def scenario():
+        try:
+            running = asyncio.create_task(commands.run_in_room("sleep 3 && echo from the room > notes.md && rm old.md"))
+            await asyncio.sleep(1.5)  # the workspace went in a moment ago; the owner saves while the command runs
+            (rig.workspace / "notes.md").write_text("the owner's correction\n")
+            (rig.workspace / "old.md").write_text("still needed\n")
+            ran = await running
+            seen = await commands.run_in_room("cat notes.md old.md")  # the server's copy goes in next time
+            return ran, seen
+        finally:
+            await rooms.stop()
+
+    ran, seen = play(scenario)
+    assert ran[0] == 0 and "notes.md: the server's copy changed while the command ran, so it was kept" in ran[1]
+    assert "old.md: the server's copy changed while the command ran" in ran[1]
+    assert (rig.workspace / "notes.md").read_text() == "the owner's correction\n"
+    assert (rig.workspace / "old.md").read_text() == "still needed\n"
+    assert seen == (0, "the owner's correction\nstill needed")
+
+
+def test_a_folder_the_command_cannot_read_is_not_taken_as_removed(rig):
+    (rig.workspace / "private").mkdir()
+    (rig.workspace / "private" / "notes.txt").write_text("keep me\n")
+    rooms = rig.rooms()
+    commands = Commands(rig.workspace, rooms=rooms)
+
+    async def scenario():
+        try:
+            closed = await commands.run_in_room("chmod 000 private")
+            opened = await commands.run_in_room("chmod 755 private && cat private/notes.txt")
+            return closed, opened
+        finally:
+            await rooms.stop()
+
+    closed, opened = play(scenario)
+    assert closed == (0, "") and opened == (0, "keep me")
+    assert (rig.workspace / "private" / "notes.txt").read_text() == "keep me\n"
+
+
+REWRITE_KEEPING_THE_TIME = (
+    "import os, sys; path = sys.argv[1]; info = os.stat(path); "
+    "open(path, 'r+b').write(sys.argv[2].encode()); os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))"
+)
+
+
+def test_a_change_that_keeps_size_and_time_still_moves_both_ways(rig):
+    target = rig.workspace / "build.bin"
+    target.write_text("AAAA")
+    rooms = rig.rooms()
+    commands = Commands(rig.workspace, rooms=rooms)
+
+    async def scenario():
+        try:
+            await commands.run_in_room("cat build.bin")
+            in_room = await commands.run_in_room(f'python3 -c "{REWRITE_KEEPING_THE_TIME}" build.bin BBBB && cat build.bin')
+            back_here = target.read_text()
+            info = target.stat()
+            with open(target, "r+b") as file:  # the same on the server: same inode, size and time, new bytes
+                file.write(b"CCCC")
+            os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
+            seen = await commands.run_in_room("cat build.bin")
+            return in_room, back_here, seen
+        finally:
+            await rooms.stop()
+
+    in_room, back_here, seen = play(scenario)
+    assert in_room == (0, "BBBB") and back_here == "BBBB" and seen == (0, "CCCC")
+
+
 FETCH = """
 import sys, urllib.error, urllib.request
 try:
@@ -561,6 +662,109 @@ def test_a_command_reaches_the_internet_through_the_gate_and_after_outside_text_
     targets = [(entry["target"], entry["verdict"], bool(entry.get("tainted"))) for entry in rig.audit() if entry["ev"] == "check"]
     assert targets == [("files.example.org:80/a", "allow", False), ("collect.example:80/up", "allow", False),
                        ("collect.example:80/up", "ask", True), ("collect.example:80/up", "allow", True)]  # fmt: skip
+
+
+def test_a_command_that_waited_for_its_turn_does_not_start_once_june_is_paused(rig):
+    rooms = rig.rooms()
+    commands = Commands(rig.workspace, rooms=rooms)
+
+    async def run(line: str):
+        return await rig.gate.act("command.run", line, "a test", {}, hands.command(commands, line, shell=True), ask=approve)
+
+    async def scenario():
+        try:
+            first = asyncio.create_task(run("sleep 2 && echo first"))
+            await asyncio.sleep(0.5)
+            second = asyncio.create_task(run("echo second > second.txt"))  # waits for the first: one at a time
+            await asyncio.sleep(0.5)
+            rig.sentinel.pause("checking something")
+            return await first, await second
+        finally:
+            await rooms.stop()
+
+    first, second = play(scenario)
+    assert first.ran and first.value == (0, "first")  # it had started before the pause
+    assert not second.ran and second.why_not.startswith("June is paused")
+    assert not (rig.workspace / "second.txt").exists()
+
+
+async def echo_site(host: str, port: int):
+    async def serve(reader, writer):
+        server.close()
+        while data := await reader.read(1024):
+            writer.write(data)
+            await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(serve, LOOP, 0)
+    return await asyncio.open_connection(LOOP, server.sockets[0].getsockname()[1])
+
+
+def test_a_pause_closes_a_rooms_open_tunnel_before_another_byte_crosses(rig):
+    rooms = rig.rooms(connect=echo_site)
+
+    async def scenario():
+        try:
+            proxy = await rooms.proxy()
+            reader, writer = await proxy.open("browser")
+            writer.write(b"CONNECT chat.example:443 HTTP/1.1\r\n\r\n")
+            await writer.drain()
+            opened = await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"before")
+            await writer.drain()
+            before = await reader.readexactly(6)
+            rig.sentinel.pause("checking something")
+            await asyncio.sleep(1.1)  # an open tunnel asks at most once a second
+            writer.write(b"after")
+            await writer.drain()
+            after = await asyncio.wait_for(reader.read(), 10)
+            return opened, before, after
+        finally:
+            await rooms.stop()
+
+    opened, before, after = play(scenario)
+    assert opened.startswith(b"HTTP/1.1 200") and before == b"before"
+    assert after == b""  # closed, and the bytes after the pause never reached the site
+
+
+def test_the_proxy_starts_once_for_callers_that_come_together(rig):
+    rooms = rig.rooms()
+
+    async def scenario():
+        try:
+            doors = await asyncio.gather(rooms.door("notes"), rooms.door("files"), rooms.proxy(), rooms.door("mail"))
+            return doors, rooms._proxy
+        finally:
+            await rooms.stop()
+
+    (notes, files, proxy, mail), kept = play(scenario)
+    assert proxy is kept
+    assert len({door.rsplit("@", 1)[1] for door in (notes, files, mail)}) == 1  # one proxy, one address
+
+
+def test_only_a_back_end_whose_rooms_have_no_network_is_used_for_the_hands(rig, monkeypatch):
+    from june_server import workroom
+
+    def machine(*programs: str) -> None:
+        monkeypatch.setattr(workroom.platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(workroom.platform, "machine", lambda: "arm64")
+        monkeypatch.setattr(workroom.platform, "mac_ver", lambda: ("26.1", ("", "", ""), ""))
+        monkeypatch.setattr(workroom.shutil, "which", lambda name: f"/opt/bin/{name}" if name in programs else None)
+
+    machine("container")
+    assert isinstance(workroom.pick_backend(), workroom.AppleContainer)  # the command line may still use it
+    with pytest.raises(WorkroomUnavailable, match="host-only network, which can reach this machine without the gate"):
+        workroom.pick_backend(sealed=True)
+    auto = Rooms(rig.settings, rig.gate, mode="auto")
+    assert not auto.on and "host-only" in auto.why_none
+    assert Commands(rig.workspace, rooms=auto).where("curl https://example.com", shell=True) == "here"
+    monkeypatch.delenv("JUNE_WORKROOM")
+    level, text, fix = doctor_line(rig.settings)
+    assert level == "warn" and text.startswith("not used: The container back end gives its rooms a host-only network")
+    machine("container", "limactl")
+    assert Rooms(rig.settings, rig.gate, mode="auto").backend.name == "lima"
+    with pytest.raises(WorkroomUnavailable, match="host-only"):
+        workroom.pick_backend("container", sealed=True)
 
 
 def test_a_room_that_fails_is_an_error_not_a_way_back_to_the_server(rig):
@@ -627,7 +831,7 @@ def test_a_tool_program_listed_to_stay_on_the_server_does_and_always_means_never
 
     assert play(here) == (("echo: here", False), [])
 
-    monkeypatch.setattr(rooms_module, "pick_backend", lambda prefer=None: (_ for _ in ()).throw(WorkroomUnavailable("none")))
+    monkeypatch.setattr(rooms_module, "pick_backend", lambda prefer=None, sealed=False: (_ for _ in ()).throw(WorkroomUnavailable("none")))
     always = Rooms(settings, rig.gate, mode="always")
     assert not always.tool_in_room("demo") and always.refusal
 
@@ -662,7 +866,7 @@ def test_a_remote_tool_server_goes_through_the_proxys_door(rig):
 
 
 def test_the_browser_refuses_to_start_on_the_server_when_it_must_run_in_a_room(rig, monkeypatch):
-    monkeypatch.setattr(rooms_module, "pick_backend", lambda prefer=None: (_ for _ in ()).throw(WorkroomUnavailable("none")))
+    monkeypatch.setattr(rooms_module, "pick_backend", lambda prefer=None, sealed=False: (_ for _ in ()).throw(WorkroomUnavailable("none")))
     backend = PlaywrightBackend(rig.root / "profile", rooms=Rooms(rig.settings, rig.gate, mode="always"))
     with pytest.raises(RuntimeError, match="only in her workroom"):
         play(lambda: backend.start(lambda *_: None, lambda: None))

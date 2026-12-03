@@ -317,16 +317,28 @@ class Fake(Backend):
 BACKENDS: tuple[type[Backend], ...] = (AppleContainer, Lima, Podman)
 
 
-def pick_backend(prefer: str | None = None) -> Backend:
-    """The first back end that is installed here, or ``prefer`` if it is. Raises ``WorkroomUnavailable``."""
+def pick_backend(prefer: str | None = None, *, sealed: bool = False) -> Backend:
+    """The first back end that is installed here, or ``prefer`` if it is. Raises ``WorkroomUnavailable``.
+
+    ``sealed``: only a back end whose rooms have no network of their own (``network == "none"``), so the proxy is
+    their only way out. June's hands use only those (``rooms.py``)."""
     if prefer == "fake":
         return Fake()
     choices = [kind() for kind in BACKENDS if prefer in (None, kind.name)]
     if prefer and not choices:
         raise WorkroomUnavailable(f"There is no workroom back end called {prefer}.")
+    unsealed = ""
     for backend in choices:
         if backend.available():
+            if sealed and backend.network != "none":
+                unsealed = (
+                    f"The {backend.name} back end gives its rooms a {backend.network} network, which can reach this "
+                    "machine without the gate, so June doesn't put her hands there."
+                )
+                continue
             return backend
+    if unsealed:
+        raise WorkroomUnavailable(unsealed)
     raise WorkroomUnavailable(NO_BACKEND if prefer is None else f"The {prefer} back end isn't installed here. {NO_BACKEND}")
 
 
@@ -579,13 +591,14 @@ class Workroom:
 
     async def scan(self, path: str) -> list[tuple[str, str, int, int, str]]:
         """Everything under a folder of the work folder: (path, kind, size, mode, sha-256). Kind is "d", "f", "l"
-        (a link) or "o". What the room says is checked here: a bad entry is an error, never a guess."""
+        (a link), "o", or "?" (couldn't be read: what is under it is unknown, not gone). What the room says is
+        checked here: a bad entry is an error, never a guess."""
         entries = (await self._ask({"op": "scan", "path": path}, seconds=300)).get("entries")
         if not isinstance(entries, list):
             raise WorkroomError("The workroom sent a list that isn't one.")
         found = []
         for entry in entries:
-            if not (isinstance(entry, list) and len(entry) == 5 and isinstance(entry[0], str) and entry[1] in ("d", "f", "l", "o")
+            if not (isinstance(entry, list) and len(entry) == 5 and isinstance(entry[0], str) and entry[1] in ("d", "f", "l", "o", "?")
                     and type(entry[2]) is int and type(entry[3]) is int and isinstance(entry[4], str)):  # fmt: skip
                 raise WorkroomError("The workroom sent a list that isn't one.")
             found.append((entry[0], entry[1], entry[2], entry[3], entry[4]))

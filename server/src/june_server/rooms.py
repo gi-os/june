@@ -218,37 +218,43 @@ class RoomWorkspace:
 
     Each side's changes go one way: what changed on the server since the last copy goes in, what the command changed
     in the room comes back (when ``returnable``). What the room keeps to itself (links, a ``.git/config``) lasts as long
-    as the room."""
+    as the room. Coming back, removals go first (a rename, a file that became a folder), and nothing replaces or
+    removes a server copy that changed while the command ran: the server's copy is kept, and June is told."""
 
     def __init__(self, room: Workroom, host: Path) -> None:
         self.room = room
         self.host = host
         self.host_known: dict[str, Entry] = {}  # the server's copy, as of the last copy either way
         self.room_known: dict[str, Entry] = {}  # the room's, the same
-        self._hashes: dict[str, tuple[int, int, int, str]] = {}
+        self._hashes: dict[str, tuple[int, int, int, int, str]] = {}
 
     # --- the server's side ---
 
-    def scan_host(self) -> dict[str, Entry]:
-        """Files and folders in the server's workspace. Links and anything else are left where they are."""
+    def scan_host(self) -> tuple[dict[str, Entry], list[str]]:
+        """Files and folders in the server's workspace, and what couldn't be read. Links and anything else are left
+        where they are."""
         found: dict[str, Entry] = {}
+        unreadable: list[str] = []
         if not self.host.is_dir():
-            return found
+            return found, unreadable
         pending = [self.host]
         while pending:
             folder = pending.pop()
             try:
                 listed = list(os.scandir(folder))
             except OSError:
+                if folder != self.host:
+                    unreadable.append(folder.relative_to(self.host).as_posix())
                 continue
             for entry in listed:
                 if len(found) >= MOST_FILES:
                     raise WorkroomError(f"The workspace has more than {MOST_FILES} files, too many for the workroom.")
+                name = Path(entry.path).relative_to(self.host).as_posix()
                 try:
                     info = entry.stat(follow_symlinks=False)
                 except OSError:
+                    unreadable.append(name)
                     continue
-                name = Path(entry.path).relative_to(self.host).as_posix()
                 if stat.S_ISDIR(info.st_mode):
                     found[name] = ("d", False, "")
                     pending.append(Path(entry.path))
@@ -256,12 +262,16 @@ class RoomWorkspace:
                     digest = self._hash(entry.path, info)
                     if digest:
                         found[name] = ("f", bool(info.st_mode & 0o100), digest)
-        return found
+                    else:
+                        unreadable.append(name)
+        return found, unreadable
 
     def _hash(self, path: str, info: os.stat_result) -> str:
+        """A file's SHA-256, kept while its inode, size and both times stay the same; "" if it can't be read."""
+        stamp = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
         known = self._hashes.get(path)
-        if known and known[:3] == (info.st_ino, info.st_size, info.st_mtime_ns):
-            return known[3]
+        if known and known[:4] == stamp:
+            return known[4]
         if info.st_size > MOST_FILE:
             raise WorkroomError(f"{Path(path).name} is too big to take into the workroom.")
         digest = hashlib.sha256()
@@ -271,8 +281,35 @@ class RoomWorkspace:
                     digest.update(block)
         except OSError:
             return ""
-        self._hashes[path] = (info.st_ino, info.st_size, info.st_mtime_ns, digest.hexdigest())
+        self._hashes[path] = (*stamp, digest.hexdigest())
         return digest.hexdigest()
+
+    def _on_host(self, name: str) -> tuple[Path | None, tuple[str, str] | None]:
+        """Where ``name`` is on the server, and what is there now as (kind, sha-256): None for nothing. The path is
+        None when a link or a file is in the way of its folder."""
+        here = self.host
+        parts = PurePosixPath(name).parts
+        for part in parts[:-1]:
+            here = here / part
+            try:
+                if not stat.S_ISDIR(os.lstat(here).st_mode):
+                    return None, None
+            except FileNotFoundError:
+                return self.host.joinpath(*parts), None
+        target = here / parts[-1]
+        try:
+            info = os.lstat(target)
+        except FileNotFoundError:
+            return target, None
+        if stat.S_ISDIR(info.st_mode):
+            return target, ("d", "")
+        if stat.S_ISREG(info.st_mode):
+            return target, ("f", self._hash(str(target), info))
+        return target, ("o", "")
+
+    def _as_known(self, name: str) -> tuple[str, str] | None:
+        known = self.host_known.get(name)
+        return (known[0], known[2]) if known else None
 
     def _folder_on_host(self, parts: Sequence[str]) -> Path | None:
         """The folder for these parts in the server's workspace, made if missing. None if a link or a file is in the way."""
@@ -292,15 +329,18 @@ class RoomWorkspace:
         return here
 
     def _write_host(self, name: str, data: bytes) -> str | None:
-        """Write a file that came back. Returns a reason when it can't: never through a link, never executable."""
-        parts = PurePosixPath(name).parts
-        folder = self._folder_on_host(parts[:-1])
+        """Write a file that came back, if the server's copy is still the one the command started from. Returns why
+        not, in a few words. Never through a link, never executable."""
+        target, there = self._on_host(name)
+        if target is None:
+            return f"{name}: a link or a file is in the way"
+        if there != self._as_known(name):
+            return f"{name}: the server's copy changed while the command ran, so it was kept"
+        if there is not None and there[0] != "f":
+            return f"{name}: something that isn't a file is there"
+        folder = self._folder_on_host(PurePosixPath(name).parts[:-1])
         if folder is None:
             return f"{name}: a link or a file is in the way"
-        target = folder / parts[-1]
-        with contextlib.suppress(FileNotFoundError):
-            if not stat.S_ISREG(os.lstat(target).st_mode):
-                return f"{name}: something that isn't a file is there"
         temporary = folder / f".june-{secrets.token_hex(6)}.part"
         handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
         try:
@@ -314,33 +354,31 @@ class RoomWorkspace:
             raise
         return None
 
-    def _remove_host(self, name: str, kind: str) -> None:
-        """Remove a file or empty folder the room removed, if the server's copy is still the one the room had."""
-        parts = PurePosixPath(name).parts
-        here = self.host
-        for part in parts[:-1]:
-            here = here / part
+    def _remove_host(self, name: str, kind: str) -> str | None:
+        """Remove a file or an empty folder the room removed, if the server's copy is still the one the room had.
+        Returns why not, in a few words, or None (removed, or already gone)."""
+        target, there = self._on_host(name)
+        if target is None or there is None:
+            return None
+        if there != self._as_known(name):
+            return f"{name}: the server's copy changed while the command ran, so it was kept"
+        if kind == "d":
             try:
-                if not stat.S_ISDIR(os.lstat(here).st_mode):
-                    return
-            except FileNotFoundError:
-                return
-        target = here / parts[-1]
-        try:
-            info = os.lstat(target)
-        except FileNotFoundError:
-            return
-        if kind == "d" and stat.S_ISDIR(info.st_mode):
-            with contextlib.suppress(OSError):
-                os.rmdir(target)  # only when empty: what's left there is the owner's
-        elif kind == "f" and stat.S_ISREG(info.st_mode) and self._hash(str(target), info) == self.host_known.get(name, ("", False, ""))[2]:
+                os.rmdir(target)
+            except OSError:
+                return f"{name}: the folder on the server isn't empty, so it was kept"
+        else:
             os.unlink(target)
+        return None
 
     # --- in and out ---
 
     async def bring_in(self) -> None:
         """What changed in the server's workspace since the last copy, into the room."""
-        now = await asyncio.to_thread(self.scan_host)
+        now, unreadable = await asyncio.to_thread(self.scan_host)
+        for name, entry in self.host_known.items():  # what couldn't be read now is as it was, not gone
+            if name not in now and _under(name, unreadable):
+                now[name] = entry
         gone = [name for name in self.host_known if name not in now]
         # A file that became a folder, or the other way round, goes first.
         turned = [name for name, entry in now.items() if name in self.room_known and self.room_known[name][0] != entry[0]]
@@ -354,7 +392,12 @@ class RoomWorkspace:
         async def send(name: str) -> None:
             async with limit:
                 data = await asyncio.to_thread((self.host / name).read_bytes)
-                await self.room.put(f"{INSIDE}/{name}", data, mode=0o755 if now[name][1] else 0o644)
+                path, mode = f"{INSIDE}/{name}", 0o755 if now[name][1] else 0o644
+                try:
+                    await self.room.put(path, data, mode=mode)
+                except WorkroomError:  # the room has a folder there: the server's change wins going in
+                    await self.room.run(["rm", "-rf", "--", name], cwd=INSIDE, timeout=60)
+                    await self.room.put(path, data, mode=mode)
                 self.room_known[name] = ("f", now[name][1], _sha(data))
 
         await asyncio.gather(*(send(name) for name in sending))
@@ -368,59 +411,87 @@ class RoomWorkspace:
         self.host_known = now
 
     async def bring_back(self) -> str:
-        """What the command changed in the room, onto the server. Returns what didn't come back, in a few words."""
-        scanned = await self.room.scan(INSIDE)
+        """What the command changed in the room, onto the server. Returns what didn't come back, in a few words.
+
+        What didn't come back is tried again after the next command, unless the server's copy goes in first."""
         now: dict[str, Entry] = {}
-        for name, kind, _size, mode, digest in scanned:
-            now[name] = (kind, kind == "f" and bool(mode & 0o100), digest)
+        unreadable: list[str] = []
+        for name, kind, _size, mode, digest in await self.room.scan(INSIDE):
+            if kind == "?":
+                unreadable.append(name)
+            else:
+                now[name] = (kind, kind == "f" and bool(mode & 0o100), digest)
+        for name, entry in self.room_known.items():  # what the room couldn't read is as it was, not gone
+            if _under(name, unreadable):
+                now[name] = entry
+        turned = {name for name, entry in now.items() if name in self.room_known and self.room_known[name][0] != entry[0]}
+        gone = [name for name in self.room_known if name not in now or name in turned]
         changed = [name for name, entry in now.items() if self.room_known.get(name) != entry]
-        gone = [name for name in self.room_known if name not in now]
         kept_back: list[str] = []
+        failed: set[str] = set()
+
+        def missed(name: str, why: str) -> None:
+            kept_back.append(why)
+            failed.add(name)
+
+        # 1. Removals, deepest first: a rename, a removed file, and what a file or folder that changed kind leaves.
+        for name in sorted(gone, key=lambda name: name.count("/"), reverse=True):
+            kind = self.room_known[name][0]
+            if kind not in ("f", "d") or not returnable(name, kind) or name not in self.host_known:
+                continue
+            try:
+                why = await asyncio.to_thread(self._remove_host, name, kind)
+            except OSError as problem:
+                why = f"{name} wasn't removed: {problem.strerror or type(problem).__name__}"
+            if why:
+                missed(name, why)
+            else:
+                self.host_known.pop(name, None)
+        # 2. Folders, shallowest first.
+        for name in sorted((name for name in changed if now[name][0] == "d"), key=lambda name: name.count("/")):
+            if not returnable(name, "d"):
+                continue
+            try:
+                made = await asyncio.to_thread(self._folder_on_host, PurePosixPath(name).parts)
+            except OSError:
+                made = None
+            if made is None:
+                missed(name, f"{name}: a link or a file is in the way")
+            else:
+                self.host_known[name] = ("d", False, "")
+        # 3. Files.
         limit = asyncio.Semaphore(AT_ONCE)
 
         async def fetch(name: str) -> None:
             async with limit:
                 data = await self.room.get(f"{INSIDE}/{name}")
                 if _sha(data) != now[name][2]:
-                    kept_back.append(f"{name}: it changed while being copied")
-                    return
+                    return missed(name, f"{name}: it changed while being copied")
                 try:
                     why = await asyncio.to_thread(self._write_host, name, data)
                 except OSError as problem:
                     why = f"{name}: {problem.strerror or type(problem).__name__}"
                 if why:
-                    kept_back.append(why)
+                    missed(name, why)
                 else:
                     self.host_known[name] = ("f", False, now[name][2])
 
-        for name in sorted(changed, key=lambda name: name.count("/")):
-            kind = now[name][0]
-            if kind == "d" and returnable(name, "d"):
-                try:
-                    made = await asyncio.to_thread(self._folder_on_host, PurePosixPath(name).parts)
-                except OSError:
-                    made = None
-                if made is not None:
-                    self.host_known[name] = ("d", False, "")
-                else:
-                    kept_back.append(f"{name}: a link or a file is in the way")
-            elif kind in ("l", "o") and name in self.room_known:
-                gone.append(name)  # a file the room turned into a link: the server's copy goes, the link stays there
         await asyncio.gather(*(fetch(name) for name in changed if now[name][0] == "f" and returnable(name, "f")))
-        for name in sorted(gone, key=lambda name: name.count("/"), reverse=True):
-            kind = self.room_known[name][0]
-            if returnable(name, kind) and name in self.host_known:
-                try:
-                    await asyncio.to_thread(self._remove_host, name, kind)
-                except OSError as problem:
-                    kept_back.append(f"{name} wasn't removed: {problem.strerror or type(problem).__name__}")
-                if not (self.host / name).exists():
-                    self.host_known.pop(name, None)
+        # What didn't come back stays "changed", so the next copy tries again.
+        for name in failed:
+            if name in self.room_known:
+                now[name] = self.room_known[name]
+            else:
+                now.pop(name, None)
         self.room_known = now
         if not kept_back:
             return ""
         shown = "; ".join(kept_back[:5]) + (f"; and {len(kept_back) - 5} more" if len(kept_back) > 5 else "")
         return f"(Not copied back to the workspace: {shown}.)"
+
+
+def _under(name: str, tops: Sequence[str]) -> bool:
+    return any(name == top or name.startswith(top + "/") for top in tops)
 
 
 # --- the browser's debugging pipe, as a WebSocket Playwright can use ------------------------------
@@ -558,14 +629,15 @@ class Rooms:
         self.backend: Backend | None = None
         self.why_none = ""
         if self.mode != "never":
-            try:
-                self.backend = backend or pick_backend(settings.workroom.backend or None)
+            try:  # only a back end whose rooms have no network of their own: the proxy must be the only way out
+                self.backend = backend or pick_backend(settings.workroom.backend or None, sealed=True)
             except WorkroomUnavailable as problem:
                 self.why_none = str(problem)
         self.policy = GatePolicy(gate)
         self._proxy: EgressProxy | None = None
         self._rooms: dict[str, Workroom] = {}
         self._starting = asyncio.Lock()
+        self._proxy_lock = asyncio.Lock()
         self._commands = asyncio.Lock()
         self._workspace: RoomWorkspace | None = None
         self._idle: asyncio.TimerHandle | None = None
@@ -590,10 +662,16 @@ class Rooms:
     # --- rooms ---
 
     async def proxy(self) -> EgressProxy:
-        if self._proxy is None or self._proxy.address is None:
-            self._proxy = EgressProxy(self.policy, **({"connect": self._connect} if self._connect else {}))
-            await self._proxy.start()
-        return self._proxy
+        """The one proxy every room goes out through, started once: callers that come at the same time all wait
+        for it and get the same one."""
+        async with self._proxy_lock:
+            if self._proxy is None or self._proxy.address is None:
+                proxy = EgressProxy(
+                    self.policy, keep_open=lambda: not self.gate.paused, **({"connect": self._connect} if self._connect else {})
+                )
+                await proxy.start()
+                self._proxy = proxy  # only once it listens
+            return self._proxy
 
     async def room(self, label: str) -> Workroom:
         """The room for ``label``, started if it isn't running."""
@@ -644,6 +722,10 @@ class Rooms:
             if self._idle is not None:
                 self._idle.cancel()
                 self._idle = None
+            if why := self.gate.sentinel.recheck("command.run", line):  # June may have been paused while it waited
+                from .gate import Refused
+
+                raise Refused(why)
             try:
                 room = await self.room(COMMANDS)
                 if self._workspace is None or self._workspace.room is not room or self._workspace.host != workspace:
@@ -731,9 +813,12 @@ def doctor_line(settings) -> tuple[str, str, str]:
     if mode == "never":
         return "warn", 'off ([workroom] use = "never"): commands, the browser and tool programs run on this machine', ""
     try:
-        backend = pick_backend(settings.workroom.backend or None)
-    except WorkroomUnavailable:
+        backend = pick_backend(settings.workroom.backend or None, sealed=True)
+    except WorkroomUnavailable as problem:
+        if "network" in str(problem):
+            level = "fail" if mode == "always" else "warn"
+            return level, f"not used: {problem}", "use Lima, or a pf rule that closes the rooms' network (server/docs/workroom.md)"
         if mode == "always":
             return "fail", 'use = "always" and there is none here, so June runs no commands, browser or tool programs', "install one (server/docs/workroom.md)"
-        return "warn", "none here, so commands run in the command sandbox, and the browser and tool programs on this machine", "install Lima or Apple's container tool (server/docs/workroom.md)"
+        return "warn", "none here, so commands run in the command sandbox, and the browser and tool programs on this machine", "install Lima on a Mac, or Podman on Linux (server/docs/workroom.md)"
     return "ok", f"{backend.name}: approved commands, the browser and tool programs run there", ""

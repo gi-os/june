@@ -317,7 +317,7 @@ class PlaywrightBackend(Backend):
         """Keep the sign-ins (cookies and site storage, owner-only), then stop Chromium and its room."""
         if keep and self._context is not None:
             try:
-                state = await self._context.storage_state()
+                state = await self._context.storage_state(indexed_db=True)  # some sites keep a sign-in there
                 saved = self.profile / ROOM_STATE
                 handle = os.open(saved.with_suffix(".part"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(handle, "w") as file:
