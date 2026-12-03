@@ -195,6 +195,13 @@ def test_settings_that_matter_for_a_reachable_server(tmp_path):
         assert levels(found, text) == {"warn"}, text
 
 
+def test_the_claude_app_s_address_counts_as_a_public_one(tmp_path):
+    loose = Settings(server=ServerSettings(data_dir=tmp_path, connect_url="http://june.example.org", docs=True), actions=ActionSettings(daily_spending_cap="50"))
+    found = h.check_settings(loose)
+    assert levels(found, "connect_url is plain http") == {"fail"}
+    assert levels(found, "documentation pages") == {"warn"}
+
+
 def test_a_laptop_with_no_public_address_only_gets_the_spending_warning(tmp_path):
     found = h.check_settings(Settings(server=ServerSettings(data_dir=tmp_path)))
     assert [item.what for item in found] == ["There is no daily spending cap."]

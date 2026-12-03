@@ -121,8 +121,32 @@ class ProposalDetail(Model):
     editable: bool  # only these can be changed with PATCH before you decide
 
 
+Tier = Literal["tap", "auth"]
+Grant = Literal["once", "task", "until"]
+
+
+class Intent(Model):
+    """Exactly what a proposal will do, as the phone signs it (contract 0.10). Made by the server, never taken
+    from the app. ``expires_at`` is kept as the text that was signed."""
+
+    v: int
+    proposal_id: str
+    revision: int
+    kind: str  # the gate's name for the action, e.g. mail.send
+    tier: Tier
+    target: str
+    origin: str | None = None
+    amount: str | None = None
+    currency: str | None = None
+    digest: str  # SHA-256 hex of GET /proposals/{id}/content
+    expires_at: str
+    nonce: str
+    trigger: Literal["you", "schedule", "app"] | None = None  # left out: you
+    source: str | None = None
+
+
 class ApprovedBy(Model):
-    """Who approved a proposal. ``signed_with`` is ``none`` until approvals are signed."""
+    """Who approved a proposal, and with which of the device's keys (``none``: a device without keys, approving unsigned)."""
 
     device_id: str | None = None
     name: str | None = None
@@ -144,6 +168,9 @@ class Proposal(Model):
     image: ImageRef | None = None
     status: ProposalStatus
     result: str | None = None
+    tier: Tier | None = None
+    intent: Intent | None = None
+    grant_options: list[Grant] | None = None
     approved_by: ApprovedBy | None = None
 
 
@@ -223,13 +250,41 @@ CardView = Annotated[
 # --- Pairing and status -----------------------------------------------------
 
 
+Scope = Literal["app", "mcp", "read"]
+
+
+class DeviceKeys(Body):
+    """A device's two public keys: the uncompressed P-256 point, base64url (87 characters)."""
+
+    tap: str = Field(min_length=87, max_length=87, pattern=r"^[A-Za-z0-9_-]+$")
+    auth: str = Field(min_length=87, max_length=87, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class PairBody(Body):
     code: str = Field(min_length=1, max_length=32)
     device_name: str = Field(min_length=1, max_length=100)
+    scope: Scope = "app"
+    keys: DeviceKeys | None = None
 
 
 class PairResult(Model):
     token: str
+    device_id: str
+    scope: Scope
+    can_approve: bool
+    proposal_id: str | None = None  # the device.add proposal it waits on
+
+
+class Device(Model):
+    id: str
+    name: str
+    scope: Scope
+    paired_at: IsoTime
+    last_seen_at: IsoTime | None = None
+    signs: bool
+    can_approve: bool
+    this_device: bool | None = None
+    proposal_id: str | None = None
 
 
 class Machine(Model):
@@ -251,6 +306,7 @@ class Brain(Model):
 
 class Status(Model):
     version: str
+    contract: str | None = None  # the version of docs/api.md the server follows (new in 0.10)
     brain: Brain
     machines: list[Machine]
     models: list[ModelInfo]
@@ -688,6 +744,11 @@ class ProposalEdits(Body):
 class ProposalDecision(Body):
     decision: Literal["approve", "deny"]
     revision: int  # the revision you were looking at
+    signature: str | None = Field(default=None, max_length=200)  # r | s over the signed bytes, base64url
+    signed_with: Tier | None = None
+    grant: Grant | None = None  # left out: once
+    grant_until: str | None = Field(default=None, max_length=40)  # kept as sent: it is in the signed bytes
+    grant_cap: str | None = Field(default=None, max_length=40)
 
 
 class Draft(Model):

@@ -40,7 +40,7 @@ AHEAD_OF_THE_DOC = {
 
 
 def test_nothing_undocumented_is_served(anon):
-    assert served(anon.app) - contract.documented_endpoints() - AHEAD_OF_THE_DOC == set()
+    assert served(anon.app) - contract.documented_endpoints() - contract.AHEAD_OF_DOC - AHEAD_OF_THE_DOC == set()
 
 
 def test_the_documented_sockets_are_the_call_and_the_browser():
