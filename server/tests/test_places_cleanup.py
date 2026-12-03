@@ -287,3 +287,42 @@ def test_the_commands_it_prints_are_the_ones_that_work(real, tmp_path):
     said.clear()
     assert places.run([*base, "undo"], said.append, lock=free) == 0 and "Undone" in said[0]
     assert not (custom.parent / places.APPLIED_FILE).exists()
+
+
+def test_a_clean_up_that_changed_no_page_still_can_be_undone(real, tmp_path):
+    """Only pages that hold the owner's words have per-day facts: nothing to collapse, but new data now counts per place."""
+    state, importer, store = kept(real)
+    importer._made["_places_mode"] = {"one_page": False}
+    send_items(real, "photos", photo(1, 9, "Quiet Yard, Seaview", CLIFF), photo(2, 9, "Quiet Yard, Seaview", CLIFF, day=2))
+    store.add_fact(store.find("Quiet Yard, Seaview").id, "The owner's own note about the yard", by="you")
+    path = tmp_path / "plan.json"
+    places.write_plan(importer, store, path)
+    head = store.head()
+    result = places.apply(importer, store, path, index=state.mine.index)
+    assert (result["changed"], result["pages_changed"], store.head()) == (True, False, head)
+    assert importer.one_page_per_place()
+    send_items(real, "photos", photo(3, 9, "Gull Cliff, Seaview", CLIFF, day=2), photo(4, 9, "Gull Cliff, Seaview", CLIFF, day=3))
+    assert texts(store, "Gull Cliff, Seaview") == ["Took 2 photos"]  # one count, not a fact a day
+    places.undo(importer, store, index=state.mine.index)  # a record with no wiki change: the notes go back
+    assert not importer.one_page_per_place()
+
+
+def test_retire_keeps_the_clean_up_and_frees_the_next_plan(real, tmp_path):
+    state, importer, store = build(real)
+    path = tmp_path / "plan.json"
+    places.write_plan(importer, store, path)
+    places.apply(importer, store, path, index=state.mine.index)
+    cliff = store.find("Gull Cliff, Seaview")
+    store.remove_fact(cliff.id, next(f for f in cliff.facts if f.text.startswith("Took")).id, by="you")  # undo can't be clean now
+    with pytest.raises(PlacesError, match="places retire"):
+        places.undo(importer, store)
+    send_items(real, "photos", photo(30, 9, "Corner Bench, Seaview", FAR), photo(31, 9, "Corner Bénch, Seaview", FAR))
+    places.write_plan(importer, store, path)
+    with pytest.raises(PlacesError, match="places retire"):
+        places.apply(importer, store, path)
+    pages, head = shape(store), store.head()
+    places.retire(importer)
+    assert (shape(store), store.head()) == (pages, head)  # nothing reverted
+    with pytest.raises(PlacesError, match="nothing to retire"):
+        places.retire(importer)  # once is enough
+    assert places.apply(importer, store, path, index=state.mine.index)["changed"] is True

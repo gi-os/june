@@ -341,7 +341,7 @@ def apply(importer: Importer, store, path: Path, *, index=None) -> dict[str, int
     record = _read(path)
     done = applied_path(importer)
     if done.exists() and not _read(done).get("undone"):
-        raise PlacesError("A clean-up was applied and not undone. Undo it first (june places undo).")
+        raise PlacesError("A clean-up was applied and not undone. Undo it first (june places undo), or keep it and drop its undo record (june places retire).")
     with importer._lock:
         plan = make_plan(importer, store)
         if plan.steps() != record.get("steps"):
@@ -370,16 +370,20 @@ def apply(importer: Importer, store, path: Path, *, index=None) -> dict[str, int
             importer._made.clear()
             importer._made.update(before)
             raise
-        if store.head() == head:
-            # Nothing to commit: there is no change to take back, so there is no record, and the notes stay as they were.
+        notes = _diff(before, importer._made)
+        committed = store.head() != head
+        if not committed and not any(notes.values()):
+            # Nothing at all changed: there is nothing to take back, so there is no record.
             importer._made.clear()
             importer._made.update(before)
             return {**plan.counts(), "removed": 0, "changed": False}
         importer._save(importer._made_path, importer._made)
-        if index is not None:
+        if committed and index is not None:
             index.rebuild(store.pages(), store.head())
-        _write(done, {"version": PLAN_VERSION, "at": clock.now().isoformat(timespec="seconds"), "change": change, "notes": _diff(before, importer._made), "undone": False})
-    return {**plan.counts(), "removed": removed, "changed": True}
+        # With no page changed there is no wiki change to revert: the record then holds the importer's notes alone
+        # (the switch to one count per place), and undo puts those back.
+        _write(done, {"version": PLAN_VERSION, "at": clock.now().isoformat(timespec="seconds"), "change": change if committed else None, "notes": notes, "undone": False})
+    return {**plan.counts(), "removed": removed, "changed": True, "pages_changed": committed}
 
 
 def _forget_notes(importer: Importer, step: dict) -> None:
@@ -407,11 +411,12 @@ def undo(importer: Importer, store, *, index=None) -> None:
         raise PlacesError("There is nothing to undo.")
     with importer._lock:
         try:
-            store.undo(applied["change"])
+            if applied.get("change"):
+                store.undo(applied["change"])
         except UndoConflict as problem:
-            raise PlacesError(f"Can't undo cleanly: {problem}. Nothing was changed.") from None
+            raise PlacesError(f"Can't undo cleanly: {problem}. Nothing was changed. To keep the clean-up and drop this undo record, run june places retire.") from None
         except WikiError as problem:
-            raise PlacesError(f"Can't undo: {problem}. Nothing was changed.") from None
+            raise PlacesError(f"Can't undo: {problem}. Nothing was changed. To keep the clean-up and drop this undo record, run june places retire.") from None
         notes, made = applied["notes"], importer._made
         for key in notes["unset"]:
             made.pop(key, None)
@@ -425,6 +430,18 @@ def undo(importer: Importer, store, *, index=None) -> None:
             index.rebuild(store.pages(), store.head())
         applied["undone"] = True
         _write(done, applied)
+
+
+def retire(importer: Importer) -> None:
+    """Keep the clean-up and drop its undo record, without reverting anything: for a clean-up that can no longer be
+    undone cleanly (later edits changed what it did), so that a new plan can be applied."""
+    done = applied_path(importer)
+    if not done.exists() or _read(done).get("undone"):
+        raise PlacesError("There is nothing to retire.")
+    with importer._lock:
+        record = _read(done)
+        record["undone"], record["retired"] = True, True
+        _write(done, record)
 
 
 # --- the command --------------------------------------------------------------------------------------------
@@ -459,18 +476,18 @@ def _open(args):
 
 
 def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = hold_data_folder) -> int:
-    """``june places plan``, ``june places apply [plan file]`` and ``june places undo``."""
+    """``june places plan``, ``june places apply [plan file]``, ``june places undo`` and ``june places retire``."""
     parser = argparse.ArgumentParser(
         prog="june places",
         description="One page per place, with a count. plan only looks; apply and undo change your wiki, with June stopped.",
     )
     parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it)")
     parser.add_argument("--data-dir", type=Path, help="the server's data folder, if it is not where the settings say")
-    parser.add_argument("action", choices=("plan", "apply", "undo"))
+    parser.add_argument("action", choices=("plan", "apply", "undo", "retire"))
     parser.add_argument("plan_file", nargs="?", type=Path, help=f"plan and apply: the plan file (default: {PLAN_FILE} in the data folder)")
     args = parser.parse_args(argv)
-    if args.action == "undo" and args.plan_file is not None:
-        parser.error("undo takes no file: what it needs is kept in the data folder")
+    if args.action in ("undo", "retire") and args.plan_file is not None:
+        parser.error(f"{args.action} takes no file: what it needs is kept in the data folder")
     importer, store, folder = _open(args)
     path = args.plan_file or folder / "mine" / PLAN_FILE
     # The commands this one tells you to run next, with the same settings and plan file as this one.
@@ -492,9 +509,15 @@ def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = ho
             result = apply(importer, store, path)
             if not result["changed"]:
                 say("Nothing to change: no page has per-day facts or a duplicate to merge. Nothing was applied, and there is nothing to undo.")
+            elif not result["pages_changed"]:
+                say("No page needed changing. New photos and visits now make one count per place.")
+                say(f"Take it back (June stopped): june places{flags} undo")
             else:
                 say(f"Done. Removed {result['removed']} facts, merged {result['merge_pages']} pages, left {result['skipped']} alone.")
                 say(f"Take it back (June stopped): june places{flags} undo")
+        elif args.action == "retire":
+            retire(importer)
+            say("Done. The clean-up stays as it is, and it can no longer be undone with june places undo.")
         else:
             undo(importer, store)
             say("Undone. The pages and facts are back as they were.")
