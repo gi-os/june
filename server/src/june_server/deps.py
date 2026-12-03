@@ -76,6 +76,14 @@ def require_device(
     raise ApiError(403, "wrong_scope", "This device's token can't do that" if scope == "read" else "This token is for June's tools only")
 
 
+def require_app_scope(request: Request) -> None:
+    """For a route a ``read`` device may not call even though it is a GET (places): the device must have scope ``app``.
+    ``require_device`` has already run: an ``mcp`` token was turned away there, and a missing or unknown one."""
+    device = calling_device(request)
+    if device is None or device["scope"] != "app":
+        raise ApiError(403, "wrong_scope", "Only June's own app can see this")
+
+
 def _require_browser(request: Request) -> None:
     """A browser's session cookie: signed in, from the web client itself unless it's a GET, and within its scope."""
     device = web.signed_in(request)

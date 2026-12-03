@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends
 
-from ..deps import OUT, get_state
+from ..deps import OUT, get_state, require_app_scope
 from ..models import Board, Map, Places
 from ..state import State
 
@@ -19,7 +19,7 @@ def board(board_id: str, state: State = Depends(get_state)) -> Board:
     return state.board(board_id)
 
 
-@router.get("/map/places", response_model=Places, **OUT)
+@router.get("/map/places", response_model=Places, dependencies=[Depends(require_app_scope)], **OUT)
 def places(state: State = Depends(get_state)) -> Places:
-    """Places with a page and a spot on the map (0.12). Coordinates go to a paired device only."""
+    """Places with a page and a spot on the map (0.12). Coordinates go to a device with scope ``app`` only."""
     return Places(places=state.places())

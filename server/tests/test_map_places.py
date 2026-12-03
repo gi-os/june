@@ -1,5 +1,6 @@
 """Places on a map (contract 0.12): GET /map/places, and the flag that stops a board drawing a place twice."""
 
+import json
 from types import SimpleNamespace
 
 import contract
@@ -7,6 +8,7 @@ from helpers import fails, ok
 from june_server import clock
 from june_server.brain import system_prompt
 from test_real_server import frozen, local, real, real_settings, send_items  # noqa: F401 (fixtures)
+from test_web_client import pair as web_pair, ready as web_ready, register as web_register, server, web_settings  # noqa: F401 (fixtures)
 
 # Invented spots, out at sea. Whole numbers of thousandths, as the phone sends them.
 HARBOR = {"lat": 10.123, "lon": -40.456}
@@ -154,3 +156,48 @@ def test_a_cloud_prompt_never_holds_coordinates(real):
     assert {(p["lat"], p["lon"]) for p in places(real)} == {(10.123, -40.456), (-20.5, 50.25)}
     # With location withheld, the visit's page is gone from what the cloud model reads.
     assert "Gull Cliff" not in prompt_for(state, cloud).split("What you remember", 1)[-1]
+
+
+def test_only_scope_app_may_see_places(real):
+    from helpers import ok as _ok  # noqa: F401
+    from conftest import PAIR_CODE
+
+    send_items(real, "photos", photo(1, 9, "Harbor Cafe, Seaview"))
+
+    def token(scope):
+        body = {"code": PAIR_CODE, "device_name": f"{scope} device", **({"scope": scope} if scope != "app" else {})}
+        return real.post("/v1/pair", json=body).json()["token"]
+
+    def asked(scope):
+        return real.get("/v1/map/places", headers={"Authorization": f"Bearer {token(scope)}"})
+
+    assert [p["name"] for p in asked("app").json()["places"]] == ["Harbor Cafe, Seaview"]
+    for scope in ("mcp", "read"):
+        refused = asked(scope)
+        fails(refused, 403, "wrong_scope")
+        assert "10.123" not in refused.text and "Harbor" not in refused.text
+    # A read token still reads other things; places are the one it may not.
+    reader = {"Authorization": f"Bearer {token('read')}"}
+    assert real.get("/v1/map", headers=reader).status_code == 200
+
+
+def test_a_look_only_browser_may_not_see_places_and_one_that_can_act_may(server):
+    app = web_ready(server, "Desk laptop")
+    assert [p["name"] for p in app.get("/v1/map/places").json()["places"]] == ["The cabin"]
+    looker = web_pair(server, "Kitchen screen", scope="read")
+    web_register(looker)
+    assert looker.get("/v1/map").status_code == 200  # it may look at the boards
+    refused = looker.get("/v1/map/places")
+    fails(refused, 403, "wrong_scope")
+    assert "cabin" not in refused.text.lower()
+
+
+def test_the_mcp_server_has_no_tool_for_places(real):
+    from conftest import PAIR_CODE
+
+    token = real.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "tools", "scope": "mcp"}).json()["token"]
+    headers = {"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {token}"}
+    listed = real.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+    names = {tool["name"] for tool in listed.json()["result"]["tools"]}
+    assert names == {"search_memory", "list_pages", "read_page", "remember", "tell_june", "ask_june"}
+    assert not any(word in json.dumps(listed.json()).lower() for word in ("latitude", "coordinates", "/map"))
