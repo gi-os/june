@@ -73,6 +73,11 @@ App rooms get their own, which reads inside https:
   in the header its manifest's `inject` names, the proxy swaps in the real token from `.keys/`. A stand-in anywhere
   else in a request (another header, the address, the body) is refused, and June pauses the app: "Library tried to
   send its key somewhere else". Resuming it is the owner's signed `policy.change`.
+- An answer is read whole before it goes back into the room. One that holds the real token (a service that echoes
+  it) is replaced by a `502`, so the token never reaches the room.
+- A connection opened during one run or call carries nothing once that run or call is over.
+- Its certificates carry key identifiers, so strict checks (Python 3.13's default) accept them. A host's certificate
+  lasts 30 days and is made again a day before it ends; an older authority without key identifiers is replaced.
 - It logs per request: app, part, call, method, host, path, status and size. Never queries, bodies or headers.
 
 ## Installing, updating, removing
@@ -105,9 +110,15 @@ App rooms get their own, which reads inside https:
 
 ## Tools and the gate
 
-- The model sees an app's tools as `mcp__<install id>__<tool>`, with an `account` argument (the account labels) when
-  the app has accounts. Left out: a paused app, a held tool, and a tool that changes things when no account is in
-  `ask`.
+- The model sees an app's tools as `mcp__<install id>__<tool>` (a long name is cut and ends in a short hash, so it fits
+  64 characters and still names one tool), in the same function shape as other tool servers' tools, with an
+  `account` argument (the account labels; `june_account` when the tool has an `account` of its own) when the app has
+  accounts. Labels are unique in an app, and account ids are never used again, so an old card can't reach a newer
+  account. Left out: a paused app, a held tool, and a tool that changes things when no account is in `ask`.
+- Just before a call runs, after its card waited or not, the app is checked again: paused, removed, the tool held, the
+  account gone or set to read only, and it doesn't run.
+- In a Desk task, a call that needs Face ID or spends money goes on a card of its own, so its tier and cost are
+  signed.
 - A call is `app.read`, `app.change` or `app.spend`, or `message.send` for a tool that sends as the owner. The target
   is `<install id>/<tool>@<account id>`. No autonomy group covers them, and only a grant lifts an `ask`.
   `app.change` is tier `tap` with an `undo`, `auth` without; `app.spend` is `auth` with its money argument as the

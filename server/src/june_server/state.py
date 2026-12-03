@@ -2165,6 +2165,8 @@ class State:
             return self._not_done(decision.reason)
 
         async def run(approval: str | None) -> tuple[bool, str]:
+            if changed := self.packages.still(prepared):  # since it was checked, or while its card waited
+                return False, f"That didn't happen: {changed}."
             hand = hands.app_call(self.packages.runtime, prepared.record, prepared.manifest, prepared.account, prepared.tool, prepared.arguments)
             try:
                 sent, failed = await self.gate.do(decision, hand, target=prepared.target, approval=approval, cost=prepared.cost)
@@ -2180,7 +2182,9 @@ class State:
             )
 
         if decision.needs_approval:
-            if approver is not None:
+            # A Desk approval is signed at the tier of its kind; one that needs Face ID (no undo, a read that carries
+            # words out) or that spends goes on a card of its own, which carries its tier and its cost.
+            if approver is not None and prepared.tier is None and not prepared.cost:
                 answer = await approver(
                     f"{prepared.record.name}: {prepared.tool.name} {prepared.shown}", f"Use {prepared.tool.name} in {prepared.record.name}",
                     explain=f"Calls {prepared.tool.name} in the {prepared.record.name} app with these arguments. It only happens if you approve.",

@@ -176,12 +176,12 @@ def test_tools_pass_the_gate_by_class_and_mode(tmp_path):
         install_id = await rig.install(write_app(tmp_path / "library"))
         account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
         rig.packages.put_key(install_id, account, REAL_TOKEN)
-        read_only = {tool["name"] for tool in rig.packages.definitions()}
+        read_only = {tool["function"]["name"] for tool in rig.packages.definitions()}
         refused = rig.packages.prepare(f"mcp__{install_id}__renew_loan", {"account": "Home", "loan_id": "L1"}, None)
         record = rig.packages.store.get(install_id)
         record.account(account).mode = "ask"
         rig.packages.store.save(record)
-        asking = {tool["name"] for tool in rig.packages.definitions()}
+        asking = {tool["function"]["name"] for tool in rig.packages.definitions()}
         read = rig.packages.prepare(f"mcp__{install_id}__list_loans", {"account": "Home"}, None)
         change = rig.packages.prepare(f"mcp__{install_id}__renew_loan", {"account": "Home", "loan_id": "L1"}, None)
         spend = rig.packages.prepare(f"mcp__{install_id}__pay_fine", {"account": "Home", "fine_id": "F1", "amount": "2.40"}, None)
@@ -242,3 +242,60 @@ def test_a_paused_app_runs_nothing_and_offers_no_tools(tmp_path):
     assert outs == [] and tools == [] and rig.site.seen == []
     assert rig.packages.prepare(f"mcp__{install_id}__list_loans", {}, None) == "Library is paused."
 
+
+
+def test_account_labels_stay_unique_and_ids_are_never_used_again(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        first = rig.packages.add_account(install_id, "card")["account"]
+        allowing = rig.packages.add_account(install_id, "card", allow_changes=True)
+        rig.packages.remove_account(install_id, allowing["account"]["id"])
+        third = rig.packages.add_account(install_id, "card")["account"]
+        old_card = await rig.approve(allowing["proposal"].id)  # signed for the removed account: it reaches no other
+        try:
+            rig.packages.patch_account(install_id, third["id"], {"label": first["label"]})
+            renamed = None
+        except ApiError as error:
+            renamed = error
+        return install_id, first, allowing["account"], third, old_card, renamed
+
+    install_id, first, second, third, old_card, renamed = play(scenario)
+    assert (first["label"], second["label"]) == ("Library card", "Library card 2")
+    assert third["id"] == "card-3" and third["label"] == "Library card 2"
+    assert old_card == "failed: That account is gone."
+    assert rig.packages.store.get(install_id).account("card-3").mode == "read_only"
+    assert renamed is not None and renamed.status == 409
+
+
+def test_a_call_checks_the_app_again_just_before_it_runs(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, account, REAL_TOKEN)
+        record = rig.packages.store.get(install_id)
+        record.account(account).mode = "ask"
+        rig.packages.store.save(record)
+        change = rig.packages.prepare(f"mcp__{install_id}__renew_loan", {"account": "Home", "loan_id": "L1"}, None)
+        before = rig.packages.still(change)
+        rig.packages.patch_account(install_id, account, {"mode": "read_only"})  # while its card waits
+        after = rig.packages.still(change)
+        rig.packages.patch(install_id, {"paused": True})
+        return before, after, rig.packages.still(change)
+
+    before, after, paused = play(scenario)
+    assert before == "" and after == "Library is set to read only now" and paused == "Library is paused"
+
+
+def test_long_tool_names_and_a_tools_own_account_argument(tmp_path):
+    from june_server.app_packages.packages import model_name, selector
+
+    long = "find_every_loan_and_hold_on_every_card_in_the_house_today"
+    name = model_name("app_0a1b2c3d", long)
+    assert len(name) <= 64 and name != model_name("app_0a1b2c3d", long[:-1] + "x")
+    assert model_name("app_0a1b2c3d", "list_loans") == "mcp__app_0a1b2c3d__list_loans"
+    assert selector({"properties": {"query": {}}}) == "account"
+    assert selector({"properties": {"account": {"type": "string"}}}) == "june_account"

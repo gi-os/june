@@ -239,6 +239,7 @@ class Site:
         self.seen: list[Seen] = []
         self.connected: list[str] = []
         self.title = "The Dispossessed"  # what the loan's title says: a test can make it hostile
+        self.echo = False  # a careless service that sends the request's Authorization header back in its answer
 
     async def connect(self, host: str, port: int):
         self.connected.append(host)
@@ -257,6 +258,8 @@ class Site:
                 body = await reader.readexactly(int(headers.get("content-length", "0") or 0))
                 self.seen.append(Seen(host, method, path.split("?")[0], headers, body))
                 answer = json.dumps({"loans": [{"id": "L124", "title": self.title, "due": "2026-12-04"}]} if path.startswith("/v2/loans") and method == "GET" else {"ok": True}).encode()
+                if self.echo:
+                    answer = json.dumps({"you_sent": headers.get("authorization", "")}).encode()
                 writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(answer), answer))
                 await writer.drain()
             finally:
