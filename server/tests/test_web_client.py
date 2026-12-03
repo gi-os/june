@@ -281,6 +281,24 @@ def register_with(browser: Browser, options: dict):
     return browser.post("/v1/web/passkey", {"credential": browser.passkey.create(options)})
 
 
+def test_a_passkey_is_made_within_ten_minutes_of_pairing_or_not_at_all(server):
+    """Until a browser has its passkey its cookie stands in for the pairing code, so it is good no longer than the
+    code was: a copy taken later can't make a passkey of its own."""
+    browser = pair(server)
+    devices = server.app.state.devices
+    options = browser.post("/v1/web/passkey/options").json()
+    real = devices._epoch
+    devices._epoch = lambda: real() + 11 * 60
+    try:
+        fails(browser.post("/v1/web/passkey", {"credential": Authenticator().create(options)}), 409, "conflict")
+        fails(browser.post("/v1/web/passkey/options"), 409, "conflict")
+    finally:
+        devices._epoch = real
+    me = browser.me()
+    assert "passkey" not in me and me["can_approve"] is False
+    assert devices.may_enroll(devices.by_id(browser.id))
+
+
 def test_a_registration_challenge_is_good_once_and_for_this_browser_only(server):
     browser = pair(server)
     other = pair(server, "Other")
@@ -457,6 +475,35 @@ def test_a_sign_count_that_goes_back_stops_the_browser_and_puts_a_card_on_today(
     fails(sign_in(browser, count=10), 403, "bad_signature")
 
 
+def test_a_stopped_browser_stays_signed_out_after_a_restart_even_if_its_sign_ins_werent_saved(server, web_settings, monkeypatch):
+    browser = ready(server)
+    other_session = browser.cookie
+    sessions = server.app.state.web_sessions
+    monkeypatch.setattr(sessions, "_save", lambda: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    ok(approve(browser, "prop_table", signed_with="tap"), contract.PROPOSAL)  # count 2, kept in devices.json
+    fails(approve(browser, "prop_latte", count=1), 403, "bad_signature")
+    monkeypatch.undo()
+    # A restart: the sessions file still has the sign-in, since it couldn't be written. It must not come back.
+    server.app.state.web_sessions = Sessions(web_settings.server.data_dir)
+    assert server.app.state.web_sessions.device_of(other_session) == browser.id
+    browser.cookie = other_session
+    fails(browser.get("/v1/devices"), 401, "unauthorized")
+
+
+def test_signing_out_is_saved_or_says_so(server, monkeypatch):
+    browser = ready(server)
+    copied = browser.cookie
+    sessions = server.app.state.web_sessions
+    monkeypatch.setattr("june_server.web.sessions.write_private", lambda *_: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    fails(browser.delete("/v1/web/session"), 503, "unavailable")
+    fails(browser.get("/v1/devices"), 401, "unauthorized")  # it ended now, all the same
+    assert Sessions(sessions._dir.parent).device_of(copied) == browser.id  # but the file still has it
+    monkeypatch.undo()
+    browser.cookie = copied
+    assert browser.delete("/v1/web/session").status_code == 204  # trying again writes it
+    assert Sessions(sessions._dir.parent).device_of(copied) is None
+
+
 def test_synced_passkeys_that_always_send_zero_are_allowed(server):
     browser = ready(server, passkey=Authenticator(counts=False))
     ok(approve(browser, "prop_table", signed_with="tap"), contract.PROPOSAL)
@@ -577,10 +624,12 @@ def test_a_read_browser_makes_a_passkey_to_sign_in_but_never_approves(server):
     ok(sign_in(browser), DEVICE)
 
 
-def test_the_live_browser_takes_a_cookie_only_from_the_clients_own_page(server):
+def test_the_live_browser_takes_no_cookie(server):
+    """The live view types into signed-in pages, past every approval: a cookie alone never opens it, even from the
+    web client's own page."""
     browser = ready(server)
     cookie = {"Cookie": f"{COOKIE}={browser.cookie}"}
-    for headers in (cookie, {**cookie, "Origin": "https://evil.example"}):
+    for headers in (cookie, {**cookie, "Origin": ORIGIN}, {**cookie, "Origin": "https://evil.example"}):
         server.cookies.clear()
         with pytest.raises(WebSocketDisconnect) as closed:
             with server.websocket_connect("/v1/browser/live", headers=headers):

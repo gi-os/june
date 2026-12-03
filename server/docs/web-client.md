@@ -6,7 +6,7 @@ A browser on Windows, Linux, Android or a Mac can be a device of its own: June s
 
 1. Give June an `https` address the browser trusts. On a tailnet that is `tailscale serve` (see [deploy.md](deploy.md)): `tailscale serve --bg 8787`, then `public_url = "https://<home-server>.<tailnet>.ts.net"` under `[server]`, and restart June.
 2. On the server, run `june pair`. Open the link it shows and choose **Use June in this browser**, or open `https://<home-server>.<tailnet>.ts.net/web/` and type the code.
-3. Name the browser and choose **Pair**. Then **Create passkey**: the browser asks for your fingerprint, face or PIN.
+3. Name the browser and choose **Pair**. Then **Create passkey**: the browser asks for your fingerprint, face or PIN. Do it within ten minutes of pairing: until it has a passkey, the browser's cookie stands in for the code, so it lasts no longer than the code would. After that, choose **Cancel** and pair again. **Cancel** is also the way out if your password manager already has a passkey for June: then sign in with that one.
 4. If a phone that signs is already paired, it gets a card, **Let … approve**. Check that the passkey number on the card matches the one under Devices in the browser, and approve it with Face ID. Until then the browser can read and chat but not approve.
 
 To come back after signing out, or from another computer that has the same passkey (see below), choose **Sign in with a passkey**.
@@ -32,15 +32,16 @@ A passkey kept in a password manager that syncs (iCloud Keychain, Google Passwor
 ## The session
 
 - The browser holds no token. It holds a cookie, `__Host-june`: `Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`. June keeps only a hash of it, in `<data_dir>/web/sessions.json`.
-- A sign-in lasts 30 days, and ends after 7 days unused, on **Sign out**, or at once when the browser is unpaired (from Devices on any device, or `june devices revoke`).
+- A sign-in lasts 30 days, and ends after 7 days unused, on **Sign out**, or at once when the browser is unpaired (from Devices on any device, or `june devices revoke`). If June can't save a sign-out, it says so, and trying again saves it: a copy of the cookie never comes back after a restart.
 - **A copied cookie can't approve.** It can read and chat as that browser. Every approval needs a passkey answer over the exact proposal, which only the authenticator makes.
-- Every request with the cookie that isn't a `GET` needs `X-June: 1` and the web client's own `Origin`, else `403`. June sends no CORS headers, so no other site can read its answers. The live browser view takes the cookie only from the web client's own page.
+- Every request with the cookie that isn't a `GET` needs `X-June: 1` and the web client's own `Origin`, else `403`. June sends no CORS headers, so no other site can read its answers.
+- **The live view of June's browser takes no cookie.** It types into signed-in pages, past every approval, so a copied cookie must not open it. It stays on devices with a token until the web client asks for the passkey to open it.
 
 ## What it doesn't do yet
 
 - Approvals are `once`: the web client doesn't offer grants (`task`, `until`) yet. The server takes them, signed the same way.
 - Side threads, queue and steer (contract 0.11) aren't in its chat yet; it uses the one long conversation.
-- No pushes, no phone tasks and no calls: those stay on the phone. No live browser view on screen yet, though the socket takes a signed-in browser.
+- No pushes, no phone tasks and no calls: those stay on the phone. No live view of June's browser: it will need the passkey to open, not only the cookie.
 
 ## Where it is
 

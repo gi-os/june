@@ -81,12 +81,6 @@ def from_the_client(connection: HTTPConnection) -> bool:
     )
 
 
-def from_the_client_socket(connection: HTTPConnection) -> bool:
-    """A WebSocket handshake from the web client's own page: its ``Origin``. (A browser can't add ``X-June`` to one.)"""
-    found = place(connection)
-    return found is not None and connection.headers.get("origin") == found.origin
-
-
 def same_site(connection: HTTPConnection, method: str | None = None) -> None:
     """``403 forbidden`` for a request that isn't a ``GET`` and didn't come from the web client itself."""
     if (method or getattr(connection, "method", "GET")) in ("GET", "HEAD"):
@@ -111,13 +105,16 @@ def web_device(connection: HTTPConnection) -> dict | None:
     found = None
     sessions = getattr(connection.app.state, "web_sessions", None)
     if sessions is not None:
-        device_id = sessions.device_of(value)
-        if device_id:
+        session = sessions.session(value)
+        if session:
+            device_id, started = session
             devices = connection.app.state.devices
             found = devices.by_id(device_id)
             if found is None or found.get("client") != "web":
                 sessions.end_device(device_id)
                 found = None
+            elif started < float(found.get("sessions_after") or 0):
+                found = None  # signed out with the device (its passkey was stopped), whatever the sessions file says
             else:
                 devices.seen_id(device_id)
     connection.state.web_device = found

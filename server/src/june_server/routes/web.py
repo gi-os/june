@@ -8,6 +8,7 @@ again, and two of them need no sign-in at all. Every one that isn't a ``GET`` mu
 
 from fastapi import APIRouter, Request, Response
 
+from ..devices import TOO_LATE
 from ..errors import ApiError
 from ..intents import b64url
 from ..models import Device, PasskeyBody, SessionBody
@@ -31,9 +32,11 @@ def passkey_options(request: Request) -> dict:
     """Options for ``navigator.credentials.create()``: this browser's one passkey."""
     device = access.signed_in(request)
     where = access.needs_place(request)
+    registry, sessions = request.app.state.devices, _sessions(request)
     if device.get("passkey"):
         raise ApiError(409, "conflict", "This browser already has a passkey.")
-    registry, sessions = request.app.state.devices, _sessions(request)
+    if not registry.may_enroll(device):
+        raise ApiError(409, "conflict", TOO_LATE)
     name = device.get("device_name") or "Browser"
     taken = [record["passkey"] for record in registry.records() if record.get("passkey")]
     return {
@@ -59,8 +62,11 @@ def passkey(body: PasskeyBody, request: Request) -> Device:
 
     device = access.signed_in(request)
     where = access.needs_place(request)
+    registry = request.app.state.devices
     if device.get("passkey"):
         raise ApiError(409, "conflict", "This browser already has a passkey.")
+    if not registry.may_enroll(device):
+        raise ApiError(409, "conflict", TOO_LATE)
     response = body.credential.get("response") if isinstance(body.credential, dict) else None
     try:
         raw = webauthn.unb64url((response or {}).get("clientDataJSON"))
@@ -73,7 +79,6 @@ def passkey(body: PasskeyBody, request: Request) -> Device:
         made = webauthn.check_registration(body.credential, challenge=challenge, origin=where.origin, rp_id=where.rp_id)
     except webauthn.Refused as problem:
         raise refusal(problem) from None
-    registry = request.app.state.devices
     record = registry.set_passkey(device["id"], made.kept())
     if record["scope"] == "app" and not record["let_in"]:
         signing.ask_to_let_in(request.app.state.june.proposals, registry, record)
@@ -131,7 +136,8 @@ def sign_in(body: SessionBody, request: Request, response: Response) -> Device:
 
 @router.delete("/session", status_code=204, response_class=Response)
 def sign_out(request: Request) -> Response:
-    """Sign this browser out. It stays paired; ``DELETE /pair`` unpairs it."""
+    """Sign this browser out. It stays paired; ``DELETE /pair`` unpairs it. ``503`` if that couldn't be saved: the
+    cookie stops working now either way, and trying again saves it."""
     value = access.cookie(request)
     if value:
         access.same_site(request)

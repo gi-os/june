@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from ..errors import ApiError
 from ..home import write_private
 from .webauthn import new_challenge
 
@@ -46,6 +47,7 @@ class Sessions:
         self._epoch = epoch
         self._lock = threading.RLock()
         self._sessions: dict[str, dict] = {}
+        self._unsaved = False  # a change the file doesn't have yet (a write failed)
         self._challenges: dict[tuple[str, str], tuple[str | None, float]] = {}  # (purpose, value) -> (device, until)
         try:
             found = json.loads(self._path.read_text(encoding="utf-8"))
@@ -58,6 +60,7 @@ class Sessions:
 
     def _save(self) -> None:
         write_private(self._path, json.dumps(self._sessions, indent=2))
+        self._unsaved = False
 
     # -- sessions --
 
@@ -76,6 +79,11 @@ class Sessions:
 
     def device_of(self, value: str | None) -> str | None:
         """The device a cookie belongs to, or None when it is unknown or ran out. Notes that it was used."""
+        found = self.session(value)
+        return found[0] if found else None
+
+    def session(self, value: str | None) -> tuple[str, float] | None:
+        """The device a cookie belongs to and when it signed in, or None when it is unknown or ran out."""
         if not value or len(value) > 200:
             return None
         key, now = _digest(value), self._epoch()
@@ -90,15 +98,22 @@ class Sessions:
             if now - float(found.get("used", 0)) >= USED_EVERY:
                 found["used"] = now
                 self._try_save()
-            return str(found.get("device_id") or "") or None
+            device_id = str(found.get("device_id") or "")
+            return (device_id, float(found.get("started", 0))) if device_id else None
 
     def end(self, value: str | None) -> None:
-        """Sign this browser out."""
+        """Sign this browser out. It ends now; ``ApiError`` (503) if that couldn't be written down, since a copy of the
+        cookie would work again after a restart. Trying again writes it."""
         if not value:
             return
         with self._lock:
-            if self._sessions.pop(_digest(value), None) is not None:
-                self._try_save()
+            gone = self._sessions.pop(_digest(value), None) is not None
+            if gone or self._unsaved:
+                try:
+                    self._save()
+                except OSError:
+                    self._unsaved = True
+                    raise ApiError(503, "unavailable", "June couldn't save that you signed out. Try again.") from None
 
     def end_device(self, device_id: str) -> None:
         """Every sign-in of a device, gone (it was unpaired)."""
@@ -118,6 +133,7 @@ class Sessions:
         try:
             self._save()
         except OSError as problem:
+            self._unsaved = True
             log.warning("Couldn't save the browser sign-ins: %s", problem.strerror)
 
     # -- challenges --

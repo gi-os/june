@@ -60,6 +60,10 @@ log = logging.getLogger("june.pairing")
 
 WINDOW_FILE = "pairing.json"
 WINDOW_SECONDS = 10 * 60  # how long `june pair` leaves pairing open
+# How long after pairing a browser may make its passkey. Until then its cookie stands in for the code, so it is good
+# for no longer than the code was: a copy of it taken later can't make a passkey of its own (contract 0.11).
+ENROLL_SECONDS = WINDOW_SECONDS
+TOO_LATE = "This browser paired too long ago to make its passkey now. Unpair it and pair it again."
 MAX_WRONG_PER_ADDRESS = 5
 MAX_WRONG_IN_WINDOW = 20
 PAUSE_SECONDS = 60
@@ -181,6 +185,7 @@ def _public(record: dict) -> dict:
         "waiting_on": record.get("waiting_on"),
         "client": record.get("client"),  # None: an iPhone (or a program); "web": a browser
         "passkey": dict(record["passkey"]) if record.get("passkey") else None,
+        "sessions_after": record.get("sessions_after"),
     }
 
 
@@ -553,15 +558,26 @@ class Devices:
     def _by_id(self, device_id: str) -> dict | None:
         return next((record for record in self._devices.values() if record["id"] == device_id), None)
 
+    def may_enroll(self, record: dict) -> bool:
+        """Whether a browser may still make its passkey: no more than ``ENROLL_SECONDS`` after it paired."""
+        try:
+            paired = dt.datetime.fromisoformat(str(record.get("paired_at"))).timestamp()
+        except ValueError:
+            return False
+        return self._epoch() - paired <= ENROLL_SECONDS
+
     def set_passkey(self, device_id: str, passkey: dict) -> dict:
         """A browser's one passkey. Like keys sent with ``PUT /devices/keys``: it may approve at once only when no other
-        device signs; otherwise it waits to be let in. A second passkey, or one another browser has, is ``409``."""
+        device signs; otherwise it waits to be let in. A second passkey, or one another browser has, is ``409``, and
+        so is one made more than ``ENROLL_SECONDS`` after pairing."""
         with self._changing():
             found = self._by_id(device_id)
             if found is None or not is_web(found):
                 raise ApiError(401, "unauthorized", "Sign in again")
             if found.get("passkey"):
                 raise ApiError(409, "conflict", "This browser already has a passkey.")
+            if not self.may_enroll(found):
+                raise ApiError(409, "conflict", TOO_LATE)
             if any((record.get("passkey") or {}).get("credential_id") == passkey["credential_id"] for record in self._devices.values()):
                 raise ApiError(409, "conflict", "That passkey is already in use. Sign in with it instead.")
             others_sign = bool(self._signers())  # before its own passkey is set, or it would count itself
@@ -609,6 +625,9 @@ class Devices:
             if found is None or not found.get("passkey"):
                 return None
             found["passkey"]["stopped"] = True
+            # Its sign-ins end with the same write: none comes back after a restart, even if the sessions file
+            # couldn't be saved.
+            found["sessions_after"] = self._epoch()
             self._save()
             return _public(found)
 

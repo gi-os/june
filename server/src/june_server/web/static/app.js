@@ -58,6 +58,11 @@ function signedOut() {
   welcome();
 }
 
+// A look-only browser (scope read) reads, and may only sign out or unpair itself.
+function canWrite() {
+  return Boolean(me && me.scope === "app");
+}
+
 function showBanner() {
   let text = "";
   if (!me) text = "";
@@ -159,15 +164,33 @@ function makePasskey() {
   top.hidden = true;
   const make = button("Create passkey", (event) => busy(event.currentTarget, async () => {
     const options = await post("web/passkey/options");
-    const credential = await passkey.create(options);
+    let credential;
+    try {
+      credential = await passkey.create(options);
+    } catch (problem) {
+      // The password manager already holds a passkey for June: sign in with that one instead.
+      if (problem && problem.name === "InvalidStateError") throw new Error("You already have a passkey for June here. Choose Cancel, then Sign in.");
+      throw problem;
+    }
     me = await post("web/passkey", { credential });
     say("Passkey created.");
     go("today");
   }, say));
+  // Leave the unfinished pairing: unpair it, so no browser is left half paired, and go back to Pair and Sign in.
+  const cancel = button("Cancel", (event) => busy(event.currentTarget, async () => {
+    await del("pair");
+    passkey.forgetId();
+    signedOut();
+  }, say), { class: "quiet" });
   const why = me && me.scope === "read"
     ? "You use it to sign in again on this browser."
     : "You use it to sign in again and to approve what June asks.";
-  screen("Create a passkey", h("p", {}, why), make, h("p", { class: "muted" }, "Your device asks for your fingerprint, face or PIN."));
+  screen(
+    "Create a passkey",
+    h("p", {}, why),
+    h("div", { class: "actions" }, make, cancel),
+    h("p", { class: "muted" }, "Your device asks for your fingerprint, face or PIN. Already have a passkey for June? Choose Cancel, then Sign in."),
+  );
 }
 
 // --- the screens ---
@@ -222,7 +245,7 @@ function card(item) {
   const actions = (item.actions || []).map((action) => {
     if (action.kind === "approve") return h("a", { href: `#approvals/${encodeURIComponent(action.target)}`, class: "action" }, action.label);
     if (action.kind === "link") return safeLink(action.target, action.label);
-    if (action.kind === "server") {
+    if (action.kind === "server" && canWrite()) {
       return button(action.label, (event) => busy(event.currentTarget, async () => {
         await post(`cards/${encodeURIComponent(item.id)}/actions/${encodeURIComponent(action.id)}`);
         await today();
@@ -253,25 +276,43 @@ async function chat() {
     return;
   }
   const list = h("ol", { class: "messages", "aria-live": "polite" }, messages.map(message));
+  if (!canWrite()) {
+    screen("Chat", list, h("p", { class: "muted" }, "This browser can only look."));
+    list.lastElementChild?.scrollIntoView({ block: "end" });
+    return;
+  }
   const field = h("textarea", { id: "say", rows: "2", required: true, "aria-label": "Message" });
   const sendButton = h("button", { type: "submit" }, "Send");
   const form = h("form", { class: "composer" }, field, sendButton);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (sendButton.disabled) return; // one message at a time: the next one waits in the box
     const text = field.value.trim();
     if (!text) return;
+    const mine = message({ role: "you", text });
+    const reply = message({ role: "june", text: "" });
+    const body = reply.querySelector(".text");
+    let started = false;
     busy(sendButton, async () => {
-      list.append(message({ role: "you", text }));
+      list.append(mine, reply);
       field.value = "";
-      const reply = message({ role: "june", text: "" });
-      list.append(reply);
-      const body = reply.querySelector(".text");
-      for await (const { event: name, data } of events("chat/messages", { text })) {
-        if (name === "delta") body.textContent += data.text || "";
-        else if (name === "proposal") reply.append(h("a", { href: `#approvals/${encodeURIComponent(data.id)}`, class: "action" }, data.title || "Review"));
-        else if (name === "done") body.textContent = data.text || body.textContent;
-        else if (name === "error") throw new Error(data.message || "June couldn't answer.");
-        reply.scrollIntoView({ block: "end" });
+      try {
+        for await (const { event: name, data } of events("chat/messages", { text })) {
+          started = true;
+          if (name === "delta") body.textContent += data.text || "";
+          else if (name === "proposal") reply.append(h("a", { href: `#approvals/${encodeURIComponent(data.id)}`, class: "action" }, data.title || "Review"));
+          else if (name === "done") body.textContent = data.text || body.textContent;
+          else if (name === "error") throw new Error(data.message || "June couldn't answer.");
+          reply.scrollIntoView({ block: "end" });
+        }
+      } catch (problem) {
+        if (!started) {
+          // June never got it: take it off the screen and give the words back.
+          mine.remove();
+          reply.remove();
+          if (!field.value) field.value = text;
+        }
+        throw problem;
       }
     }, say);
   });
@@ -348,7 +389,7 @@ function proposalCard(proposal) {
   const item = h("li", { class: "card", id: `p-${proposal.id}` });
   const status = h("p", { class: "status", role: "status" }, STATUS[proposal.status] || "");
   const actions = h("div", { class: "actions" });
-  if (proposal.status === "waiting") {
+  if (proposal.status === "waiting" && canWrite()) {
     const review = button("Show details", (event) => {
       const control = event.currentTarget;
       busy(control, async () => {
@@ -459,7 +500,7 @@ function deviceCard(device) {
       passkey.forgetId();
       signedOut();
     }, say), { class: "danger" })
-    : button("Unpair", (event) => busy(event.currentTarget, async () => {
+    : !canWrite() ? null : button("Unpair", (event) => busy(event.currentTarget, async () => {
       if (!confirm(`Unpair ${device.name}?`)) return;
       await del(`devices/${encodeURIComponent(device.id)}`);
       await devices();
@@ -469,7 +510,7 @@ function deviceCard(device) {
     h("p", { class: "tag" }, device.this_device ? `${kind} · This browser` : kind),
     h("h2", {}, device.name),
     h("p", { class: "body" }, lines.join(" · ")),
-    h("div", { class: "actions" }, remove),
+    remove ? h("div", { class: "actions" }, remove) : null,
   );
 }
 
