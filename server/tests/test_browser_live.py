@@ -167,39 +167,64 @@ class FakeCdp:
 
 
 class FakeContext:
-    def __init__(self, cdp) -> None:
-        self.cdp = cdp
+    """A fresh CDP session each time, like Playwright's."""
+
+    def __init__(self) -> None:
+        self.sessions: list[FakeCdp] = []
 
     async def new_cdp_session(self, page):
-        return self.cdp
+        self.sessions.append(FakeCdp())
+        await asyncio.sleep(0.01)  # a real one takes a moment: room for another start to overlap
+        return self.sessions[-1]
 
 
-def test_frames_are_paced_by_when_each_is_acknowledged(tmp_path, monkeypatch):
+def capturing(context: FakeContext) -> list[FakeCdp]:
+    methods = lambda session: [method for method, _, _ in session.sent]  # noqa: E731
+    return [s for s in context.sessions if "Page.startScreencast" in methods(s) and "Page.stopScreencast" not in methods(s)]
+
+
+def test_frames_are_acknowledged_at_once_and_paced_on_the_way_out(tmp_path, monkeypatch):
     monkeypatch.setattr(browser_module, "FRAME_GAP", 0.1)
 
     async def scenario():
-        cdp = FakeCdp()
+        context = FakeContext()
         backend = PlaywrightBackend(tmp_path)
-        backend._context, backend._page, frames = FakeContext(cdp), object(), []
+        backend._context, backend._page, frames = context, object(), []
         backend._on_frame = lambda image, width, height: frames.append(image)
-        backend.pace(False)
         await backend.watch(True)
-        start = time.monotonic()
-        for number in range(4):  # a burst: each acknowledgement must wait its turn
+        cdp = context.sessions[-1]
+        cdp.handlers["Page.screencastFrame"]({"sessionId": 0, "data": "f0", "metadata": {}})
+        await asyncio.sleep(0.01)  # the first goes out at once
+        for number in range(1, 4):  # then a burst, as a spinner makes
             cdp.handlers["Page.screencastFrame"]({"sessionId": number, "data": f"f{number}", "metadata": {}})
-        await asyncio.sleep(0.05)
-        early = [sent for sent in cdp.sent if sent[0] == "Page.screencastFrameAck"]
-        await asyncio.sleep(0.4)
-        acks = [when - start for method, _, when in cdp.sent if method == "Page.screencastFrameAck"]
+        await asyncio.sleep(0.02)
+        early, acks = list(frames), [m for m, _, _ in cdp.sent if m == "Page.screencastFrameAck"]
+        await asyncio.sleep(0.2)
         await backend.sharpen(True)
-        return frames, len(early), acks, cdp.sent
+        return early, len(acks), list(frames), [params["quality"] for s in context.sessions for m, params, _ in s.sent if m == "Page.startScreencast"]
 
-    frames, early, acks, sent = asyncio.run(scenario())
-    assert frames == ["f0", "f1", "f2", "f3"]  # every frame goes to the viewers at once
-    assert early == 1 and len(acks) == 4
-    assert all(later - earlier >= 0.08 for earlier, later in zip(acks, acks[1:]))  # about ten a second
-    starts = [params["quality"] for method, params, _ in sent if method == "Page.startScreencast"]
+    early, acked, frames, starts = asyncio.run(scenario())
+    assert acked == 4  # Chromium never waits on us, so it never drops a frame
+    assert early == ["f0"] and frames == ["f0", "f3"]  # then the newest, a frame gap later: never a stale one, never none
     assert starts == [60, 80]  # sharper once June needs you or you have it: the screencast starts again
+
+
+def test_overlapping_restarts_leave_one_capture_and_none_after_the_last_viewer(tmp_path):
+    async def scenario():
+        context = FakeContext()
+        backend = PlaywrightBackend(tmp_path)
+        backend._context, backend._page, backend._on_frame = context, object(), lambda *frame: None
+        await backend.watch(True)
+        # A navigation and a change of quality restart it at the same moment, and the last viewer leaves.
+        await asyncio.gather(backend._screencast(True), backend.sharpen(True), backend._screencast(True))
+        during = len(capturing(context))
+        restart = asyncio.ensure_future(backend._screencast(True))  # a navigation that lands as the viewer leaves
+        await backend.watch(False)
+        await restart
+        return during, len(capturing(context))
+
+    during, after = asyncio.run(scenario())
+    assert (during, after) == (1, 0)
 
 
 def _chromium() -> bool:
@@ -237,6 +262,7 @@ def test_a_real_screencast_is_capped_and_a_real_drag_moves_a_slider(tmp_path):
                 await backend.watch(True)  # a spinner alone sends about sixty frames a second
                 await asyncio.sleep(2.0)
                 still, frames[:] = len(frames), []
+                began = time.monotonic()
                 await backend.pointer("down", 120, 120)
                 backend.pace(True)
                 for step in range(1, 41):  # two seconds of finger at twenty moves a second
@@ -244,14 +270,20 @@ def test_a_real_screencast_is_capped_and_a_real_drag_moves_a_slider(tmp_path):
                     await asyncio.sleep(0.05)
                 await backend.pointer("up", 320, 121)
                 backend.pace(False)
-                pressed = len(frames)
+                pressed, held = len(frames), time.monotonic() - began
+                # The spinner stops and the page changes once more: that last picture must go out, though nothing moves after.
+                stopped = time.monotonic()
+                await tab.evaluate("document.getElementById('spin').style.animation = 'none'; document.body.style.background = '#fc0'")
+                await asyncio.sleep(0.6)
+                last = frames[-1]
                 await backend.watch(False)
                 left = await tab.evaluate("document.getElementById('knob').offsetLeft")
-                return still, pressed, left, await tab.title()
+                return still, (pressed, held), left, await tab.title(), last - stopped
             finally:
                 await chromium.close()
 
-    still, pressed, left, title = asyncio.run(scenario())
+    still, (pressed, held), left, title, last = asyncio.run(scenario())
     assert 5 <= still <= 2.0 / browser_module.FRAME_GAP + 3  # about ten a second, not sixty
-    assert still < pressed <= 2.6 / FRAME_GAP_PRESSED + 3  # about twenty while the finger is down
+    assert still < pressed <= held / FRAME_GAP_PRESSED + 3  # about twenty a second while the finger is down
     assert left == 300 and title == "released"  # the page got a real press, moves and release
+    assert last > 0  # the picture after the spinner stopped went out

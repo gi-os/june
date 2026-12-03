@@ -55,8 +55,9 @@ KEYS = {"Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLef
 POINTER = ("down", "move", "up")
 MOVE_GAP = 0.025  # moves closer together than this are dropped (about 40 a second); never a down or an up
 LET_GO_AFTER = 10.0  # a pointer held down with no message from you for this long is let go
-# Frames go out at most this often: about ten a second, twenty while your finger is down. A spinner alone would send
-# sixty, and a page that's still sends none.
+# Frames go out to the live view at most this often: about ten a second, twenty while your finger is down. A spinner
+# alone would send sixty, and a page that's still sends none. Chromium's own frames are acknowledged at once (it drops a
+# frame it can't send while it waits), and the newest one waits for its turn, so the last picture always goes out.
 FRAME_GAP = 0.1
 FRAME_GAP_PRESSED = 0.05
 QUALITY, QUALITY_YOURS = 60, 80  # JPEG quality; sharper while June needs you or you have the browser
@@ -257,7 +258,10 @@ class PlaywrightBackend(Backend):
         self._watching = False
         self._quality = QUALITY
         self._frame_gap = FRAME_GAP
-        self._last_ack = 0.0
+        self._latest: tuple[str, int, int] | None = None  # the newest frame, waiting for its turn to go out
+        self._sent_at = float("-inf")
+        self._sending: asyncio.TimerHandle | None = None
+        self._casting = asyncio.Lock()  # one screencast start or stop at a time
         self._on_frame = None
         self._on_page = None
         self._stopping = False
@@ -397,11 +401,20 @@ class PlaywrightBackend(Backend):
             self._on_page()
 
     async def _screencast(self, on: bool) -> None:
+        # A navigation, a change of quality and a new viewer can each start it again. One at a time, or two that overlap
+        # would leave a second capture running that nothing stops; and one that comes after the last viewer left starts nothing.
+        async with self._casting:
+            await self._cast(on and self._watching)
+
+    async def _cast(self, on: bool) -> None:
         if self._cdp is not None:
             with contextlib.suppress(Exception):
                 await self._cdp.send("Page.stopScreencast")
                 await self._cdp.detach()
             self._cdp = None
+        if self._sending is not None:
+            self._sending.cancel()
+            self._sending, self._latest = None, None
         if not on or self._page is None:
             return
         try:
@@ -416,16 +429,10 @@ class PlaywrightBackend(Backend):
                 await cdp.send("Page.screencastFrameAck", {"sessionId": session_id})
 
         def frame(event) -> None:
-            # Chromium sends the next frame only once this one is acknowledged: acknowledging no sooner than a frame gap
-            # after the last caps the rate, and the next frame is still fresh when it comes.
-            loop = asyncio.get_running_loop()
-            self._last_ack = at = max(loop.time(), self._last_ack + self._frame_gap)
-            loop.call_at(at, lambda: asyncio.ensure_future(ack(event["sessionId"])))
+            asyncio.ensure_future(ack(event["sessionId"]))  # at once: a frame Chromium can't send while it waits is lost
             meta = event.get("metadata") or {}
-            if self._on_frame:
-                width = int(meta.get("deviceWidth") or VIEWPORT[0])
-                height = int(meta.get("deviceHeight") or VIEWPORT[1])
-                self._on_frame(event["data"], width, height)
+            self._latest = (event["data"], int(meta.get("deviceWidth") or VIEWPORT[0]), int(meta.get("deviceHeight") or VIEWPORT[1]))
+            self._send_soon()
 
         cdp.on("Page.screencastFrame", frame)
         try:
@@ -433,6 +440,21 @@ class PlaywrightBackend(Backend):
         except Exception as problem:
             log.info("No live picture for now: %s", type(problem).__name__)
             self._cdp = None
+
+    def _send_soon(self) -> None:
+        """The newest frame goes out a frame gap after the last one sent, or now; one already waiting takes it."""
+        if self._sending is not None:
+            return
+        loop = asyncio.get_running_loop()
+        self._sending = loop.call_at(max(loop.time(), self._sent_at + self._frame_gap), self._send)
+
+    def _send(self) -> None:
+        self._sending = None
+        latest, self._latest = self._latest, None
+        if latest is None or not self._on_frame:
+            return
+        self._sent_at = asyncio.get_running_loop().time()
+        self._on_frame(*latest)
 
     async def watch(self, on: bool) -> None:
         self._watching = on
