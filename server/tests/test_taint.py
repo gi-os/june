@@ -565,3 +565,11 @@ def test_a_keycap_is_presentation_not_spelling():
     assert said_by_owner({"q": "routes 1\ufe0f\u20e3 and 2\ufe0f\u20e3 in Boston"}, owner)  # the keycaps as they typed them
     assert not said_by_owner({"q": "train routes 3 Boston"}, owner)  # a number they didn't write
     assert not said_by_owner({"q": "train\u20e3 routes"}, owner)  # a keycap moved onto a word
+
+
+
+def test_a_keycap_passes_only_on_the_word_the_owner_put_it_on():
+    owner = "Compare train routes 1\ufe0f\u20e3 and 2\ufe0f\u20e3 in Boston"
+    assert said_by_owner({"q": "train routes 1\ufe0f\u20e3"}, owner)  # a query that ends at a copied keycap
+    assert not said_by_owner({"q": "Boston\ufe0f\u20e3 train"}, owner)  # its marks moved onto another word
+    assert not said_by_owner({"q": "routes 1 and\ufe0f\u20e3 Boston"}, owner)  # or onto one in the middle

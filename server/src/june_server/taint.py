@@ -386,8 +386,9 @@ def said_by_owner(arguments: Any, words: str) -> bool:
     raw = words or ""
     typed = set(raw)
     said = unicodedata.normalize("NFKC", raw)
-    said_words, said_gaps = _scan(said)
+    said_words, said_gaps, said_decorations = _scan(said)
     tokens, typed_gaps = set(said_words), set(said_gaps)
+    decorated = {(word, decoration) for word, decoration in zip(said_words, said_decorations) if decoration}
     # An ellipsis between two words joins them into one token once it is three dots: each word on its own is theirs too.
     theirs = {norm(part) for word in tokens for part in (word, *_ELLIPSIS.split(word))}
     allowed = _SEPARATORS | {char for gap in typed_gaps for char in gap}
@@ -398,7 +399,9 @@ def said_by_owner(arguments: Any, words: str) -> bool:
             if unicodedata.normalize("NFKC", piece) != piece and not _typed(piece, raw):
                 return False
         plain = unicodedata.normalize("NFKC", text)
-        words_in, gaps_in = _scan(plain)
+        words_in, gaps_in, decorations_in = _scan(plain)
+        if any(decoration and (word, decoration) not in decorated for word, decoration in zip(words_in, decorations_in)):
+            return False  # a keycap or a variation selector only on a word the owner decorated that very way
         for word in words_in:
             if norm(word) and norm(word) not in theirs:
                 return False
@@ -414,16 +417,27 @@ def said_by_owner(arguments: Any, words: str) -> bool:
     return True
 
 
-def _scan(text: str) -> tuple[list[str], list[str]]:
-    """The words of ``text`` and what stands between them (one more than the words, as ``re.split`` gives). A word is
-    letters, digits and ``_@.:/+-``, with the spelling marks that follow them: a vowel sign or an accent is part of its
-    word's spelling (Python's ``\\w`` leaves many of them out). Presentation marks (a variation selector, an
-    enclosing keycap) and a mark with no letter before it stand between words."""
+def _scan(text: str) -> tuple[list[str], list[str], list[str]]:
+    """The words of ``text``, what stands between them (one more than the words, as ``re.split`` gives), and each
+    word's decoration. A word is letters, digits and ``_@.:/+-``, with the spelling marks that follow them: a vowel
+    sign or an accent is part of its word's spelling (Python's ``\\w`` leaves many of them out). The presentation
+    marks right after a word (a variation selector, an enclosing keycap) are its decoration, kept apart so the word
+    matches as plain and its decoration can be checked with the word it was on. A mark with no word before it stands
+    between words."""
     words: list[str] = []
     gaps: list[str] = []
-    word = gap = ""
+    decorations: list[str] = []
+    word = gap = decoration = ""
     for char in text:
-        if char.isalnum() or char in "_@.:/+-" or (word and _spelling_mark(char)):
+        if word and not decoration and _spelling_mark(char):
+            word += char
+        elif word and unicodedata.category(char).startswith("M"):  # a presentation mark on the word just read
+            decoration += char
+        elif char.isalnum() or char in "_@.:/+-":
+            if word and decoration:  # a word right after a decorated one starts afresh
+                words.append(word)
+                decorations.append(decoration)
+                word = decoration = ""
             if not word:
                 gaps.append(gap)
                 gap = ""
@@ -431,14 +445,16 @@ def _scan(text: str) -> tuple[list[str], list[str]]:
         else:
             if word:
                 words.append(word)
-                word = ""
+                decorations.append(decoration)
+                word = decoration = ""
             gap += char
     if word:
         words.append(word)
+        decorations.append(decoration)
         gaps.append("")
     else:
         gaps.append(gap)
-    return words, gaps
+    return words, gaps, decorations
 
 
 def _spelling_mark(char: str) -> bool:

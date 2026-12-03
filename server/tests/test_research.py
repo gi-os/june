@@ -613,9 +613,10 @@ def test_a_question_and_a_search_in_a_script_with_vowel_signs_are_the_owners(tmp
 
 
 
-def test_a_plain_number_search_from_a_question_with_keycaps_is_the_owners(tmp_path):
+@pytest.mark.parametrize("query", ["train routes 1 Boston", "train routes 1\ufe0f\u20e3"])  # plain, and ending at a copied keycap
+def test_a_plain_number_search_from_a_question_with_keycaps_is_the_owners(tmp_path, query):
     state = make_state(tmp_path)
-    brain = Scripted(call("search", query="train routes 1 Boston"), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
+    brain = Scripted(call("search", query=query), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
     run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "Compare train routes 1\ufe0f\u20e3 and 2\ufe0f\u20e3 in Boston")
     assert run.task.status == "done", steps(run)
     assert [entry["verdict"] for entry in audit(state, "browser.search") if entry["ev"] == "check"] == ["allow"]
