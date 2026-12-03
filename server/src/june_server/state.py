@@ -543,6 +543,8 @@ class State:
             wake(device_key)
 
     def _phone_task_failed(self, task: dict) -> None:
+        if task["kind"] == "reminder_done" and task["reminder"].get("external_id"):
+            self.importer.mark_open("reminders", task["reminder"]["external_id"])  # it wasn't ticked off there: it is open here too
         verb = {"reminder_add": "add", "reminder_done": "tick off", "reminder_remove": "remove"}.get(task["kind"], "do")
         self.record_change("other", f"Couldn't {verb} a reminder in Reminders", detail=f"{task['reminder']['title'][:80]}: {task.get('error', '')}"[:200], on_her_own=False)
 
@@ -1408,6 +1410,8 @@ class State:
         after outside text, including a reply of June's from before, it shows them which one on a card."""
         item, problem = self.agent_tools.find_reminder(args, frozenset(turn.get("withheld") or ()) | self.agent_tools._in_kept_spaces(frozenset(turn.get("withheld") or ())))
         if item is None:
+            if "More than one matches" in problem or "reminders called" in problem:
+                self.gate.taint(turn, "tool")  # reminder titles can be someone else's words (a shared list): they are in front of the model now
             return problem, None, None, None
         title = " ".join(item["title"].split())  # the whole title, spaces as one, is the target: a rule for it matches
         hand = hands.reminder_ticked(self.agent_tools, item)

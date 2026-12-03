@@ -54,6 +54,7 @@ class PhoneTasks:
         self._polled: dict[str, str] = {}  # device -> when it last asked for tasks: an app that does is one that does them
         self._owners: dict[str, str] = {}  # a reminder's id on the phone -> the device that sent it (only it can resolve it)
         self._added: dict[str, dict] = {}  # external id of a reminder June added -> {"title", "device"}
+        self._no_guessing = False  # set when Reminders was disconnected: a reminder with no owner is nobody's, not the one phone's
         self.devices = None  # the paired devices (set by the app): a task is asked of one that still is paired
         self.on_queued: Callable[[str], None] | None = None
         self.on_failed: Callable[[dict], None] | None = None
@@ -80,6 +81,7 @@ class PhoneTasks:
         self._added = {
             str(k): v for k, v in added.items() if isinstance(v, dict) and isinstance(v.get("title"), str) and isinstance(v.get("device"), str)
         } if isinstance(added, dict) else {}
+        self._no_guessing = bool(saved.get("no_guessing"))
         for name in ("polled", "owners"):
             kept = saved.get(name)
             setattr(self, f"_{name}", {str(k): str(v) for k, v in kept.items()} if isinstance(kept, dict) else {})
@@ -104,7 +106,7 @@ class PhoneTasks:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             _write_private(
                 self._path,
-                json.dumps({"tasks": self._tasks, "devices": self._devices, "added": self._added, "polled": self._polled, "owners": self._owners}),
+                json.dumps({"tasks": self._tasks, "devices": self._devices, "added": self._added, "polled": self._polled, "owners": self._owners, "no_guessing": self._no_guessing}),
             )
         except OSError as problem:
             log.warning("Couldn't keep the phone tasks: %s", problem.strerror)
@@ -151,7 +153,7 @@ class PhoneTasks:
     def owner_of(self, item_id: str) -> str | None:
         """The device to ask about a reminder: the one that sent it, if it can still be asked. With one phone that ever sent
         Reminders there is no doubt, so that one, even for what was sent before owners were kept. None otherwise."""
-        owner = self._owners.get(item_id) or (self._devices[0] if len(self._devices) == 1 else None)
+        owner = self._owners.get(item_id) or (self._devices[0] if len(self._devices) == 1 and not self._no_guessing else None)
         return owner if self.eligible(owner) else None
 
     def state_of(self) -> str:
@@ -168,6 +170,7 @@ class PhoneTasks:
         with self._lock:
             self._tasks = [t for t in self._tasks if t["status"] != "pending"]
             self._devices, self._owners = [], {}
+            self._no_guessing = True  # what was imported before stays, but no phone that connects later is taken to own it
             self._save()
 
     # --- queueing ---

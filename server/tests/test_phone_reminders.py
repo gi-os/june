@@ -648,3 +648,33 @@ def test_spaces_inside_a_reminders_title_dont_get_around_a_rule(phone):
     state.gate.sentinel.add_rule("reminders.done", "Pay the rent", "deny")
     assert "didn't happen" in use(phone, state, "complete_reminder", title="Pay the rent")
     assert tasks(phone) == []
+
+
+def test_a_tick_off_the_phone_could_not_do_puts_the_reminder_back_on_today(phone):
+    state = june(phone)
+    use(phone, state, "complete_reminder", title="Pay rent")
+    (task,) = tasks(phone)
+    assert state.importer.items("reminders")["r1"]["data"]["done"] is True  # June says so now
+    report(phone, task["id"], "failed", error="No access to Reminders")
+    assert state.importer.items("reminders")["r1"]["data"]["done"] is False
+    assert use(phone, state, "complete_reminder", title="Pay rent").startswith("Asked their phone to tick off")  # and they can try again
+
+
+def test_a_different_phone_connecting_alone_does_not_inherit_the_old_phones_reminders(phone):
+    state = june(phone)
+    assert phone.delete("/v1/sources/reminders").status_code == 204  # disconnected, not forgotten: what was imported stays
+    second, second_key = pair_second(phone)
+    phone.post("/v1/sources/reminders/connect", json={}, headers=second)
+    phone.post("/v1/ingest", json={"source": "reminders", "items": []}, headers=second)
+    tasks(phone, **second)  # the new phone asks for its tasks
+    assert state.phone.owner_of("r1") is None  # the reminder came from the phone before
+    assert "can't be asked" in use(phone, state, "complete_reminder", title="Pay rent")
+    assert tasks(phone, **second) == []
+
+
+def test_reminder_titles_shown_to_the_model_taint_the_turn(phone):
+    state = june(phone)
+    send_items(phone, "reminders", {"id": "a1", "kind": "reminder", "title": "Buy milk"}, {"id": "a2", "kind": "reminder", "title": "Buy bread"})
+    turn: dict = {}
+    said, *_ = line_of(phone, state, "complete_reminder", turn, title="Buy")
+    assert "More than one matches" in said and state.gate.tainted(turn)
