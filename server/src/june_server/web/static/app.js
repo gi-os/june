@@ -389,7 +389,7 @@ function proposalCard(proposal) {
   const item = h("li", { class: "card", id: `p-${proposal.id}` });
   const status = h("p", { class: "status", role: "status" }, STATUS[proposal.status] || "");
   const actions = h("div", { class: "actions" });
-  if (proposal.status === "waiting" && canWrite()) {
+  if (proposal.status === "waiting") {
     const review = button("Show details", (event) => {
       const control = event.currentTarget;
       busy(control, async () => {
@@ -405,16 +405,20 @@ function proposalCard(proposal) {
         control.setAttribute("aria-expanded", "true");
       }, say);
     }, { "aria-expanded": "false", "aria-controls": `c-${proposal.id}` });
-    const canApprove = Boolean(me && me.can_approve);
-    const approveButton = button("Approve", (event) => busy(event.currentTarget, async () => {
-      const done = await approve(proposal);
-      replaceCard(item, done);
-    }, say), { class: "primary", disabled: !canApprove });
-    const denyButton = button("Deny", (event) => busy(event.currentTarget, async () => {
-      const done = await post(`proposals/${encodeURIComponent(proposal.id)}`, { decision: "deny", revision: proposal.revision });
-      replaceCard(item, done);
-    }, say));
-    actions.append(approveButton, denyButton, review);
+    if (canWrite()) {
+      // A look-only browser reads the details too, but never approves or denies.
+      const canApprove = Boolean(me && me.can_approve);
+      const approveButton = button("Approve", (event) => busy(event.currentTarget, async () => {
+        const done = await approve(proposal);
+        replaceCard(item, done);
+      }, say), { class: "primary", disabled: !canApprove });
+      const denyButton = button("Deny", (event) => busy(event.currentTarget, async () => {
+        const done = await post(`proposals/${encodeURIComponent(proposal.id)}`, { decision: "deny", revision: proposal.revision });
+        replaceCard(item, done);
+      }, say));
+      actions.append(approveButton, denyButton);
+    }
+    actions.append(review);
   }
   item.append(
     h("p", { class: "tag" }, proposal.tier === "auth" ? "Needs your fingerprint, face or PIN" : "Approval"),
