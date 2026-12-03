@@ -403,17 +403,24 @@ def said_by_owner(arguments: Any, words: str) -> bool:
             if not norm(word) and len(word) > _MOST_BETWEEN and word not in tokens:  # a run of dots or dashes, as they typed it
                 return False
         for gap in _WORD.split(plain):
-            if gap not in typed_gaps and (len(gap) > _MOST_BETWEEN or not set(gap) <= allowed):
+            if gap in typed_gaps:
+                continue
+            # A mark or a format character (a variation selector, a zero-width joiner) is invisible punctuation at best:
+            # between words it passes only in a run exactly as the owner typed it.
+            if len(gap) > _MOST_BETWEEN or not set(gap) <= allowed or any(unicodedata.category(char)[0] == "M" or unicodedata.category(char) == "Cf" for char in gap):
                 return False
     return True
 
 
 def _pieces(text: str, typed: set[str]) -> list[str]:
     """``text`` split where it may be: at spaces, and at punctuation NFKC leaves alone that is a plain separator or one
-    the owner typed (a comma joining two copied words). Each piece is then read as sent."""
+    the owner typed (a comma joining two copied words). Each piece is then read as sent. A combining mark is never a
+    place to split: it stays with the letter it modifies, so a decomposed spelling is read as one piece."""
     pieces, piece = [], ""
     for char in text:
-        if char in " \t\r\n" or (not char.isalnum() and unicodedata.normalize("NFKC", char) == char and (char in _SEPARATORS or char in typed)):
+        mark = unicodedata.category(char).startswith("M")
+        if char in " \t\r\n" or (not char.isalnum() and not mark and unicodedata.normalize("NFKC", char) == char
+                                     and (char in _SEPARATORS or char in typed)):
             pieces.append(piece)
             piece = ""
         else:

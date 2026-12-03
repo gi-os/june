@@ -533,3 +533,18 @@ def test_punctuation_the_owner_used_joins_copied_words_in_any_form_they_typed():
     owner = "東京、京都の「ｶﾌｪ」を比較して"  # half-width katakana, a Japanese comma
     assert said_by_owner({"query": "東京、ｶﾌｪ"}, owner)  # two copied terms joined by their comma
     assert not said_by_owner({"query": "東京、ｶﾌｪ"}, "東京、京都の「カフェ」を比較して")  # half-width where they typed full-width
+
+
+
+def test_a_combining_mark_the_owner_used_elsewhere_stays_with_its_letter():
+    owner = "Is the café open, asks Jose\u0301"  # café typed composed; the same accent typed decomposed in a name
+    assert said_by_owner({"query": "asks Jose\u0301"}, owner)  # the decomposed spelling they typed
+    assert not said_by_owner({"query": "the cafe\u0301 open"}, owner)  # a decomposed café, which they didn't type
+
+
+
+def test_an_invisible_character_the_owner_used_passes_only_where_they_put_it():
+    owner = "send love ❤️ to the team"  # a heart with its variation selector
+    assert said_by_owner({"text": "love ❤️ to the team"}, owner)  # as they typed it
+    assert not said_by_owner({"text": "love️ to the team"}, owner)  # the selector moved onto a word
+    assert not said_by_owner({"text": "love to‍ the team"}, owner)  # a zero-width joiner they never typed
