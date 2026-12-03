@@ -269,11 +269,15 @@ struct PushLinkTests {
         #expect(app.pairingLinkMessage == nil)
     }
 
-    @Test func settingsLinkOpensSettings() {
+    @Test func onlyTheNotificationSettingsAreALink() {
         let app = app()
-        app.openLink("june://settings")
-        #expect(app.showSettings)
-        #expect(!app.notificationSettingsRoute)
+        app.openLink("june://settings")                      // not a link: dropped
+        app.openLink("june://settings/privacy")
+        app.openLink("june://settings/notifications?x=1")
+        #expect(!app.showSettings && !app.notificationSettingsRoute)
+        #expect(DeepLink.parse(URL(string: "june://settings/notifications")!) == .notificationSettings)
+        #expect(DeepLink.parse(URL(string: "june://activity")!) == .activity)
+        #expect(DeepLink.parse(URL(string: "june://activity/x")!) == nil)
     }
 
     @Test func linksFromCardsGoThroughTheSameHandling() {

@@ -261,7 +261,7 @@ struct MockJuneAPI: JuneAPI {
 
     /// `-JuneCheckIn YES` adds a morning check-in to Today and puts it behind a long conversation,
     /// so its Reply has to page back through the chat (for UI tests).
-    static let checkInDemo = UserDefaults.standard.bool(forKey: "JuneCheckIn")
+    static let checkInDemo = LaunchFlags.bool("JuneCheckIn")
     static let checkInMessage = Message(id: "msg_checkin_morning", role: .june,
                                         text: "The GPU box is still offline. Want the SSH steps before tonight?",
                                         createdAt: at(todayKey, 7, 45), memory: [], tools: [], skills: [], model: "local-model")

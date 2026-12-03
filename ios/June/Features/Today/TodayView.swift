@@ -50,7 +50,7 @@ struct TodayView: View {
         .onDisappear { live.stop() }
         .task {
             // Launch arguments for screenshots: `-JuneProposal <id>`.
-            if let id = UserDefaults.standard.string(forKey: "JuneProposal") {
+            if let id = LaunchFlags.string("JuneProposal") {
                 try? await Task.sleep(for: .milliseconds(800))
                 store.proposalRoute = id
             }
