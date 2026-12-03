@@ -259,6 +259,7 @@ private struct AppListView: View {
 private struct AppTableView: View {
     let columns: [String]
     let rows: [[String]]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var count: Int { max(columns.count, rows.map(\.count).max() ?? 0) }
 
@@ -273,36 +274,65 @@ private struct AppTableView: View {
     var body: some View {
         if count > 0 {
             PaperCard(radius: 16) {
-                Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    if !columns.isEmpty {
-                        GridRow {
-                            ForEach(0..<count, id: \.self) { c in
-                                Text(c < columns.count ? columns[c] : "")
-                                    .font(.caption.weight(.semibold)).foregroundStyle(Color.ink2)
-                                    .gridColumnAlignment(isNumeric(c) ? .trailing : .leading)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        Rectangle().fill(Color.line).frame(height: 1).accessibilityHidden(true)
+                // Columns share the width, so at large text sizes each row stacks its cells instead of clipping them.
+                Group { typeSize > .xLarge ? AnyView(stacked) : AnyView(grid) }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private var grid: some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 8) {
+            if !columns.isEmpty {
+                GridRow {
+                    ForEach(0..<count, id: \.self) { c in
+                        Text(c < columns.count ? columns[c] : "")
+                            .font(.caption.weight(.semibold)).foregroundStyle(Color.ink2)
+                            .gridColumnAlignment(isNumeric(c) ? .trailing : .leading)
+                            .accessibilityHidden(true)
                     }
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        GridRow {
-                            ForEach(0..<count, id: \.self) { c in
-                                let cell = c < row.count ? row[c] : ""
-                                Text(cell).font(.subheadline.monospacedDigit()).foregroundStyle(Color.ink)
-                                    .multilineTextAlignment(isNumeric(c) ? .trailing : .leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .gridColumnAlignment(isNumeric(c) ? .trailing : .leading)
-                                    // Each cell names its column, since the header row is not read.
-                                    .accessibilityLabel(c > 0 && c < columns.count && !columns[c].isEmpty ? "\(columns[c]): \(cell)" : cell)
-                            }
+                }
+                Rectangle().fill(Color.line).frame(height: 1).accessibilityHidden(true)
+            }
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                GridRow {
+                    ForEach(0..<count, id: \.self) { c in
+                        let cell = c < row.count ? row[c] : ""
+                        Text(cell).font(.subheadline.monospacedDigit()).foregroundStyle(Color.ink)
+                            .multilineTextAlignment(isNumeric(c) ? .trailing : .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .gridColumnAlignment(isNumeric(c) ? .trailing : .leading)
+                            // Each cell names its column, since the header row is not read.
+                            .accessibilityLabel(label(cell, column: c))
+                    }
+                }
+            }
+        }
+    }
+
+    /// One block for each row: the first cell as its title, the others as "Column: value".
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                if index > 0 { Rectangle().fill(Color.line).frame(height: 1).accessibilityHidden(true) }
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(0..<count, id: \.self) { c in
+                        let cell = c < row.count ? row[c] : ""
+                        if c == 0 {
+                            Text(cell).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
+                        } else {
+                            Text(label(cell, column: c)).font(.subheadline.monospacedDigit()).foregroundStyle(Color.ink2)
                         }
                     }
                 }
-                .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private func label(_ cell: String, column c: Int) -> String {
+        c > 0 && c < columns.count && !columns[c].isEmpty ? "\(columns[c]): \(cell)" : cell
     }
 }
 
