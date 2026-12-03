@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import CONTRACT_VERSION, __version__, hardening, sandbox
+from . import CONTRACT_VERSION, __version__, hardening, rooms, sandbox
 from .checks import Tools, chromium_installed, claude_answers, healthy, playwright_present
 from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
@@ -217,6 +217,7 @@ class Doctor:
             self.bitwarden(),
             self.soul(),
             self.command_sandbox(),
+            Line("Workroom", *rooms.doctor_line(self.settings)),
             *self.hardening(),
         ]
 

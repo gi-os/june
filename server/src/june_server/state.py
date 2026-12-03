@@ -103,6 +103,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .life import Life
 from .mcp_client import McpHub, McpUnavailable
+from .rooms import Rooms
 from .passwords import Bitwarden, PasswordsUnavailable
 from .redact import fence
 from .sentinel import Sentinel
@@ -205,6 +206,8 @@ class State:
         self.uploads = uploads
         # The one door every action passes through (gate.py). The app makes the Sentinel; a test may not.
         self.gate = Gate(sentinel or Sentinel.from_settings(settings, external_spent=lambda: self.proposals.spent_today()))
+        # Where June's hands run: the workroom when there is one (rooms.py), with the gate as its only way out.
+        self.rooms = Rooms(settings, self.gate)
         # A config file means a real home server: your data or nothing, never sample data.
         self.real = settings.source is not None
         for ref in sample.IMAGES.values():
@@ -217,10 +220,10 @@ class State:
         self._importer: Importer | None = None
         self._skills: SkillStore | None = None
         self.commands = Commands(
-            settings.server.data_dir / "workspace", git_commit_email=settings.server.git_commit_email
+            settings.server.data_dir / "workspace", git_commit_email=settings.server.git_commit_email, rooms=self.rooms
         )
         self._command_count = 0
-        self.mcp = McpHub(settings)  # other tool servers, connected the first time a message needs their tools
+        self.mcp = McpHub(settings, rooms=self.rooms)  # other tool servers, connected the first time a message needs their tools
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._cloud_sources: set[str] | None = None  # chat sources noted while Claude answered (read when first needed)
         self._cloud_lock = threading.RLock()  # the marks are read, changed and kept as one step: writers run on different threads
@@ -316,7 +319,7 @@ class State:
         self._reply_count = 0
         # June's own browser (contract 0.5), and the password manager for its sign-ins.
         browser_profile = settings.server.data_dir / "browser"
-        self.browser = JuneBrowser(lambda: PlaywrightBackend(browser_profile))
+        self.browser = JuneBrowser(lambda: PlaywrightBackend(browser_profile, rooms=self.rooms))
         self.browser.on_change = self._browser_changed
         self.passwords = Bitwarden(settings.server.data_dir / "secrets" / "bw_session")
         self._browser_asks = 0
@@ -368,6 +371,7 @@ class State:
         await self.services.stop()
         await self.browser.stop()
         await self.mcp.stop()
+        await self.rooms.stop()
         with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)
             wikis, self._wiki, self._mine, self._importer = (self._wiki, self._mine), None, None, None
         for wiki in wikis:
