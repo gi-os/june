@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(PrivacyStore.self) private var privacy
+    @Environment(JobsStore.self) private var jobs
     @Environment(PinnedStore.self) private var pinned
     @Environment(GateStore.self) private var gate
     @Environment(\.dismiss) private var dismiss
@@ -46,6 +47,16 @@ struct SettingsView: View {
                 }
 
                 ConnectSection()
+
+                if jobs.available != false {
+                    Section {
+                        NavigationLink("Jobs") { JobsView() }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("openJobs")
+                    } footer: {
+                        Text("What June does on her own, and when.")
+                    }
+                }
 
                 if pinned.available != false {
                     Section {
@@ -246,6 +257,7 @@ struct SettingsView: View {
             }
         }
         .task { await privacy.load() }
+        .task { await jobs.load() }
         .task { await pinned.load() }
         .task { await gate.load() }
         // Runs for Done and for a swipe down alike.

@@ -570,6 +570,54 @@ struct HTTPJuneAPI: JuneAPI {
     private struct PauseRequest: Encodable, Sendable { var why: String? }
     private struct EmptyBody: Encodable, Sendable {}
 
+    // MARK: Jobs
+
+    func jobs() async throws -> [Job] {
+        try await send(JobList.self, makeRequest("GET", "jobs")).elements
+    }
+
+    func jobRuns(id: String, before: String?, limit: Int) async throws -> JobRuns {
+        guard Self.isJobID(id) else { throw JuneAPIError.badResponse }
+        return try await send(JobRuns.self, makeRequest("GET", "jobs/\(id)/runs",
+                                                         query: [.init(name: "before", value: before), .init(name: "limit", value: String(limit))]))
+    }
+
+    func patchJob(id: String, patch: JobPatch) async throws -> JobChange {
+        guard Self.isJobID(id) else { throw JuneAPIError.badResponse }
+        return try await send(JobChange.self, makeRequest("PATCH", "jobs/\(id)", body: patch))
+    }
+
+    func runJob(id: String) async throws -> Job {
+        guard Self.isJobID(id) else { throw JuneAPIError.badResponse }
+        return try await send(Job.self, makeRequest("POST", "jobs/\(id)/run", body: EmptyJobBody()))
+    }
+
+    func deleteJob(id: String) async throws {
+        guard Self.isJobID(id) else { throw JuneAPIError.badResponse }
+        try await sendEmpty(makeRequest("DELETE", "jobs/\(id)"))   // 204
+    }
+
+    /// Letters, digits, `_` and `-`, up to 64: what a job id is made of. Nothing else goes into a path.
+    static func isJobID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+    }
+
+    private struct EmptyJobBody: Encodable, Sendable {}
+
+    /// Keeps the jobs it can read, so one odd entry doesn't hide the rest.
+    private struct JobList: Decodable {
+        var elements: [Job]
+        init(from decoder: Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            var items: [Job] = []
+            while !container.isAtEnd {
+                if let item = try? container.decode(Job.self) { items.append(item) } else { _ = try? container.decode(Skip.self) }
+            }
+            elements = items
+        }
+        private struct Skip: Decodable {}
+    }
+
     // MARK: Live cards
 
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error> {
