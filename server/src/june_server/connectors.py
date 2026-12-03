@@ -171,6 +171,9 @@ class Connector(McpSignIn):
     def id(self) -> str:
         return self.settings.id
 
+    def sign_in_id(self) -> str | None:
+        return self.tokens.sign_in_id() if self.tokens is not None else None
+
     @property
     def approved(self) -> bool:
         """Whether the owner approved June using this sign-in. Tokens alone are not a yes: a new connector waits for it."""
@@ -207,8 +210,8 @@ class Connector(McpSignIn):
         staging = TokenFile(self.tokens.path.with_name(self.tokens.path.stem + ".upgrade.json"), self.settings.url)
         staging.clear()
         client = self.tokens._read().get("client")
-        if client:
-            write_private(staging.path, json.dumps({"client": client, "url": self.settings.url}))
+        kept = {"url": self.settings.url, **({"client": client} if client else {}), **({"sign_in": self.tokens.sign_in_id()} if self.tokens.sign_in_id() else {})}
+        write_private(staging.path, json.dumps(kept))
         self.tokens, self._upgrading = staging, True
 
     def end_upgrade(self, done: bool) -> None:
@@ -295,6 +298,8 @@ class Connector(McpSignIn):
             self.expired = False
             if not upgraded:
                 self.generation += 1
+                if self.tokens is not None:
+                    self.tokens.new_sign_in()  # What June Did keeps which sign-in a connection was: an Undo is for that one
                 self.sign_in_changed(self.id, self.account_id)  # a grant for its tools was for the sign-in before: perhaps another account
             if not self.approved:
                 self.waiting_for_ok()  # signed in, but not June's to use until they approve it
@@ -776,6 +781,19 @@ class Connectors:
             return True
         return found.finish_sign_in(code, state)
 
+    def sign_in_id(self, source_id: str, account_id: str = "main") -> str | None:
+        """Which sign-in an account is on (None when it isn't signed in)."""
+        found = next((a for a in self.accounts(source_id) if a.account_id == account_id), None) if source_id in self.items else None
+        return found.sign_in_id() if found is not None else None
+
+    async def undo_connection(self, source_id: str, account_id: str, sign_in: object) -> bool:
+        """Take back a connection from What June Did: sign that account out, and only if it is still the sign-in the entry
+        was about. After a sign-out, or a new sign-in (perhaps another account), nothing happens."""
+        if not isinstance(sign_in, str) or not sign_in or self.sign_in_id(source_id, account_id) != sign_in:
+            return False
+        await self.remove_account(source_id, account_id)
+        return True
+
     async def disconnect(self, source_id: str, forget: bool) -> None:
         """Sign out of every account and forget the sign-ins. Nothing else of the service was kept, so ``forget`` has nothing
         more to do. It isn't suggested again for 90 days."""
@@ -809,13 +827,6 @@ class Connectors:
             elif account.needs_write_sign_in():
                 account.detail = "Sign in again to allow changes"
         self._save_accounts(source_id)
-
-    async def undo_connection(self, source_id: str, account_id: str, session: int) -> None:
-        """Take back one connection (What June Did's Disconnect): that account only, and only the sign-in it recorded."""
-        account = self.account(source_id, account_id)
-        if account.generation != session:
-            raise ApiError(409, "conflict", "That account was signed in again since, so it isn't disconnected")
-        await self.remove_account(source_id, account_id)
 
     def relabel(self, source_id: str, account_id: str, label: str) -> None:
         account = self.account(source_id, account_id)

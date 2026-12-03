@@ -15,6 +15,7 @@ import asyncio
 import ipaddress
 import json
 import os
+import secrets
 import socket
 import time
 from pathlib import Path
@@ -159,6 +160,15 @@ class TokenFile:
 
     def approve(self) -> None:
         self._write("approved", True)  # type: ignore[arg-type]
+
+    def sign_in_id(self) -> str | None:
+        """Which sign-in this is. It changes with every new sign-in (not with a refresh of the tokens) and goes with
+        them, so what was kept about one sign-in (an entry in What June Did) never acts on another."""
+        value = self._read().get("sign_in")
+        return value if isinstance(value, str) and value and self.signed_in() else None
+
+    def new_sign_in(self) -> None:
+        self._write("sign_in", secrets.token_hex(8))  # type: ignore[arg-type]
 
     def forget_client_unless(self, redirect_uri: str) -> None:
         """June registered with the service for one return address. If the phone now reaches the server at
