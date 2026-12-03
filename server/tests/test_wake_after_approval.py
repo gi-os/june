@@ -422,7 +422,9 @@ def test_a_hand_back_that_leads_to_another_ask_for_help_finishes_and_waits_again
 def test_a_chat_turn_the_app_walks_away_from_lets_the_next_one_run(model_chat, fake_model):
     june = model_chat.app.state.june
     fake_model.replies += [{"content": "a long answer that takes its time to come out", "slow": 0.2}, "hi again"]
-    with model_chat.stream("POST", "/v1/chat/messages", json={"text": "tell me a story", "agent": "local"}) as response:
+    # Asked to do something, not a question: the walked-away reply runs to its end (threads.py), and an answer to a
+    # question with nothing looked up would be asked for once more (hustle.py), taking the next reply.
+    with model_chat.stream("POST", "/v1/chat/messages", json={"text": "write me a story", "agent": "local"}) as response:
         for _ in response.iter_lines():
             break  # the app goes away after the first line
     until(lambda: not june._chat_turn.locked(), WAIT)
