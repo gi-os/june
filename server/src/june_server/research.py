@@ -66,6 +66,11 @@ KEEP_WHOLE = 4  # the newest pages kept whole in the model's conversation; older
 SHRUNK = 600
 WRITE_UP_SECONDS = 120.0  # the last model call, after a run stopped reading
 NOTHING = "NOTHING FOUND"
+NOT_DONE = "Not done: this run stopped reading."
+
+
+class Stopped(Exception):
+    """A run stopped for a reason the owner should read (their privacy settings changed)."""
 
 TOOLS = [
     {
@@ -110,6 +115,11 @@ class Budget:
     sites: int = 30  # different hosts
     seconds: float = 30 * 60.0
     tokens: int = 400_000  # model tokens, sent and received, estimated at four characters each
+
+    @property
+    def reserve(self) -> float:
+        """The end of the time kept for the write-up: reading stops this long before the deadline."""
+        return min(WRITE_UP_SECONDS, self.seconds / 4)
 
     @classmethod
     def from_settings(cls, research) -> Budget:
@@ -227,14 +237,16 @@ class Page:
             return cls(url, problem=f"The page couldn't be read ({str(said['error'])[:80]}).")
         status = said.get("status") if isinstance(said.get("status"), int) and not isinstance(said.get("status"), bool) else 0
         final = said.get("url") if isinstance(said.get("url"), str) and _web(said["url"]) else url
+        if contains_secret(final):  # a redirect to an address that carries a token: keep where it is, not the token
+            final = normal(final).split("?", 1)[0]
         title = " ".join(str(said.get("title") or "").split())[:MOST_TITLE]
         text = str(said.get("text") or "")
         links = []
         for item in said.get("links") or []:
             if isinstance(item, list | tuple) and len(item) == 2 and all(isinstance(part, str) for part in item):
                 address = absolute(final, item[1])
-                if address:
-                    links.append((" ".join(item[0].split())[:MOST_TITLE], address))
+                if address and not contains_secret(address):  # a sign-in or reset link, a token: never shown or opened
+                    links.append((redact(" ".join(item[0].split()))[:MOST_TITLE], address))
             if len(links) >= 400:
                 break
         return cls(final, status, redact(title), redact(text)[: MOST_PAGE_TEXT * 4], tuple(links))
@@ -346,9 +358,27 @@ class _Run:
     tokens: int = 0
     loads: int = 0  # pages and searches
     stopped: str = ""
+    still: Callable[[], str] | None = None  # "" while the run may go on; else why not (a cloud model's settings got stricter)
 
     def left(self) -> float:
         return self.budget.seconds - (self.now() - self.started)
+
+    def reading_left(self) -> float:
+        return self.left() - self.budget.reserve
+
+    def out_of_time(self) -> bool:
+        if self.reading_left() > 0:
+            return False
+        self.stopped = self.stopped or "Stopped at the time limit, and wrote up what it had."
+        return True
+
+    def check(self) -> None:
+        if self.still is not None and (why := self.still()):
+            raise Stopped(why)
+
+    def room_out(self, cost: int) -> int:
+        """The most a model call may write: what is left of the token budget after its prompt, at most 1500."""
+        return max(100, min(1500, self.budget.tokens - self.tokens - cost))
 
 
 class Research:
@@ -373,14 +403,18 @@ class Research:
 
     def start(
         self, title: str, question: str, brain, *, trigger: str = "you", source: str = "", owner_said: str | None = None,
-        ask: Callable[[Any], Awaitable[str | None]] | None = None, on_cloud_ok: bool = False,
+        ask: Callable[[Any], Awaitable[str | None]] | None = None, still: Callable[[], str] | None = None,
     ):
         """A research task for ``question``. ``owner_said`` is what the owner asked in their own words (the question
         itself when they wrote it, the default; "" for a question June wrote by herself). ``ask`` shows the owner a
         question June wrote and returns an approval, or None for a no: without it such a question fails at once.
-        ``on_cloud_ok``: the brain is Claude on a server that runs on Claude, where everything goes to the cloud."""
+        ``still`` is asked before every model call: "" while the run may go on, else why it stops (for a cloud model,
+        the owner's privacy settings got stricter since it started).
+
+        A cloud model never gets a question about something kept home (a never-send category or a space kept home),
+        even on a server that runs on Claude: the question also goes out to the open web as search words."""
         asked = check_question(question, self.privacy, getattr(self.settings.you, "name", ""))
-        if not asked.refused and brain is not None and brain.where == "cloud" and not on_cloud_ok:
+        if not asked.refused and brain is not None and brain.where == "cloud":
             kept = [*self.privacy.touches(asked.question), *self.privacy.touches_spaces(asked.question)]
             if kept:  # a cloud model gets the question: it follows the cloud rules like a chat message
                 asked = dataclasses.replace(
@@ -391,11 +425,11 @@ class Research:
         model = getattr(brain, "model", "") or "none"
 
         async def work(run) -> None:
-            await self._work(run, asked, brain, trigger, source, said, ask)
+            await self._work(run, asked, brain, trigger, source, said, ask, still)
 
         return self.tasks.create_real((title or asked.said or "Research")[:120], AGENT, model, work)
 
-    async def _work(self, run, asked: Asked, brain, trigger: str, source: str, said: str, ask) -> None:
+    async def _work(self, run, asked: Asked, brain, trigger: str, source: str, said: str, ask, still=None) -> None:
         turn: dict = {"run": run, "task": run.task.id, "agent": AGENT, "trigger": trigger or "you", "source": source, "owner_said": said}
 
         def fail(why: str) -> None:
@@ -411,11 +445,13 @@ class Research:
         if asked.outcome == "reworded":
             run.emit("step", {"summary": asked.why})
         composed = not said_by_owner(asked.question, said)  # June wrote words the owner didn't: they see it first
-        hand = hands.research(lambda: self._browse(run, asked, brain, turn))
+        hand = hands.research(lambda: self._browse(run, asked, brain, turn, still))
         try:
             acted = await self.gate.act(KIND, AGENT, asked.question, turn, hand, ask=ask, says=asked.question, ask_anyway=composed)
         except JunePaused:
             return fail("June was paused, so this stopped.")
+        except Stopped as stop:
+            return fail(str(stop))
         if not acted.ran:
             return fail(f"Didn't look it up: {acted.why_not.rstrip('.')}.")
         report: Report = acted.value
@@ -432,9 +468,9 @@ class Research:
 
     # --- reading ---
 
-    async def _browse(self, run, asked: Asked, brain, turn: dict) -> Report:
+    async def _browse(self, run, asked: Asked, brain, turn: dict, still=None) -> Report:
         label = f"research-{run.task.id.removeprefix('task_')}"
-        state = _Run(run, asked, brain, turn, self._reader(label, turn), self.budget, self._monotonic, self._monotonic())
+        state = _Run(run, asked, brain, turn, self._reader(label, turn), self.budget, self._monotonic, self._monotonic(), still=still)
         state.seen |= {normal(address) for address in urls(asked.question) if _web(address)}
         state.words.append(asked.question)
         try:
@@ -451,19 +487,21 @@ class Research:
         for _ in range(state.budget.pages * 2 + 10):
             if self.gate.paused:
                 raise JunePaused
-            if state.left() <= 0:
-                state.stopped = "Stopped at the time limit, and wrote up what it had."
+            state.check()
+            if state.out_of_time():
                 break
             cost = tokens_in(messages)
             if state.tokens + cost > state.budget.tokens * 0.85:  # the rest is kept for the write-up
                 state.stopped = "Stopped at the token limit, and wrote up what it had."
                 break
             try:
-                answer = await asyncio.wait_for(state.brain.call(messages, TOOLS), timeout=max(1.0, state.left()))
+                answer = await asyncio.wait_for(
+                    state.brain.call(messages, TOOLS, max_tokens=state.room_out(cost)), timeout=max(1.0, state.reading_left()),
+                )
             except TimeoutError:
                 state.stopped = "Stopped at the time limit, and wrote up what it had."
                 break
-            state.tokens += cost + tokens_in(answer.get("content") or "") + tokens_in(answer.get("tool_calls") or [])
+            state.tokens += cost + tokens_in(answer)  # its thinking too, where the model sends it back
             calls = answer.get("tool_calls") or []
             if not calls:
                 draft = str(answer.get("content") or "")
@@ -473,10 +511,9 @@ class Research:
                 turn[RAW] = answer[RAW]
             messages.append(turn)
             for call in calls:
-                result = await self._tool(state, call)
+                # Every call in the batch gets an answer, even once the run stopped: a model's API wants one for each.
+                result = NOT_DONE if state.stopped or state.out_of_time() else await self._tool(state, call)
                 messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
-                if state.stopped:
-                    break
             if state.stopped:
                 break
             _shrink(messages)
@@ -490,13 +527,18 @@ class Research:
             return None
         note = (state.stopped or "That's all the reading this run may do.") + " Write the report now from the pages you read, citing them as [n]."
         messages = [*messages, {"role": "user", "content": note}]
-        if state.tokens + tokens_in(messages) > state.budget.tokens or self.gate.paused:
+        cost = tokens_in(messages)
+        if state.tokens + cost + 100 > state.budget.tokens or self.gate.paused or state.left() <= 1:
             return None
+        state.check()
         try:
-            answer = await asyncio.wait_for(state.brain.call(messages, TOOLS, choice="none"), timeout=WRITE_UP_SECONDS)
+            answer = await asyncio.wait_for(
+                state.brain.call(messages, TOOLS, choice="none", max_tokens=state.room_out(cost)), timeout=state.left(),
+            )
         except (TimeoutError, Exception) as problem:  # the reading is still worth something: the pages it read come back
             log.info("research write-up failed: %s", type(problem).__name__)
             return None
+        state.tokens += cost + tokens_in(answer)
         return str(answer.get("content") or "")
 
     async def _tool(self, state: _Run, call: dict) -> str:
@@ -590,7 +632,11 @@ class Research:
         state.loads += 1
         state.sites.add(host_of(url))
         try:
-            page = await self.gate.do(decision, hands.read_page(state.reader, url), target=target)
+            page = await asyncio.wait_for(
+                self.gate.do(decision, hands.read_page(state.reader, url), target=target), timeout=max(1.0, state.reading_left()),
+            )
+        except TimeoutError:
+            return Page(url, problem="The page took too long.")
         except hands.Refused as stop:
             if self.gate.paused:
                 raise JunePaused from None
@@ -598,15 +644,20 @@ class Research:
         except Exception as problem:  # one page that fails is one page; the run goes on
             return Page(url, problem=f"The page couldn't be read ({type(problem).__name__}).")
         self.gate.taint(state.turn, "page")
+        final = host_of(page.url)  # a redirect to another site counts as that site
+        if final and final not in state.sites:
+            state.sites.add(final)
+            if len(state.sites) > state.budget.sites:
+                state.stopped = f"Stopped at the limit of {state.budget.sites} sites, and wrote up what it had."
         return page
 
     def _report(self, state: _Run, draft: str | None) -> Report:
         """The message a run ends with. Its sources are the pages it cites, numbered in the order the text cites them.
         A write-up that cites nothing gets the pages it read as its sources. Addresses it never read are taken out."""
-        if draft is None and not state.pages:
+        if not state.pages:  # a write-up with no page behind it is nothing to stand behind
             return Report(outcome="nothing found", stopped=state.stopped)
         text = redact((draft or "").strip())
-        if text.upper().startswith(NOTHING) or not (text or state.pages):
+        if text.upper().startswith(NOTHING):
             return Report(outcome="nothing found", stopped=state.stopped)
         if not text:
             draft = None  # an empty write-up: the pages it read are what it has

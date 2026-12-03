@@ -2460,9 +2460,10 @@ class State:
             brain = self.research_brain()
             if brain is None or not self.research.ready():
                 raise ApiError(409, "conflict", f"{agent.name} is not ready")
+            was = self.withheld_for(brain)  # what a cloud model was kept from when it started: stricter since stops it
             task = self.research.start(
                 title, prompt, brain, trigger=trigger, source=source, owner_said=prompt if (trigger or "you") == "you" else "",
-                on_cloud_ok=self.on_claude,
+                still=lambda: "Your privacy settings changed, so this stopped." if self._tightened(brain, was) else "",
             )
             self.worker.task_started(task.id, agent.id, title, prompt, trigger=trigger, source=source)
             return task

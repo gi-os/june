@@ -254,6 +254,14 @@ def test_an_address_it_put_together_or_words_from_nowhere_never_go_out(tmp_path)
     assert run.task.status == "failed"
 
 
+def test_a_report_with_no_page_behind_it_is_nothing_found(tmp_path):
+    state = make_state(tmp_path)
+    brain = Scripted(call("open_page", url=HEAT), "Heat pumps are great [1].")  # it never read a page, but writes as if
+    run = research(state, brain, Web(PAGES), "how do heat pumps work")
+    assert run.task.status == "failed" and steps(run)[-1] == "Found nothing it could stand behind."
+    assert not [name for name, _ in run.events if name == "message"]
+
+
 def test_a_run_past_its_page_budget_stops_and_writes_up_what_it_has(tmp_path):
     state = make_state(tmp_path, pages=2)
     brain = Scripted(call("search", query="heat pumps"), call("open_page", url=HEAT), call("open_page", url=COLD), "Heat pumps move heat [1].")
@@ -272,6 +280,64 @@ def test_a_run_past_its_site_budget_stops_before_a_new_site(tmp_path):
     run = research(state, brain, web, "how do heat pumps work")
     assert web.asked == [SEARCH + "heat+pumps", HEAT]
     assert "Stopped at the limit of 2 sites, and wrote up what it had." in steps(run) and run.task.status == "done"
+
+
+def test_a_stop_in_the_middle_of_a_batch_still_answers_every_call(tmp_path):
+    state = make_state(tmp_path, pages=2)
+    batch = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": f"c_{n}", "type": "function", "function": {"name": "open_page", "arguments": json.dumps({"url": url})}}
+        for n, url in enumerate([HEAT, COLD, HEAT])
+    ]}  # fmt: skip
+    brain = Scripted(call("search", query="heat pumps"), batch, "Heat pumps move heat [1].")
+    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "how do heat pumps work")
+    write_up = brain.seen[-1][0]
+    answered = [message["tool_call_id"] for message in write_up if message["role"] == "tool"]
+    assert answered == ["c_search", "c_0", "c_1", "c_2"]  # each call in the batch has its answer
+    assert [message["content"] for message in write_up if message.get("tool_call_id") == "c_2"] == ["Not done: this run stopped reading."]
+    assert brain.seen[-1][2] == "none" and run.task.status == "done"
+
+
+def test_a_redirect_to_another_site_counts_as_that_site(tmp_path):
+    state = make_state(tmp_path, sites=2)
+    web = Web(PAGES, results=[("Heat pumps", HEAT)])
+    read = web.read
+
+    async def moved(url):
+        page = await read(url)
+        return research_module.Page(COLD, page.status, page.title, page.text, page.links) if url == HEAT else page
+
+    web.read = moved
+    brain = Scripted(call("search", query="heat pumps"), call("open_page", url=HEAT), call("open_page", url=COLD), "Heat [1].")
+    run = research(state, brain, web, "how do heat pumps work")
+    assert "Stopped at the limit of 2 sites, and wrote up what it had." in steps(run)
+    assert web.asked == [SEARCH + "heat+pumps", HEAT]
+
+
+def test_a_cloud_model_never_gets_a_question_about_what_stays_home_and_stops_when_settings_get_stricter(tmp_path):
+    state = make_state(tmp_path)
+    cloud = Scripted(call("search", query="savings accounts"), "never")
+    cloud.where = "cloud"
+    stricter = [""]
+    web = Web()
+
+    async def go():
+        try:
+            state.research.readers = web
+            kept = state.research.start("Money", "what is a good savings account", cloud)
+            ok = state.research.start("Pumps", "how do heat pumps heat a house", cloud, still=lambda: stricter[0])
+            stricter[0] = "Your privacy settings changed, so this stopped."
+            for _ in range(500):
+                if all(state.tasks.get(task.id).task.status in TERMINAL for task in (kept, ok)):
+                    break
+                await asyncio.sleep(0.01)
+            return state.tasks.get(kept.id), state.tasks.get(ok.id)
+        finally:
+            await state.stop()
+
+    kept, stopped = asyncio.run(go())
+    assert steps(kept) == ["I didn't look this up: it's about money, which stays home, and there's no model at home to do it."]
+    assert steps(stopped)[-1] == "Your privacy settings changed, so this stopped." and stopped.task.status == "failed"
+    assert cloud.seen == [] and web.asked == []
 
 
 def test_a_run_past_its_token_budget_returns_the_pages_it_read_without_the_model(tmp_path):
@@ -293,12 +359,15 @@ def test_a_run_past_its_time_stops(tmp_path):
     state.research._monotonic = lambda: now[0]
 
     def later(calls: int) -> None:
-        now[0] += 45.0  # each model call takes 45 seconds
+        now[0] += 20.0  # each model call takes 20 seconds; the last 15 of the minute are kept for the write-up
 
     brain = Scripted(call("search", query="heat pumps"), call("open_page", url=HEAT), call("open_page", url=COLD), "Late [1].", on_call=later)
-    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "how do heat pumps work")
+    web = Web(PAGES, results=[("Heat pumps", HEAT)])
+    run = research(state, brain, web, "how do heat pumps work")
     assert "Stopped at the time limit, and wrote up what it had." in steps(run)
-    assert len([choice for _, _, choice in brain.seen if choice != "none"]) == 2
+    assert web.asked == [SEARCH + "heat+pumps", HEAT]  # the third read came after the time for reading
+    assert [choice for _, _, choice in brain.seen] == ["auto", "auto", "auto"]  # and no time was left to write up
+    assert report(run)["text"].startswith("I ran out of room before writing this up") and run.task.status == "done"
 
 
 def test_a_pause_stops_a_run(tmp_path):
@@ -426,12 +495,17 @@ def test_a_page_is_read_in_a_room_of_its_own_through_the_gate_with_no_cookies(tm
 
 
 def test_what_a_room_says_is_checked_before_it_is_used():
+    reset = "/reset-password?token=" + "q7Zp2LmX9vRt4KwB8nYc3HdF"  # a sign-in link's token, built here
     said = research_module.Page.from_room(
         "https://a.example/x",
         {"status": 200, "url": "javascript:alert(1)", "title": "  A\n title ", "text": "the code is 123456, your one-time code",
-         "links": [["ok", "/y"], ["mail", "mailto:x" + "@example.com"], ["bad"], [1, 2], ["js", "javascript:go()"]]},
+         "links": [["ok", "/y"], ["mail", "mailto:x" + "@example.com"], ["bad"], [1, 2], ["js", "javascript:go()"],
+                   ["Reset your password", reset], ["your code is 654321", "/z"]]},
     )  # fmt: skip
     assert said.url == "https://a.example/x" and said.title == "A title" and "123456" not in said.text
-    assert said.links == (("ok", "https://a.example/y"),)
+    assert said.links[:1] == (("ok", "https://a.example/y"),) and len(said.links) == 2
+    assert "654321" not in said.links[1][0] and said.links[1][1] == "https://a.example/z"  # the words are redacted too
+    moved = research_module.Page.from_room("https://a.example/x", {"status": 200, "url": "https://b.example" + reset, "text": "hi"})
+    assert moved.url == "https://b.example/reset-password"  # a redirect's token is not kept
     assert not research_module.Page.from_room("https://a.example/", ["not", "a", "page"]).read
     assert not research_module.Page.from_room("https://a.example/", {"error": "OSError"}).read

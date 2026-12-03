@@ -19,10 +19,10 @@ Only the question, as search words.
 1. **The question is checked first.** Anything that looks like a secret (a password, a one-time code, a card number, a key) refuses the run. A sentence about one of your never-send things (health, money, Messages, location by default) that is about you yourself ("my heart rate was 45") is left out, and the task's first steps say what was searched and what was left out. If nothing is left, the run is refused and says why. Asking about the topic is fine ("a normal resting heart rate").
 2. **Starting a run is a gate check**, `research.run`, in the group Browse and click. A question you wrote runs. One June wrote (a job's, or later one from chat) asks you first unless every word of it is yours.
 3. **A search uses only words from the question or from pages the run read.** Anything else could be something a page told it to carry out. Such a search is refused and logged.
-4. **It opens only addresses it was shown**: in the question, in search results or in a page it read. An address it put together itself is refused and logged: that is how a page would get it to send something.
+4. **It opens only addresses it was shown**: in the question, in search results or in a page it read. An address it put together itself is refused and logged: that is how a page would get it to send something. A link that carries a secret (a sign-in or reset link, a token) is never shown to the model, and a link's words are redacted like the page's text.
 5. **The gate refuses everything else for a research task** (`gate.RESEARCH_MAY`), whatever your autonomy settings say: no sign-ins, secrets, money, mail, messages, connectors, apps, memory, files, commands, reminders, calendar, jobs, and no research of its own.
 
-A question goes to a cloud model only as a chat message would: on a server that runs on Claude, or when your privacy settings allow the cloud and the question is about nothing that stays home. Otherwise the model at home does the research.
+With a model at home, that model does the research. Without one, Claude does it when the server runs on Claude or your privacy settings allow the cloud, and then only for a question about nothing that stays home (a never-send thing or a space kept home), on a server that runs on Claude too, since the question also goes out to the open web as search words. A run on Claude stops if your privacy settings get stricter while it runs, as a Desk task does.
 
 ## Budgets
 
@@ -33,7 +33,7 @@ A question goes to a cloud model only as a chat message would: on a server that 
 | Time | 30 minutes | `minutes` |
 | Model tokens, sent and received (estimated at four characters each) | 400,000 | `tokens` |
 
-The config can only make a limit smaller. A run that reaches one stops reading and writes up what it has, and a step says which limit stopped it. When there's no room left for a write-up, the report is the list of pages it read. A pause stops a run at its next step.
+The config can only make a limit smaller. A run that reaches one stops reading and writes up what it has, and a step says which limit stopped it. The last part of the time (two minutes, or a quarter of a shorter limit) is kept for the write-up, and each model call may write only what is left of the tokens. When there's no room left for a write-up, the report is the list of pages it read. A run that read no page ends `failed`, whatever its write-up says. A redirect to another site counts as that site. A pause stops a run at its next step.
 
 `search_url` in `[research]` says where searches go: an `https` address with `{query}` in it. The default is DuckDuckGo's plain HTML results page.
 
