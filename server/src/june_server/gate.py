@@ -373,6 +373,13 @@ def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     return Hand(name, lambda: tools.run(name, arguments, turn))
 
 
+def app_call(runtime, record, manifest, account: str, tool, arguments: dict) -> Hand:
+    """One of an app's tools, in its room (``app_packages/runtime.py``). Returns (what came back, whether it failed)."""
+    return Hand(
+        "use an app's tool", lambda: runtime.call_tool(record, manifest, account, tool, arguments), lambda sent: "failed" if sent[1] else "ok"
+    )
+
+
 def push(apns, token: str, environment: str, payload: dict, **how) -> Hand:
     """One push to one of the owner's phones, through Apple (``push.Apns.send``). Returns a ``push.Delivery``."""
     return Hand("push", lambda: apns.send(token, environment, payload, **how), lambda sent: "ok" if sent.ok else "failed")
