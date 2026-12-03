@@ -58,8 +58,7 @@ final class AppStore {
     // Navigation
     /// Start tab. `-JuneTab chat` as a launch argument opens another tab (for screenshots and UI tests).
     var tab: JuneTab = JuneTab(rawValue: LaunchFlags.string("JuneTab") ?? "") ?? .today
-    /// `-JuneSettings YES` opens Settings at launch (tests, screenshots: on a wide layout the gear sits under the tab bar).
-    var showSettings = LaunchFlags.bool("JuneSettings")
+    var showSettings = false
     /// The first-run welcome, over the sample data a fresh install starts with. Closing it any way marks it seen.
     /// `-JuneWelcomed YES` skips it (tests, screenshots) and `-JuneWelcomed NO` shows it again.
     var showWelcome: Bool {

@@ -17,23 +17,23 @@ final class ConnectorsUITests: XCTestCase {
         return app
     }
 
-    /// Settings > Sources.
+    /// Settings > Sources. Settings is a long list that builds its rows as they scroll in.
     @MainActor
     private func openSources(_ app: XCUIApplication) {
         let gear = app.buttons["Settings"].firstMatch
         XCTAssertTrue(gear.waitForExistence(timeout: 15), "No Settings button on Today")
         gear.tap()
         let sources = app.buttons["Sources"].firstMatch
-        XCTAssertTrue(sources.waitForExistence(timeout: 10), "No Sources in Settings")
-        // The sheet opens half height: pull it up so the row is on screen.
-        if !sources.isHittable {
-            let grabber = app.buttons["Sheet Grabber"].firstMatch
-            if grabber.exists {
-                grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-                    .press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
-            }
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15), "Settings did not open")
+        // The sheet opens half height: pull it up so more rows are on screen.
+        let grabber = app.buttons["Sheet Grabber"].firstMatch
+        if !sources.isHittable, grabber.exists {
+            grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
         }
-        if !sources.isHittable { app.swipeUp() }
+        var swipes = 0
+        while !sources.isHittable && swipes < 10 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(sources.waitForExistence(timeout: 5), "No Sources in Settings")
         sources.tap()
         XCTAssertTrue(app.navigationBars["Sources"].waitForExistence(timeout: 10), "Sources didn't open")
     }
