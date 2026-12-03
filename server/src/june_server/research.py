@@ -223,7 +223,7 @@ def check_question(text: str, privacy=None, owner_name: str = "") -> Asked:
         words = sorted({SECRET_WORDS.get(kind, "a secret") for kind in secrets})
         return Asked(said, "", "refused", tuple(secrets), f"I didn't look this up: it has what looks like {_listed(words)}, and that never leaves home.")
     if privacy is None:
-        return Asked(said, _cut(said), "as asked")
+        return _leaving(said, _cut(said), "as asked")
     name = owner_name.strip().lower()
     kept, left = [], set()
     for sentence in (part.strip() for part in _SENTENCES.split(said)):
@@ -235,14 +235,23 @@ def check_question(text: str, privacy=None, owner_name: str = "") -> Asked:
             continue
         kept.append(sentence)
     if not left:
-        return Asked(said, _cut(said), "as asked")
+        return _leaving(said, _cut(said), "as asked")
     about = _listed(sorted(left))
     if not kept:
         return Asked(
             said, "", "refused", tuple(sorted(left)),
             f"I didn't look this up: it's about your {about}, which stays home. Ask it without your own details and I'll look it up.",
         )
-    return Asked(said, _cut(" ".join(kept)), "reworded", tuple(sorted(left)), f"Left out the part about your {about}, which stays home.")
+    return _leaving(said, _cut(" ".join(kept)), "reworded", tuple(sorted(left)), f"Left out the part about your {about}, which stays home.")
+
+
+def _leaving(said: str, question: str, outcome: str, left: tuple = (), why: str = "") -> Asked:
+    """What leaves, scanned for secrets itself: the scan of the whole text reads only so far, and leaving sentences out
+    can bring text from past that point into the question."""
+    if secrets := contains_secret(question):
+        words = sorted({SECRET_WORDS.get(kind, "a secret") for kind in secrets})
+        return Asked(said, "", "refused", tuple(secrets), f"I didn't look this up: it has what looks like {_listed(words)}, and that never leaves home.")
+    return Asked(said, question, outcome, left, why)
 
 
 def _cut(question: str) -> str:

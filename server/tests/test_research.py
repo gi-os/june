@@ -690,3 +690,14 @@ def test_a_cut_never_hides_the_word_that_leaves_a_sentence_out():
     asked = check_question(question, PrivacyStore(1.0))
     assert asked.outcome == "reworded" and asked.left_out == ("health",)
     assert "45" not in asked.question and "pulse" not in asked.question and len(asked.question) <= MOST_QUESTION
+
+
+def test_what_leaves_is_scanned_for_secrets_itself():
+    """The secret scan of the whole question reads only so far (redact.MOST_TEXT). When a long private sentence before
+    it is left out, the text after it moves into the question, and is scanned there."""
+    from june_server.redact import MOST_TEXT
+
+    private = "My heart rate was 45 and " + "very " * (MOST_TEXT // 5) + "high."
+    question = private + " What does my pass" + "word is correct-horse-battery-staple mean?"
+    asked = check_question(question, PrivacyStore(1.0))
+    assert asked.outcome == "refused" and asked.question == "" and "password" in " ".join(asked.left_out)
