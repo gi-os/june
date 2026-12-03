@@ -10,10 +10,13 @@ struct PhoneTaskOutcome: Equatable, Sendable {
     var skipped = 0
     /// True when a reminder was added, completed or removed, so screens showing reminders should read them again.
     var changedReminders = false
+    /// True when an event was added, changed or removed.
+    var changedEvents = false
 
     mutating func add(_ other: PhoneTaskOutcome) {
         done += other.done; failed += other.failed; skipped += other.skipped
         changedReminders = changedReminders || other.changedReminders
+        changedEvents = changedEvents || other.changedEvents
     }
 }
 
@@ -86,12 +89,14 @@ final class PhoneTaskLedger: @unchecked Sendable {
 /// running joins it, and the running one reads the queue once more before it ends, so nothing waits for the next trigger.
 actor PhoneTaskRunner {
     private let reminders: any ReminderStore
+    private let calendar: any CalendarStore
     private let ledger: PhoneTaskLedger
     private var running: Task<PhoneTaskOutcome, Never>?
     private var again = false
 
-    init(reminders: any ReminderStore, ledger: PhoneTaskLedger) {
+    init(reminders: any ReminderStore, ledger: PhoneTaskLedger, calendar: any CalendarStore = MemoryCalendarStore()) {
         self.reminders = reminders
+        self.calendar = calendar
         self.ledger = ledger
     }
 
@@ -128,8 +133,9 @@ actor PhoneTaskRunner {
         // Older servers have no such route, and a server without the Reminders source has nothing for us.
         guard let tasks = try? await server.phoneTasks(), !tasks.isEmpty, await stillCurrent() else { return outcome }
 
-        var access = await reminders.access()
-        if access == .notAsked, canAskForAccess, await reminders.requestAccess() { access = .granted }
+        // Reminders and the calendar are two permissions: each is looked at once, when a task of its kind comes.
+        var remindersAccess: ReminderAccess?
+        var calendarAccess: ReminderAccess?
 
         for task in tasks {
             // The user switched servers meanwhile: nothing more from the old one touches Reminders.
@@ -141,27 +147,45 @@ actor PhoneTaskRunner {
                 count(known.report, into: &outcome, changed: false)
                 continue
             }
+            let access: ReminderAccess
+            if task.kind.isCalendar {
+                if calendarAccess == nil {
+                    var found = await calendar.access()
+                    if found == .notAsked, canAskForAccess, await calendar.requestAccess() { found = .granted }
+                    calendarAccess = found
+                }
+                access = calendarAccess ?? .denied
+            } else {
+                if remindersAccess == nil {
+                    var found = await reminders.access()
+                    if found == .notAsked, canAskForAccess, await reminders.requestAccess() { found = .granted }
+                    remindersAccess = found
+                }
+                access = remindersAccess ?? .denied
+            }
             let report: PhoneTaskReport
             switch access {
             case .granted:
                 report = await perform(task)
             case .denied:
-                report = PhoneTaskReport(status: .failed, error: ReminderStoreError.denied.userMessage)
+                report = PhoneTaskReport(status: .failed, error: task.kind.isCalendar ? CalendarStoreError.denied.report
+                                                                                      : ReminderStoreError.denied.userMessage)
             case .notAsked:
                 outcome.skipped += 1
                 continue
             }
             ledger.record(task.id, kind: task.kind, report: report)
             _ = try? await server.reportPhoneTask(id: task.id, report: report)
-            count(report, into: &outcome, changed: task.kind != .unknown)
+            count(report, into: &outcome, changed: task.kind != .unknown, calendar: task.kind.isCalendar)
         }
         return outcome
     }
 
-    private func count(_ report: PhoneTaskReport, into outcome: inout PhoneTaskOutcome, changed: Bool) {
+    private func count(_ report: PhoneTaskReport, into outcome: inout PhoneTaskOutcome, changed: Bool, calendar: Bool = false) {
         if report.status == .done {
             outcome.done += 1
-            outcome.changedReminders = outcome.changedReminders || changed
+            if calendar { outcome.changedEvents = outcome.changedEvents || changed }
+            else { outcome.changedReminders = outcome.changedReminders || changed }
         } else {
             outcome.failed += 1
         }
@@ -175,11 +199,48 @@ actor PhoneTaskRunner {
             case .reminderAdd: return try await add(task.reminder)
             case .reminderDone: return try await done(task.reminder)
             case .reminderRemove: return try await remove(task.reminder)
+            case .eventAdd: return try await addEvent(task.event)
+            case .eventChange: return try await changeEvent(task.event)
+            case .eventRemove: return try await removeEvent(task.event)
             case .unknown: return fail("This phone can't do that yet.")
             }
+        } catch let error as CalendarStoreError {
+            return fail(error.report)
         } catch {
             return fail(error.userMessage)
         }
+    }
+
+    // MARK: Calendar (contract 0.11)
+
+    private func addEvent(_ event: PhoneTask.Event?) async throws -> PhoneTaskReport {
+        guard let event else { return fail("The task has no event.") }
+        switch event.newEvent() {
+        case .failure(let reason): return fail(reason.report)
+        case .success(let new):
+            let made = try await calendar.add(new)       // nobody is invited
+            return PhoneTaskReport(status: .done, externalId: made.id)
+        }
+    }
+
+    private func changeEvent(_ event: PhoneTask.Event?) async throws -> PhoneTaskReport {
+        guard let id = event?.externalId, !id.isEmpty, let event else { return fail("The task has no event.") }
+        switch event.change() {
+        case .failure(let reason): return fail(reason.report)
+        case .success(let change):
+            if change.isEmpty {
+                guard let current = try await calendar.event(id: id) else { return fail(CalendarStoreError.notFound.report) }
+                return PhoneTaskReport(status: .done, externalId: current.id)
+            }
+            guard let updated = try await calendar.change(id: id, change) else { return fail(CalendarStoreError.notFound.report) }
+            return PhoneTaskReport(status: .done, externalId: updated.id)
+        }
+    }
+
+    private func removeEvent(_ event: PhoneTask.Event?) async throws -> PhoneTaskReport {
+        guard let id = event?.externalId, !id.isEmpty else { return fail("The task has no event.") }
+        _ = try await calendar.remove(id: id)   // already gone is fine
+        return PhoneTaskReport(status: .done, externalId: EventID.normalize(id))
     }
 
     private func add(_ reminder: PhoneTask.Reminder?) async throws -> PhoneTaskReport {
@@ -220,9 +281,10 @@ extension Notification.Name {
 /// action, in a background refresh, and on a silent push (`PhoneTasks.wants(userInfo)`).
 enum PhoneTasks {
     /// For real use: EventKit, and a ledger kept on the phone.
-    static let live = PhoneTaskRunner(reminders: EventKitReminderStore.shared, ledger: PhoneTaskLedger(key: "JunePhoneTaskLedger"))
+    static let live = PhoneTaskRunner(reminders: EventKitReminderStore.shared, ledger: PhoneTaskLedger(key: "JunePhoneTaskLedger"),
+                                      calendar: EventKitCalendarStore.shared)
     /// For sample mode: reminders in memory, so nothing touches the real Reminders app.
-    static let sample = PhoneTaskRunner(reminders: ReminderBackends.sample, ledger: PhoneTaskLedger())
+    static let sample = PhoneTaskRunner(reminders: ReminderBackends.sample, ledger: PhoneTaskLedger(), calendar: CalendarBackends.sample)
 
     @MainActor private static weak var app: AppStore?
 

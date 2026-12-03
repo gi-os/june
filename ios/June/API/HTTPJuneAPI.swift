@@ -533,7 +533,8 @@ struct HTTPJuneAPI: JuneAPI {
     // MARK: On the phone (v0.9)
 
     func phoneTasks() async throws -> [PhoneTask] {
-        try await send(LossyList<PhoneTask>.self, makeRequest("GET", "phone/tasks")).elements
+        // Asks for both kinds this app can do. A server older than 0.11 ignores `kinds` and sends reminders only.
+        try await send(LossyList<PhoneTask>.self, makeRequest("GET", "phone/tasks", query: [.init(name: "kinds", value: "reminder,event")])).elements
     }
 
     func reportPhoneTask(id: String, report: PhoneTaskReport) async throws {

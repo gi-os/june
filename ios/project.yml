@@ -60,7 +60,7 @@ targets:
         NSCameraUsageDescription: June uses the camera when you take a photo to show it.
         NSMicrophoneUsageDescription: June listens during calls and when you record a meeting.
         NSSpeechRecognitionUsageDescription: June turns what you say into text on your phone during calls.
-        NSCalendarsFullAccessUsageDescription: June reads your calendar and sends it to your June server, to fill in your days and prepare for meetings.
+        NSCalendarsFullAccessUsageDescription: June reads your calendar and sends it to your June server, to fill in your days and prepare for meetings. June also adds events you ask for.
         NSRemindersFullAccessUsageDescription: June reads your reminders and sends them to your June server, to keep track of what you promised. June also adds reminders you ask for and marks them done.
         NSContactsUsageDescription: June reads your contacts and sends them to your June server, so it knows who people are.
         NSPhotoLibraryUsageDescription: June reads the date and place of your photos, not the pictures, to fill in your days.

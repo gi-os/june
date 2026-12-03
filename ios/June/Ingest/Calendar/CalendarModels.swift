@@ -1,0 +1,146 @@
+import Foundation
+
+// June adds to the phone's calendar the way she adds to Reminders: a phone task, done with EventKit, then reported
+// (contract 0.11, "Calendar on the phone").
+
+/// An event the phone has, as plain values (EventKit objects never leave `EventKitCalendarStore`).
+struct CalendarEvent: Identifiable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var start: Date
+    var end: Date
+    var allDay: Bool
+    var calendar: String
+    var location: String?
+    var notes: String?
+    var url: String?
+    /// Minutes before the start.
+    var alerts: [Int]
+    /// Someone else is on it. June never changes or removes such an event.
+    var hasGuests: Bool
+    /// The calendar it is in can be changed.
+    var calendarWritable: Bool
+}
+
+/// What `event_add` asks for.
+struct NewEvent: Equatable, Sendable {
+    var title: String
+    var start: Date
+    var end: Date
+    var allDay: Bool = false
+    var calendar: String?
+    var location: String?
+    var notes: String?
+    var url: String?
+    var alerts: [Int] = []
+}
+
+/// What `event_change` asks for: only the fields that change.
+struct EventChange: Equatable, Sendable {
+    var title: String?
+    var start: Date?
+    var end: Date?
+    var allDay: Bool?
+    var calendar: String?
+    var location: String?
+    var notes: String?
+    var url: String?
+    var alerts: [Int]?
+
+    var isEmpty: Bool {
+        title == nil && start == nil && end == nil && allDay == nil && calendar == nil && location == nil && notes == nil
+            && url == nil && alerts == nil
+    }
+}
+
+/// Why a calendar write didn't go. `report` is what the task's `error` says: the contract's own codes for the two it
+/// names, and plain words for the rest.
+enum CalendarStoreError: LocalizedError, Equatable, Sendable {
+    case denied
+    /// The named calendar doesn't exist. June never makes one.
+    case noCalendar
+    /// The calendar can't be changed, or someone else is on the event.
+    case readOnly
+    case notFound
+    case failed(String)
+
+    var errorDescription: String? { report }
+
+    var report: String {
+        switch self {
+        case .denied: "Calendar access is off."
+        case .noCalendar: "no_calendar"
+        case .readOnly: "read_only"
+        case .notFound: "Could not find that event."
+        case .failed(let text): text
+        }
+    }
+}
+
+/// Events go by EventKit's identifier. `/ingest` sends them as `event:<identifier>:<start>`, and the server may hand
+/// either back.
+enum EventID {
+    static func normalize(_ id: String) -> String {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("event:") else { return trimmed }
+        let rest = trimmed.dropFirst("event:".count)
+        // `<identifier>:<start>`: the start is a number after the last colon.
+        if let colon = rest.lastIndex(of: ":"), Double(rest[rest.index(after: colon)...]) != nil { return String(rest[..<colon]) }
+        return String(rest)
+    }
+}
+
+extension PhoneTask {
+    /// The event a calendar task is about (contract 0.11).
+    struct Event: Codable, Hashable, Sendable {
+        var title: String?
+        /// `2026-12-03T09:00:00-05:00`, or a day (`2026-12-03`), which is that day's local midnight.
+        var startsAt: String?
+        var endsAt: String?
+        /// An all-day event starts and ends at local midnight: `endsAt` is the midnight after the last day.
+        var allDay: Bool?
+        /// A calendar by name. Without one, the default calendar.
+        var calendar: String?
+        var location: String?
+        var notes: String?
+        var url: String?
+        /// Minutes before the start.
+        var alerts: [Int]?
+        /// The event's identifier, for `event_change` and `event_remove`.
+        var externalId: String?
+    }
+}
+
+extension PhoneTask.Event {
+    /// A new event, or nil with the reason when something it needs is missing or can't be read.
+    func newEvent() -> Result<NewEvent, CalendarStoreError> {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
+            return .failure(.failed("The event has no title."))
+        }
+        guard let start = startsAt.flatMap({ ReminderDue.parse($0)?.date() }) else {
+            return .failure(.failed("Could not read the start time."))
+        }
+        guard let end = endsAt.flatMap({ ReminderDue.parse($0)?.date() }), end > start else {
+            return .failure(.failed("Could not read the end time."))
+        }
+        return .success(NewEvent(title: title, start: start, end: end, allDay: allDay ?? false, calendar: calendar,
+                                 location: location, notes: notes, url: url, alerts: alerts ?? []))
+    }
+
+    /// Only the fields that came, for `event_change`.
+    func change() -> Result<EventChange, CalendarStoreError> {
+        var out = EventChange()
+        if let title { out.title = title }
+        if let startsAt {
+            guard let date = ReminderDue.parse(startsAt)?.date() else { return .failure(.failed("Could not read the start time.")) }
+            out.start = date
+        }
+        if let endsAt {
+            guard let date = ReminderDue.parse(endsAt)?.date() else { return .failure(.failed("Could not read the end time.")) }
+            out.end = date
+        }
+        out.allDay = allDay
+        out.calendar = calendar; out.location = location; out.notes = notes; out.url = url; out.alerts = alerts
+        return .success(out)
+    }
+}
