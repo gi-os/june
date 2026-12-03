@@ -75,6 +75,7 @@ The tests check every response against the contract with their own description o
 | `src/june_server/agent_tools.py`, `schedule.py` | June's tools for mail and Messages, the calendar, drafts and things for later ([docs/agent-tools.md](docs/agent-tools.md)) |
 | `src/june_server/devices.py` | Pairing and device tokens |
 | `src/june_server/connect/` | June as an MCP server at `/mcp`, with the Claude app's sign-in under `/oauth` ([docs/mcp.md](../docs/mcp.md)) |
+| `src/june_server/web/`, `routes/web.py` | The web client at `/web/`: a browser pairs, signs in with a passkey and approves with it ([docs/web-client.md](docs/web-client.md)) |
 | `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
 | `src/june_server/uploads.py` | Uploaded images and their thumbnails |
 | `docs/memory.md` | Design of the wiki memory (phase 1) |
