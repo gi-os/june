@@ -27,8 +27,10 @@ def empty(response):
     assert response.content == b""
 
 
-def until(ready, seconds: float = 3.0):
-    """Wait for something the server does in the background. Returns what `ready` returns."""
+def until(ready, seconds: float = 15.0):
+    """Wait for something the server does in the background. Returns what `ready` returns.
+
+    Roomy on purpose: it returns the moment `ready` does, so only a loaded machine ever uses the extra time."""
     import time
 
     deadline = time.monotonic() + seconds
