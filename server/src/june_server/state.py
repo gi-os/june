@@ -1037,7 +1037,8 @@ class State:
             return str(problem)
         if getattr(brain, "where", "local") == "cloud":
             return str(problem) or "Could not reach Claude."  # short, plain, and never holds the key
-        return "Could not reach the model on the GPU box."
+        # The box answered, unless it is out of reach: what it said is what they are told (``ModelError.why``).
+        return (problem if isinstance(problem, ModelError) else ModelError(str(problem))).said()
 
     # --- chat ---
 
@@ -1213,7 +1214,7 @@ class State:
                 except Exception as problem:  # an image that can't be read stays home
                     log.warning("Left out an image Claude couldn't be shown: %s", type(problem).__name__)
             if shown:
-                prompt[-1] = {"role": "user", "content": [*shown, {"type": "text", "text": text}]}
+                prompt[-1] = {"role": "user", "content": [*shown, {"type": "text", "text": prompt[-1]["content"]}]}  # as shortened
         if images and not text.strip() and isinstance(prompt[-1]["content"], str):
             # A picture with no words, and it stays home: Claude still gets a turn to answer.
             prompt[-1] = {"role": "user", "content": "(They sent a picture with no words. It stays at home, so you can't see it.)"}
