@@ -548,7 +548,25 @@ def test_a_date_written_out_is_one_date_of_a_source_not_a_weekday_here_and_a_day
     evidence_ = ["14:00 Dentist (in 4 h) December 5 2026-12-05"]  # Saturday 5 December, four hours away
     assert unsupported("Your dentist is on Saturday Dec 5", evidence_) == []
     assert unsupported("Your dentist is on Saturday Dec 4", evidence_) == ["12/4"]  # the 4 is the countdown, not the day
-    assert unsupported("Your dentist is on Friday Dec 5", evidence_) == ["friday"]
+    assert unsupported("Your dentist is on Friday Dec 5", evidence_) == ["friday", "12/5"]
     assert unsupported("Dentist 5 December 2026", evidence_) == []
     assert unsupported("Dentist 5 December 2027", evidence_) == ["2027", "12/5"]  # the year is not there, and nor is the date as one
     assert unsupported("Dentist on the 4th of December", evidence_) == ["12/4"]
+
+
+def test_a_date_is_held_to_its_weekday_even_when_a_source_writes_it_without_one():
+    evidence_ = ["Dentist December 5 2026-12-05"]  # December 5 is written twice, once with no weekday
+    assert unsupported("friday dec 5", evidence_) == ["12/5"]  # lowercase too (the chat voice)
+    assert unsupported("saturday dec 5", evidence_) == []
+    assert unsupported("Dec 5", ["Dentist December 5"]) == []  # nothing to hold a weekday to, and none said
+
+
+def test_the_check_never_raises_on_odd_spellings():
+    for spelling in ["FRİDAY May 8", "ſaturday dec 5", "DECEMBER 5 ", "Mày 8", "May 8th 2026,", "Fri, Dec 32"]:
+        assert isinstance(unsupported(spelling, ["x", "2026-05-08"]), list)
+
+
+def test_each_source_is_read_for_dates_on_its_own():
+    sources = ["Meeting 5", "December 6 call"]  # joined, the first one's 5 would take the second one's December
+    assert unsupported("Call on December 6", sources) == []
+    assert unsupported("Call on 5 December", sources) == ["12/5"]  # a date formed only by joining two sources is not a date

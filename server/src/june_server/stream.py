@@ -145,7 +145,7 @@ _MONTH_WORDS = "|".join(sorted(_MONTHS, key=len, reverse=True))
 _WEEKDAY_WORDS = "|".join(sorted(_WEEKDAYS, key=len, reverse=True))
 _DATE_PHRASE = re.compile(
     rf"(?:\b({_WEEKDAY_WORDS})\.?,?\s+)?(?:\b({_MONTH_WORDS})\.?\s+(\d{{1,2}})|\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH_WORDS})\b)"
-    rf"(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?", re.IGNORECASE,
+    rf"(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?", re.IGNORECASE | re.ASCII,  # ASCII: İ and ſ must not match as i and s
 )
 
 
@@ -155,13 +155,22 @@ def _dates_said(text: str) -> list[tuple[int, int, int | None, int | None]]:
     found = []
     for match in _DATE_PHRASE.finditer(text):
         weekday, month_a, day_a, day_b, month_b, year = match.groups()
-        month, day = _MONTHS[(month_a or month_b).lower()], int(day_a or day_b)
+        month, day = _MONTHS.get((month_a or month_b).lower()), int(day_a or day_b)
+        if month is None or (weekday and weekday.lower() not in _WEEKDAYS):
+            continue
         found.append((month, day, int(year) if year else None, _WEEKDAYS[weekday.lower()] if weekday else None))
     for year, month, day in _ISO.findall(text):
         with contextlib.suppress(ValueError):
             moment = dt.date(int(year), int(month), int(day))
             found.append((moment.month, moment.day, moment.year, moment.weekday()))
     return found
+
+
+def _complete(known: list[tuple[int, int, int | None, int | None]]) -> list[tuple[int, int, int | None, int | None]]:
+    """A date a source writes without its weekday or year ("December 5") gets them from a full date of the same day (2026-12-05)
+    in the sources, so a weekday in the words has something to be held to."""
+    full = {(m, d): (y, w) for m, d, y, w in known if y is not None and w is not None}
+    return [(m, d, y if y is not None else full.get((m, d), (None, None))[0], w if w is not None else full.get((m, d), (None, None))[1]) for m, d, y, w in known]
 
 
 def _twelve_hour(text: str) -> dict[str, set[str]]:
@@ -231,6 +240,7 @@ def unsupported(text: str, texts: Iterable[str]) -> list[str]:
     """Names, numbers and dates in ``text`` that none of ``texts`` has. Empty means it is grounded. A time said the
     12-hour way ("at 3" for 15:00) counts only when it is said as a time of day and its am or pm, if it has one, is the
     source's: "at 3:30 am" is not 15:30, and "in 3 hours" is not the clock."""
+    texts = list(texts)
     haystack = " ".join(texts)
     numbers = _number_forms(haystack)
     said, (mentions, elsewhere) = _twelve_hour(haystack), _clock_mentions(text)
@@ -250,7 +260,7 @@ def unsupported(text: str, texts: Iterable[str]) -> list[str]:
             missing.append(claim)
     # A date written out is checked as one thing: the month and day together (and the weekday and year, if it says them) have to be
     # one date of a source, not a weekday from one place and a day number from another (a countdown, a count).
-    known = _dates_said(haystack)
+    known = _complete([found for one in texts for found in _dates_said(one)])  # each source on its own: two can't join into a date
     for month, day, year, weekday in _dates_said(text):
         if not any(m == month and d == day and (year is None or y is None or y == year) and (weekday is None or w is None or w == weekday)
                    for m, d, y, w in known):
