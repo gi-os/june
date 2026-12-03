@@ -5,6 +5,10 @@ on:
     branches: [main]
   push:
     branches: [main]
+  schedule:
+    # Every night at 04:17 UTC, on main: only the end-to-end tests, with the known defects (see `e2e` below). The
+    # minute is not 00, when GitHub's queue is longest.
+    - cron: '17 4 * * *'
 
 concurrency:
   # A newer push to a pull request makes the older run pointless, so it cancels it. A push to main
@@ -24,6 +28,7 @@ jobs:
       ios: ${{ steps.projects.outputs.ios }}
       ios_matrix: ${{ steps.projects.outputs.ios_matrix }}
       server: ${{ steps.projects.outputs.server }}
+      e2e: ${{ steps.projects.outputs.e2e }}
     steps:
       - uses: actions/checkout@v6
       - name: Detect projects
@@ -47,6 +52,17 @@ jobs:
             echo "ios_matrix={\"include\":[$ios,$ios_ui]}" >> "$GITHUB_OUTPUT"
           else
             echo "ios_matrix={\"include\":[$ios]}" >> "$GITHUB_OUTPUT"
+          fi
+          # The nightly run has no change to look at. It runs the end-to-end tests and nothing else: the iPhone jobs
+          # and the server job run on pushes and pull requests, not at night.
+          if [[ $EVENT == schedule ]]; then
+            echo '::notice::Skipping ios and server: the nightly run only runs the end-to-end tests.'
+            if [[ -d server/tests/e2e ]]; then
+              echo 'e2e=true' >> "$GITHUB_OUTPUT"
+            else
+              echo '::notice::Skipping e2e: server/tests/e2e is missing.'
+            fi
+            exit 0
           fi
           # The iPhone jobs run only when the change can affect the app. The app and its tests read
           # nothing from outside ios/ (the contract and fixtures are checked by their own workflows),
@@ -111,6 +127,25 @@ jobs:
           else
             echo '::notice::Skipping server: server/pyproject.toml is missing.'
           fi
+          # The end-to-end tests run on a pull request that changes server/ (or this workflow, which defines them), and
+          # every night on main (above). A push to main does not start them. They do not block anything yet, so any
+          # doubt (nothing to compare with, a diff that fails) means they run.
+          if [[ $EVENT == pull_request ]]; then
+            if [[ ! -d server/tests/e2e ]]; then
+              echo '::notice::Skipping e2e: server/tests/e2e is missing.'
+            elif [[ -n $compare_to ]] \
+                && server_changed=$(git diff --no-renames --name-only "$compare_to" HEAD -- server/ .github/workflows/ci.yml); then
+              if [[ -n $server_changed ]]; then
+                echo 'This change touches server/ or the CI workflow, so the end-to-end tests run.'
+                echo 'e2e=true' >> "$GITHUB_OUTPUT"
+              else
+                echo '::notice::Skipping e2e: nothing under server/ and not the CI workflow changed.'
+              fi
+            else
+              echo "::warning::Could not list the changed files for this $EVENT, so the end-to-end tests run."
+              echo 'e2e=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
 
   ios:
     name: ${{ matrix.name }}
@@ -163,3 +198,82 @@ jobs:
       - name: Test
         working-directory: server
         run: uv run pytest
+
+  # The end-to-end tests: real servers started on empty folders and used the way a phone uses them (server/tests/e2e,
+  # see its README.md). They run on a pull request that changes server/ and every night on main, where the tests marked
+  # known_defect (expected to fail until their fix lands) ride along; on a pull request those are left out.
+  #
+  # Not blocking yet. `continue-on-error` keeps a failure here from failing the workflow or holding up a merge, and the
+  # job summary says what failed. To make it blocking, after ten clean runs in a row: delete the `continue-on-error` line
+  # below, and add `e2e` to the required checks in the branch rules (a skipped job counts as passing there).
+  # One test at a time on purpose: do not add xdist until someone has tried it here.
+  e2e:
+    needs: detect
+    if: needs.detect.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # the upgrade test builds the v0.6.0 data folder from the release tag, so it needs the tags
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: '3.12'
+      - name: End-to-end tests
+        working-directory: server
+        timeout-minutes: 15
+        env:
+          EVENT: ${{ github.event_name }}
+          PYTHONUNBUFFERED: 1
+        run: |
+          set -o pipefail
+          args=()
+          # The known defects ride along at night only. They are marked xfail (harness/flows.py, known_defect).
+          [[ $EVENT == schedule ]] || args+=(-m 'not xfail')
+          uv run pytest tests/e2e "${args[@]}" -rfEX --durations=10 2>&1 | tee e2e.log
+      - name: Summary
+        if: always()
+        working-directory: server
+        run: |
+          failed=$(grep -E '^(FAILED|ERROR|XPASS)' e2e.log 2>/dev/null | cut -c1-300 || true)
+          if [[ -n $failed ]]; then
+            echo "::warning title=End-to-end tests::Some failed. They do not block merging; the job summary says which."
+          fi
+          {
+            echo '## End-to-end tests'
+            echo
+            if [[ ! -s e2e.log ]]; then
+              echo 'The tests did not start. See the steps above.'
+            else
+              tail -n 1 e2e.log
+              if [[ -n $failed ]]; then
+                echo
+                echo 'What failed:'
+                echo
+                echo '```'
+                echo "$failed"
+                echo '```'
+              fi
+              known=$(awk '/known defects: what each one fails with today/ {on=1; print; next} on && /^====/ {exit} on {print}' e2e.log | cut -c1-300 | head -60 || true)
+              if [[ -n $known ]]; then
+                echo
+                echo '<details><summary>Known defects, and what each one fails with today</summary>'
+                echo
+                echo '```'
+                echo "$known"
+                echo '```'
+                echo '</details>'
+              fi
+              slowest=$(grep -A10 'slowest .* durations' e2e.log | cut -c1-200 || true)
+              if [[ -n $slowest ]]; then
+                echo
+                echo '<details><summary>Slowest tests</summary>'
+                echo
+                echo '```'
+                echo "$slowest"
+                echo '```'
+                echo '</details>'
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
