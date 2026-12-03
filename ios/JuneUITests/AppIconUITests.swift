@@ -2,6 +2,11 @@ import XCTest
 
 /// Settings changes the app icon for real: the picker asks iOS, iOS shows its message, and the picker shows the
 /// new choice. The test puts the first icon back at the end.
+///
+/// While iOS's message is up, the test talks only to the home screen, which owns the message. The app sits behind
+/// it and may not answer: on a slow machine a tap sent through the app waited a minute for the app to settle, and
+/// the next question to the app timed out. So the tap goes through the home screen's coordinates, and the app is
+/// asked again only after the message is gone.
 final class AppIconUITests: XCTestCase {
 
     override func setUp() {
@@ -12,26 +17,20 @@ final class AppIconUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
-    /// iOS says "You have changed the icon" after every change. On iOS 27 the message belongs to the home screen,
-    /// not to the app; both are checked, in case that differs between versions.
+    /// Picks one icon in the picker, closes iOS's "You have changed the icon" message and waits for the picker to
+    /// show the choice.
     @MainActor
-    private func dismissIconMessage(_ app: XCUIApplication) {
+    private func pick(_ button: XCUIElement, _ name: String) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let deadline = Date().addingTimeInterval(30)
-        while Date() < deadline {
-            for owner in [app, springboard] {
-                let ok = owner.alerts.buttons["OK"].firstMatch
-                if ok.exists { ok.tap(); return }
-            }
-            usleep(300_000)
-        }
-        XCTFail("iOS showed no message after the icon change")
-    }
-
-    @MainActor
-    private func waitUntilSelected(_ element: XCUIElement, _ message: String) {
-        let selected = expectation(for: NSPredicate(format: "isSelected == true"), evaluatedWith: element)
-        XCTAssertEqual(XCTWaiter().wait(for: [selected], timeout: 10), .completed, message)
+        let frame = button.frame
+        springboard.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+            .tap()
+        let ok = springboard.alerts.buttons["OK"].firstMatch
+        XCTAssertTrue(ok.waitForExistence(timeout: 60), "iOS showed no message after picking \(name)")
+        ok.tap()
+        let selected = expectation(for: NSPredicate(format: "isSelected == true"), evaluatedWith: button)
+        XCTAssertEqual(XCTWaiter().wait(for: [selected], timeout: 30), .completed, "\(name) wasn't selected")
     }
 
     @MainActor
@@ -59,21 +58,14 @@ final class AppIconUITests: XCTestCase {
             XCTAssertTrue(element(app, "appIcon-\(color)").exists, "No \(color) icon")
         }
         // An earlier run that stopped halfway may have left another icon on.
-        if !clay.isSelected {
-            clay.tap()
-            dismissIconMessage(app)
-            waitUntilSelected(clay, "Clay wasn't selected")
-        }
+        if !clay.isSelected { pick(clay, "Clay") }
 
-        ochre.tap()
-        dismissIconMessage(app)
-        waitUntilSelected(ochre, "Ochre wasn't selected after picking it")
+        pick(ochre, "Ochre")
         XCTAssertFalse(clay.isSelected, "Clay stayed selected")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Ochre'")).firstMatch.exists,
                       "Settings doesn't name the new icon")
 
-        clay.tap()
-        dismissIconMessage(app)
-        waitUntilSelected(clay, "Clay wasn't selected after going back")
+        pick(clay, "Clay")
+        XCTAssertFalse(ochre.isSelected, "Ochre stayed selected")
     }
 }
