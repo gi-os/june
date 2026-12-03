@@ -3,10 +3,10 @@
 Served now, and left out of the OpenAPI schema until contract 0.11 (PR 139) is on main and lists them
 (``tests/test_contract_doc.py`` checks the schema against docs/api.md). Then drop ``include_in_schema``.
 
-``GET /apps``, ``GET /apps/{id}`` and ``DELETE /apps/{id}`` belong to the 0.9 apps (PR 120, not on main yet). Until
-both are on main, a package's view is at ``GET /apps/{id}/about``; when PR 120 lands, its routes hand ids of
-packages to ``state.packages`` (``summary``, ``view``, ``remove``). This router must come before PR 120's in
-``routes/__init__.py``, so ``/apps/catalog`` and ``/apps/install`` aren't taken for an app id.
+``GET /apps``, ``GET /apps/{id}`` and ``DELETE /apps/{id}`` belong to the 0.9 apps (``routes/apps.py``). They don't
+hand ids of packages to ``state.packages`` (``summary``, ``view``, ``remove``) yet, so a package's view is at
+``GET /apps/{id}/about``. This router must come before ``routes/apps.py`` in ``routes/__init__.py``, so
+``/apps/catalog`` and ``/apps/install`` aren't taken for an app id.
 """
 
 from fastapi import APIRouter, Body, Depends, Request, Response

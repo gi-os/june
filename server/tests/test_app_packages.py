@@ -649,8 +649,8 @@ def test_an_apps_items_go_in_what_june_did_once(tmp_path):
 
 
 def test_each_gate_kind_is_defined_once():
-    """When the 0.9 apps (PR 120) and app packages are both on main they share kind names: each key must be there once,
-    or the last one wins without a word."""
+    """The 0.9 apps and app packages share kind names: each key must be there once, or the last one wins without a
+    word."""
     import ast
 
     from june_server import sentinel

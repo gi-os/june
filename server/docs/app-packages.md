@@ -3,7 +3,7 @@
 How the server reads, installs and runs app packages (contract 0.11, "App packages"). The design is
 [`docs/app-packages.md`](../../docs/app-packages.md); this page says what is built and where it differs.
 
-The code is in `server/src/june_server/app_packages/`; the catalog in `server/src/june_server/app_catalog/`. The 0.9 apps June writes (`apps.py`, [PR 120](https://github.com/gi-os/june/pull/120))
+The code is in `server/src/june_server/app_packages/`; the catalog in `server/src/june_server/app_catalog/`. The 0.9 apps June writes (`apps.py`, [`docs/apps.md`](apps.md))
 live beside it, not inside it.
 
 ## What a package is
@@ -143,8 +143,8 @@ App rooms get their own, which reads inside https:
 | `app.remove` | ask | ask | 10 an hour |
 | `app.write` | ask | ask | 20 an hour |
 
-`app.read`, `app.run` and `app.remove` are also the 0.9 apps' kinds (PR 120) and are written as that PR writes them, so
-the two agree on main. A "reads" kind is allowed while June is paused, so the app store refuses an app tool read and a
+`app.read`, `app.run`, `app.remove` and `app.write` are the 0.9 apps' kinds, defined once in `sentinel.py` and used by
+both. A "reads" kind is allowed while June is paused, so the app store refuses an app tool read and a
 background run itself while she is paused. `app.change` here is an app tool that changes something (contract 0.11);
 0.11 calls June changing one of her own apps `app.write`.
 
@@ -267,11 +267,12 @@ gate.
 - A package's own Python dependencies (`pyproject.toml` with `uv.lock`) aren't installed in its room. Its code may use
   the standard library and what the workroom image has. The image has no `mcp` package yet, so a local tools part
   runs on a back end only once the image gains it.
-- Data kinds: only the names are handed in. Their builders (`money` first) come with PR 120's `State.app_data`.
+- Data kinds: only the names are handed in. `State.app_data` (the 0.9 apps') builds `money`, but isn't handed to
+  `Packages` yet.
 - The install card's switches (links, settings) as editable proposal details; settings are set with `PATCH` after
   install for now.
 - Re-listing tools every ten minutes to hold changed descriptions: descriptions are pinned at install and checked
   again at each update.
-- `GET /apps`, `GET /apps/{id}` and `DELETE /apps/{id}` for packages: those routes are PR 120's. Until it is on main,
-  a package's view is at `GET /apps/{id}/about`, and `Packages.summary`, `view` and `remove` are what PR 120's routes
-  should call for ids under `packages/`.
+- `GET /apps`, `GET /apps/{id}` and `DELETE /apps/{id}` for packages: those routes are the 0.9 apps' (`routes/apps.py`)
+  and don't know packages yet. A package's view is at `GET /apps/{id}/about`, and `Packages.summary`, `view` and
+  `remove` are what those routes should call for ids under `packages/`.
