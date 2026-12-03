@@ -250,7 +250,7 @@ def test_a_desk_task_types_under_its_grant_without_asking(browsing):
     turn: dict = {"task": "task_shop", "trigger": "you", "owner_said": "message the shop: see you at 7, and bring the lamp"}
     asked: list[str] = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):
         asked.append(command)
         return "approve"
 

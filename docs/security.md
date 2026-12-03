@@ -39,7 +39,6 @@ Text from the web, mail, Messages, calendar invites, Desk task results, files an
 
 **Missing:**
 - After outside text, `search_memory`, `read_file` and the safe commands stay open: they only read, and what they return can go out only through a step that asks.
-- An approved `sh x.sh` shows only the command, not the script June wrote. The approval card must show the script, or a script June wrote this session must always ask.
 - Mail and Messages text is not redacted before the model.
 - Mail and Messages text is not fenced yet (`redact.fence`).
 - A link on the page, followed as it is, goes at once even after a page was read, so the choice of link is a slow side channel (one click per letter, up to the 300 navigations an hour). A small limit on link-follows per host once the turn is tainted would close most of it.
@@ -169,7 +168,7 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | `state.py` `_use_tool`: `search_memory`, `read_skill` | `memory.read` | |
 | `_use_tool`: `remember` | `memory.write` | Asks once the turn is tainted, on a card that shows the fact |
 | `_use_tool`: `save_skill` | `skill.write` | Asks once the turn is tainted, on a card that shows the steps |
-| `_use_tool`: `write_file` | `file.write` | Asks once the turn is tainted, on a card that shows the text. Show the script on any approval that runs it (missing) |
+| `_use_tool`: `write_file` | `file.write` | Asks once the turn is tainted, on a card that shows the text. A card that runs a script June wrote shows the script |
 | `_use_tool`: `read_file`, `list_files` | `file.read`, `file.list` | A file June didn't write in a clean turn taints the turn |
 | `_run_command` | `command.safe` (a read), `command.workspace` (local git that changes the workspace: not while paused, and what the owner set for `command.safe` applies too) or `command.run` | Checked again inside the card's action, after approval. An approved command's output is redacted, fenced and taints the turn, and so does a safe one that shows a file June didn't write |
 | browser open, back, a link on the page | `browser.navigate` | Asks for an address June composed once the turn is tainted, unless it is the page she is on |
