@@ -46,9 +46,10 @@ struct JuneApp: App {
                     setupStore.reset(); actions.reset(); liveCards.reset()
                     privacy.reset(); meetings.reset(); money.reset(); desk.reset()
                 }
-                // Each time June comes to the front, send what's new on the phone (at most hourly).
+                // Each time June comes to the front, send what's new on the phone (at most hourly), and bring in
+                // what June said by herself meanwhile, whichever tab is open.
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { Task { await setupStore.keepUp() } }
+                    if phase == .active { Task { await setupStore.keepUp() }; Task { await store.refreshChat() } }
                 }
         }
     }
