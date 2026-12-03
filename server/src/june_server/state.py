@@ -30,7 +30,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from . import clock, gate as hands, intents, sample, sample_activity, sample_life
-from .activity import ActivityLog
+from .activity import ActivityLog, Undo
 from .changes import Changes, owner_asked
 from .config import KeyFileError, Settings, claude_key
 from .errors import ApiError, not_found
@@ -127,7 +127,7 @@ from .research import Research
 from .rooms import Rooms
 from .redact import fence
 from .sentinel import Sentinel
-from .push import Notifier
+from .push import Note, Notifier
 from .memory.pagefile import Source as PageSource
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
@@ -428,6 +428,7 @@ class State:
         # The Undo of an add to Reminders is known from the start, so an entry kept across a restart still has it.
         self._undo_for_reminders()
         self.notifier = Notifier(self)
+        self._tell_about_connectors()
         self.tasks.on_status = self._task_status
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
@@ -548,6 +549,20 @@ class State:
             activity.record(kind, title, **fields)
         except Exception as problem:  # the log is a bonus: it never fails what was asked
             log.warning("Couldn't say what June did (%s)", type(problem).__name__)
+
+    def _tell_about_connectors(self) -> None:
+        """A new suggestion is a push of the "suggestions" kind, and a connection that is Undo-able in What June Did
+        (``_connect_card`` writes it). Neither carries more than the service's name."""
+        self.activity.on_undo("connector.disconnect", lambda args: self.connectors.disconnect(str(args.get("id", "")), False))
+
+        def suggested(entry, why: str, origin: str) -> None:
+            card = self.connectors.card_id(entry.id)
+            self.notifier.notify(Note(
+                kind="suggestions", key=card, title=f"Connect {entry.name}?", link=f"june://connect/{entry.id}", card_id=card,
+                categories=(entry.id, "mail") if origin == "mail" else (entry.id,),  # kept home, it goes out as the generic words
+            ))
+
+        self.connectors.on_suggested = suggested
 
     def _undo_for_reminders(self) -> None:
         self.activity.on_undo("reminders.remove", lambda args: self.phone.take_back(list(args.get("tasks", []))))
@@ -1444,6 +1459,10 @@ class State:
             except (Refused, RuntimeError) as stop:
                 return False, str(stop) or f"{name} isn't signed in any more."
             self.connectors.suggestions.done(connector.id)
+            self.record_change(  # under the proposal's own key: the log's entry for the finished card is this one, not a second
+                "connected", f"Connected {name}", detail=does, key=f"proposal:{proposal.id}",
+                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id}),
+            )
             return True, f"Connected {name}."
 
         loop = asyncio.get_running_loop()
