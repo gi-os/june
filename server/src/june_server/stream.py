@@ -119,6 +119,28 @@ def _number_forms(text: str) -> set[str]:
     return {":".join(str(int(part)) for part in re.split(r"[:.,]", found) if part.isdigit()) for found in re.findall(r"\d+(?:[:.,]\d+)*", text)}
 
 
+_MONTHS = {name: number for number, names in enumerate(
+    (("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",), ("jun", "june"), ("jul", "july"), ("aug", "august"),
+     ("sep", "sept", "september"), ("oct", "october"), ("nov", "november"), ("dec", "december")), 1) for name in names}  # fmt: skip
+_WEEKDAYS = {name: number for number, names in enumerate(
+    (("mon", "monday"), ("tue", "tues", "tuesday"), ("wed", "wednesday"), ("thu", "thur", "thurs", "thursday"), ("fri", "friday"),
+     ("sat", "saturday"), ("sun", "sunday"))) for name in names}  # fmt: skip
+_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+
+
+def _date_word_in(claim: str, low: str, haystack: str) -> bool:
+    """A month or a weekday in the words is in the source when the source says it, or has a date (2026-12-05) in that month or on that day."""
+    if claim in low:
+        return True
+    dates = []
+    for year, month, day in _ISO.findall(haystack):
+        with contextlib.suppress(ValueError):
+            dates.append(dt.date(int(year), int(month), int(day)))
+    if claim in _MONTHS:
+        return any(d.month == _MONTHS[claim] for d in dates)
+    return any(d.weekday() == _WEEKDAYS[claim] for d in dates)
+
+
 def _twelve_hour(text: str) -> dict[str, set[str]]:
     """The way people say the times in ``text``, with the half of the day each is from: 15:00 is also "3" (pm), 15:30 is
     "3:30" (pm), 03:30 is "3:30" (am), and 00:15 is "12:15" (am)."""
@@ -198,6 +220,9 @@ def unsupported(text: str, texts: Iterable[str]) -> list[str]:
             if claim in said and claim in mentions and claim not in elsewhere and all(half is None or half in said[claim] for half in mentions[claim]):
                 continue
             missing.append(claim)
+        elif claim in _MONTHS or claim in _WEEKDAYS:
+            if not _date_word_in(claim, low, haystack):
+                missing.append(claim)
         elif claim.replace("’", "'") not in low:
             missing.append(claim)
     return missing

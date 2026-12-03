@@ -151,8 +151,10 @@ class Life:
         cards += self._birthday_cards(now)
         cards += self._learned_cards(now)
         cards += self._meeting_cards(now)
-        cards += [c for c in live if c.stream and c.stream.kept]  # what you kept stays, after what needs you now, so it can't crowd Today
-        return cards
+        cards += [c for c in live if c.stream and c.stream.kept]
+        # What you kept (a card of the stream's, a follow-up, a recap) stays, but after everything that needs you now, so
+        # however many you keep they can't push a due reminder or what is coming up off the few cards Today shows.
+        return [c for c in cards if not (c.stream and c.stream.kept)] + [c for c in cards if c.stream and c.stream.kept]
 
     def _meeting_cards(self, now: dt.datetime) -> list[Card]:
         """From a notes service: prep before a meeting, what was decided, and what you owe."""
@@ -229,7 +231,7 @@ class Life:
         totals = Counter()
         for item in done:
             totals[item.get("noun") or item["kind"]] += int(item.get("count", 1))
-        return texts + [f"{noun} {count}" for noun, count in totals.items()]
+        return texts + [f"{noun} {count}" for noun, count in totals.items()] + [day.isoformat()]  # the day the card names is the day of the items
 
     def _recap_card(self, day: dt.date, now: dt.datetime) -> Card | None:
         sentence = self.state.activity.recap(day)

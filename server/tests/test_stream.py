@@ -534,3 +534,11 @@ def test_kept_cards_come_after_what_needs_you_now_so_they_cannot_crowd_it_out(cl
     june(client).today.put(Card(id="card_browser", kind="other", tag="June needs you", pebble="clay", title="Needs you in the browser", actions=[], sources=[], created_at=at(10)))
     first = [c.id for c in june(client).life.today().cards]
     assert "card_browser" in first and first[0] == "card_browser"  # ...until something needs you: that comes first
+
+
+def test_a_month_or_a_weekday_is_in_the_source_when_the_source_has_a_date_that_fits():
+    assert unsupported("Due Dec 5", ["Dune", "due 2026-12-05"]) == []
+    assert unsupported("Due Jan 5", ["Dune", "due 2026-12-05"]) == ["jan"]
+    assert unsupported("Due Saturday", ["due 2026-12-05"]) == []  # 5 December 2026 is a Saturday
+    assert unsupported("Due Friday", ["due 2026-12-05"]) == ["friday"]
+    assert unsupported("Due Friday", ["due on Friday"]) == []

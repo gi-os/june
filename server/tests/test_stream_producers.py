@@ -265,3 +265,37 @@ def test_a_recap_you_kept_stays_in_the_afternoon_and_the_next_days_until_you_rem
     assert stream_cards(real, "recap") == []
     now["now"] = at(10, day=7)
     assert stream_cards(real, "recap") == []
+
+
+def test_a_recap_for_an_earlier_day_stays_checked_and_keeps_its_see_link(real, now):
+    state(real).activity.record("filed", "Filed 3 emails", on_her_own=True, count=3, noun="email")
+    now["now"] = at(9, day=3)
+    (card,) = stream_cards(real, "recap")
+    press(real, card["id"], "act_keep")
+    now["now"] = at(10, day=8)
+    (later,) = stream_cards(real, "recap")
+    assert later["title"] == "On Dec 2 I filed 3 emails"
+    assert later["stream"]["checked"] is True and "act_activity" in [a["id"] for a in later["actions"]]  # See stays
+
+
+def test_kept_recaps_never_push_a_due_reminder_or_what_is_coming_off_todays_first_cards(real, now):
+    from test_real_server import send_items
+
+    log = state(real).activity
+    for day in range(2, 11):  # nine days of recaps, each kept the next morning
+        log.record("filed", f"Filed {day} emails", on_her_own=True, count=day, noun="email", at=at(10, day=day))
+    for day in range(3, 12):
+        now["now"] = at(9, day=day)
+        for card in stream_cards(real, "recap"):
+            if not card["stream"].get("kept"):
+                press(real, card["id"], "act_keep")
+    now["now"] = at(14, day=12)
+    send_items(real, "reminders", {"id": "r1", "kind": "reminder", "at": at(9, day=12).isoformat(), "title": "Pay rent", "data": {"due": True}})
+    send_items(real, "calendar", {"id": "e1", "kind": "event", "at": at(15, day=12).isoformat(), "title": "Dentist"})
+    cards = real.get("/v1/today").json()["cards"]
+    assert len(cards) == 8
+    titles = " | ".join(c["title"] for c in cards[:3])
+    assert "Pay rent" in titles or any("Pay rent" in c["title"] for c in cards[:2])
+    assert any(c["tag"] == "Coming up" for c in cards[:3])
+    assert [c.get("stream", {}).get("kept") for c in cards[:2]] != [True, True]  # kept recaps come last
+    assert all(c.get("stream", {}).get("kept") for c in cards[-3:])  # and are what is left at the end
