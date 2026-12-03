@@ -392,3 +392,13 @@ def _a_run_of(text: str, said: str, typed: list[str]) -> bool:
                 return True
         start = said.find(run, start + 1)
     return False
+
+
+def in_owners_words(fact: str, words: str) -> bool:
+    """Whether a fact June notes is a run of what the owner wrote (``said_by_owner``), or would be but for the two things a
+    note-taker changes without changing a word: a capital first letter, and a full stop at the end. Anything else (another
+    word, one more clause, another order) is not their words."""
+    if not any(ch.isalnum() for ch in fact):
+        return False
+    plain = fact if fact.endswith("..") else fact.removesuffix(".")
+    return any(said_by_owner(text, words) for text in (fact, plain, plain[:1].lower() + plain[1:]) if text)

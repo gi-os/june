@@ -153,7 +153,7 @@ from .memory.pagefile import Source as PageSource
 from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
-from .taint import LinkFilter, Outside, pages_outside, said_by_owner
+from .taint import LinkFilter, Outside, in_owners_words, pages_outside, said_by_owner
 from .threads import MAIN, Chat
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -1452,12 +1452,19 @@ class State:
                 hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), asked_for=owner_asked("fact", asked, desk="run" in turn))
                 acted = await self.gate.act("memory.write", about, "a fact from chat", turn, hand, says=[about, fact])
                 if not acted.ran:
-                    if self.gate.tainted(turn):  # outside text may have shaped it: once approved it is kept as outside
-                        hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), origin="outside", asked_for=owner_asked("fact", asked, desk="run" in turn))
+                    theirs = None
+                    if self.gate.tainted(turn):  # outside text may have shaped it: once approved it is kept as outside,
+                        noted = {"cloud": bool(turn.get("withheld")), "asked_for": owner_asked("fact", asked, desk="run" in turn)}
+                        hand = hands.remember(self, about, kind, fact, asked, origin="outside", **noted)
+                        kept = clean_fact(fact, count=False)  # as it will be kept: only looking, nothing is counted
+                        if kept == fact and in_owners_words(kept, acting(turn).said):
+                            # unless it is their own words, the card shows them exactly as kept, and they approve it with their key
+                            mine = hands.remember(self, about, kind, fact, asked, origin="yours", **noted)
+                            theirs = lambda card: mine if f"Fact: {kept}" in card else None  # noqa: E731
                     return await self._keep_after_ok(
                         acted, hand, about, f"Note on {about[:60]}",
                         [ProposalDetail(id="about", label="About", value=about, editable=False), ProposalDetail(id="fact", label="Fact", value=fact, editable=False)],
-                        approver, turn, lambda _: (True, f"Saved on {about}."),
+                        approver, turn, lambda _: (True, f"Saved on {about}."), theirs=theirs,
                     )
                 return f"Saved on {about}.", ToolLine(summary=f"noted on {about[:60]}"), None, None
             if name == "read_skill":
@@ -1642,9 +1649,12 @@ class State:
     async def _keep_after_ok(
         self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done, *,
         kind: str = "other", no: str = "They said no. Don't keep it.", skipped: str | None = None, outcome: str | None = None, summary: str | None = None, most: int | None = None,
+        theirs: Callable[[list[str]], hands.Hand | None] | None = None,
     ):
         """A note, a skill or a file the gate wants their OK for: an approval in a Desk task, a card in chat, showing
-        all of it. ``done(value)`` says how it went once written: (ok, what to say)."""
+        all of it. ``done(value)`` says how it went once written: (ok, what to say). ``theirs(card)`` is asked once they
+        approve, with what the card showed them if they approved it with their device's key (``_signed_card``): it may
+        give the hand to run instead (a fact in their own words is kept as theirs)."""
         if not acted.waiting:
             return self._not_done(acted.why_not)
         decision = acted.decision
@@ -1657,6 +1667,8 @@ class State:
             if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.", kind=decision.kind, target=target) != "approve":
                 self.gate.declined(decision, target)
                 return no, ToolLine(summary=skipped or f"skipped: {title[:60]}"), None, None
+            if theirs is not None:
+                hand = theirs(self._signed_card(turn.pop("approved_card", None))) or hand
             try:
                 ok, said = done(await self.gate.do(decision, hand, target=target, approval="desk"))
             except Refused as stop:
@@ -1674,8 +1686,9 @@ class State:
         )
 
         async def run() -> tuple[bool, str]:
+            chosen = (theirs(self._signed_card(proposal.id)) if theirs is not None else None) or hand
             try:
-                value = await self.gate.do(decision, hand, target=target, approval=proposal.id)
+                value = await self.gate.do(decision, chosen, target=target, approval=proposal.id)
             except Refused as stop:
                 return False, str(stop)
             return done(value)
@@ -1687,6 +1700,17 @@ class State:
             None,
             proposal,
         )
+
+    def _signed_card(self, proposal_id: str | None) -> list[str]:
+        """What a card showed the owner, a line each (its title, summary and details, as the phone signs them), once they
+        approved it with one of their device's keys. Nothing for a card approved unsigned (a device without keys), or not
+        approved."""
+        if not proposal_id or not self.proposals.has(proposal_id):
+            return []
+        card = self.proposals.get(proposal_id)
+        if card.approved_by is None or card.approved_by.signed_with not in ("tap", "auth"):
+            return []
+        return intents.describe(card).splitlines()
 
     @staticmethod
     def _connect_changes(connector) -> str:
@@ -3549,9 +3573,12 @@ class State:
                 if value:
                     asked[key] = value
             self._desk_proposal(run, asked, kind, folder, target, trigger or "you", source)  # the same approval as a proposal the phone signs
+            turn.pop("approved_card", None)
             decision = await self._await_approval(run, asked)
             if self._tightened(brain, withheld):
                 return "deny"  # the OK came after your settings got stricter: nothing happens, and the task stops at its next step
+            if decision == "approve":
+                turn["approved_card"] = asked.get("proposal_id")  # the card they approved, for a step that keeps what it showed
             return decision
 
         def check() -> None:
@@ -3649,7 +3676,8 @@ class State:
     def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False, origin: str | None = None, asked_for: bool = False) -> None:
         """A fact from chat, on its page in your own wiki. ``cloud`` says Claude was answering: the fact
         is then Claude's to know later (see ``cloud_chat_sources``). ``origin`` is ``outside`` for a fact June
-        noted after reading outside text (they approved it on a card): left out, a chat fact is theirs. ``asked_for``
+        noted after reading outside text (they approved it on a card), and ``yours`` for one of those that is their own
+        words, which the card showed exactly as kept and they approved with their key: left out, a chat fact is theirs. ``asked_for``
         says they asked for it (What June Did shows it as theirs, or as June's own)."""
         store = self.mine.store
         about, fact = clean(about, 80), clean_fact(fact)
