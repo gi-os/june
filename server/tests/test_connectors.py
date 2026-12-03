@@ -1127,6 +1127,10 @@ def test_the_sign_in_code_stays_out_of_the_access_log(anon):
     other = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("c", "GET", "/v1/today?code=1", "1.1", 200), None)
     hide.filter(other)
     assert other.args[2] == "/v1/today?code=1"  # nothing else is touched
+    line = '127.0.0.1:5 - "GET /connectors/callback?code=abc123&state=xyz789 HTTP/1.1" 400'
+    folded = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, line, None, None)  # as the log redaction leaves it
+    hide.filter(folded)
+    assert folded.getMessage() == '127.0.0.1:5 - "GET /connectors/callback?code=…&state=… HTTP/1.1" 400'
     connector_page.hide_codes_in_logs()
     connector_page.hide_codes_in_logs()
     assert len([f for f in logging.getLogger("uvicorn.access").filters if isinstance(f, connector_page.HideSignInCodes)]) == 1

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import dataclasses
 import logging
 import os
@@ -69,6 +70,18 @@ class Server(uvicorn.Server):
     def handle_exit(self, sig, frame) -> None:
         self._on_exit()
         super().handle_exit(sig, frame)
+
+
+def log_config() -> dict:
+    """uvicorn's logging, with the access line written from the message like every other line.
+
+    ``install_log_redaction`` folds a record's arguments into its message, and redacts it, when the
+    record is made. uvicorn's own access formatter reads those arguments, so with it every request
+    wrote a traceback to the log instead of its line.
+    """
+    config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    config["formatters"]["access"] = dict(config["formatters"]["default"])
+    return config
 
 
 def installed_config(explicit: Path | None) -> Path | None:
@@ -294,7 +307,7 @@ def main(argv: list[str] | None = None) -> None:
             print("         server can try to guess it.")
     print(flush=True, end="")
 
-    config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=5)
+    config = uvicorn.Config(app, host=host, port=port, log_config=log_config(), timeout_graceful_shutdown=5)
     Server(config, on_exit=app.state.june.close_streams).run()
 
 
