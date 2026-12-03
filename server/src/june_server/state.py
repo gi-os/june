@@ -2450,6 +2450,8 @@ class State:
             if cost is not None and not shows_total(await browser.all_text(), cost.amount, cost.currency):
                 return False, f"The total on the page isn't {cost.amount} {cost.currency} anymore, so nothing was bought. Ask June again."
             hand = hands.type_marked(browser, pin, text, submit) if typing else hands.click_marked(browser, pin)
+            if cost is not None and approval:
+                self.proposals.spending(approval)  # the click that spends: from here a failure may have paid
             try:
                 done = await self.gate.do(decision, hand, target=url, approval=approval, cost=amount)
             except Refused as stop:
@@ -2698,6 +2700,7 @@ class State:
                 details = await asyncio.to_thread(self.passwords.card, card.id, GateRecord(decision.id, approval, origin, amount))
             except PasswordsUnavailable as problem:
                 return False, str(problem)
+            self.proposals.spending(approval)  # the real card goes into the page: from here no one can say that nothing was paid
             try:
                 hand = hands.fill_card(browser, details, origin)
                 outcome = await self.gate.do(decision, hand, target=url, approval=approval, cost=amount, spends=False)
@@ -2833,6 +2836,7 @@ class State:
                 elif not shows_total(await browser.all_text(), amount, currency):
                     why = f"The total changed after the card went in, so June didn't place the order. It's no longer {amount} {currency}."
                 else:
+                    self.proposals.spending(approval)  # the card is paused until this step: from here a failure may have paid
                     try:  # the step that spends: the gate checks the caps once more and holds the cost, then the card opens
                         placed = bool(await self.gate.do(
                             decision, hands.open_card_and_press(self.cards, card.id, browser, pin), target=url, approval=approval, cost=amount,
@@ -2952,9 +2956,14 @@ class State:
         who = ACTING.get()  # the reply it carries on, for grants
 
         async def run() -> tuple[bool, str]:
-            if self._tightened(answering, was):  # the OK came after your settings got stricter: it doesn't happen
-                return False, "Your privacy settings changed, so this didn't run."
-            ok, said = await action(proposal.id)  # the approval the gate records
+            ok = False
+            try:
+                if self._tightened(answering, was):  # the OK came after your settings got stricter: it doesn't happen
+                    return False, "Your privacy settings changed, so this didn't run."
+                ok, said = await action(proposal.id)  # the approval the gate records
+            finally:
+                if cost and not ok:  # a purchase that ended before its order step moved no money: it stops counting toward the day
+                    self.proposals.not_spent(proposal.id)
             if ok and carry_on:
                 self._carry_on(asked, brain=answering, was=was, who=who)
             return ok, said
