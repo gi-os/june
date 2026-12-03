@@ -40,6 +40,7 @@ from .memory.wiki import WikiMemory
 from .models import (
     Action,
     Board,
+    Place,
     Card,
     Draft,
     ImageRef,
@@ -3823,6 +3824,9 @@ class State:
 
     def all_boards(self) -> list[Board]:
         return self.life.boards() if self.real else list(self.boards.values())
+
+    def places(self) -> list[Place]:
+        return self.life.places() if self.real else sample.places()
 
     def board(self, board_id: str) -> Board:
         board = next((b for b in self.all_boards() if b.id == board_id), None)
