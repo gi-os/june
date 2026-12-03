@@ -302,7 +302,14 @@ final class MockState: @unchecked Sendable {
                  title: "Project check-in decisions", body: work.notes?.decisions.joined(separator: "\n"),
                  actions: [meetingAction], sources: [meetingSource], createdAt: created)
         ]
-        return workCards + existing + live
+        let checkIn = MockJuneAPI.checkInMessage
+        let checkIns = MockJuneAPI.checkInDemo ? [
+            Card(id: "card_checkin_morning", kind: .other, tag: "From June", pebble: .mist,
+                 title: "The GPU box is still offline.", body: "Want the SSH steps before tonight?",
+                 actions: [Action(id: "act_checkin_reply_\(checkIn.id)", label: "Reply", kind: .link, target: "june://chat")],
+                 sources: [], createdAt: checkIn.createdAt)
+        ] : []
+        return checkIns + workCards + existing + live
     }
 
     static func moneySeries() -> [BalancePoint] {
