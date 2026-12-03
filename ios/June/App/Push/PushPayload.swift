@@ -11,9 +11,21 @@ struct PushPayload: Equatable, Sendable {
     var link: String?
     /// `aps.category`: what kind of notification it is (`PushCategory`). Nil for ones the app posts itself.
     var category: String?
+    /// `aps.alert.title`: the words the notification showed. A button on it only acts on a proposal with the same title.
+    var title: String?
 
-    init(cardId: String? = nil, proposalId: String? = nil, revision: Int? = nil, link: String? = nil, category: String? = nil) {
-        self.cardId = cardId; self.proposalId = proposalId; self.revision = revision; self.link = link; self.category = category
+    init(cardId: String? = nil, proposalId: String? = nil, revision: Int? = nil, link: String? = nil,
+         category: String? = nil, title: String? = nil) {
+        self.cardId = cardId; self.proposalId = proposalId; self.revision = revision; self.link = link
+        self.category = category; self.title = title
+    }
+
+    /// The server cuts a title to one line of at most 80 characters and drops control characters. This reads a proposal's
+    /// title the same way, so the two can be compared.
+    static func normalizedTitle(_ text: String) -> String {
+        let oneLine = text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }.joined()
+        let words = oneLine.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return String(words.prefix(80))
     }
 
     /// Reads a notification's `userInfo`. Nil when it carries no `june` object (the app just opens).
@@ -23,7 +35,10 @@ struct PushPayload: Equatable, Sendable {
             guard let value = june[key] as? String, !value.isEmpty else { return nil }
             return value
         }
-        category = (userInfo["aps"] as? [String: Any])?["category"] as? String
+        let aps = userInfo["aps"] as? [String: Any]
+        category = aps?["category"] as? String
+        if let alert = aps?["alert"] as? [String: Any] { title = alert["title"] as? String }
+        else if let alert = aps?["alert"] as? String { title = alert }
         cardId = text("card_id")
         proposalId = text("proposal_id")
         link = text("link")
@@ -44,7 +59,10 @@ struct PushPayload: Equatable, Sendable {
         if let revision { june["revision"] = revision }
         if let link { june["link"] = link }
         var out: [String: Any] = ["june": june]
-        if let category { out["aps"] = ["category": category] }
+        var aps: [String: Any] = [:]
+        if let category { aps["category"] = category }
+        if let title { aps["alert"] = ["title": title] }
+        if !aps.isEmpty { out["aps"] = aps }
         return out
     }
 }
