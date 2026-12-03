@@ -212,14 +212,13 @@ final class SetupStore {
         if status == .connecting || status == .on { failed.remove(source.id) } else { failed.insert(source.id) }
     }
 
-    /// `june://connect/<id>`: connects that source from anywhere in the app. If it does not end connected, asks about it.
+    /// `june://connect/<id>` from a Today card's button: connects that connector from anywhere in the app. Only connectors
+    /// (apps June signs in to through their own page). A phone source, such as Contacts or Photos, is never started by a
+    /// link: that takes its own switch in Setup. If it does not end connected, asks about it.
     func connectLink(_ id: String) async {
         if setup == nil { await loadSetup(quiet: true) }
-        var source = setup?.sources.first { $0.id == id }
-        if source == nil {
-            await loadConnectors()
-            source = connectors?.first { $0.id == id }
-        }
+        await loadConnectors()
+        let source = connectors?.first { $0.id == id && $0.isConnector }
         guard let source else {
             linkFailure = ConnectFailure(id: id, name: nil, reason: nil)
             errorMessage = nil

@@ -97,11 +97,12 @@ struct ConnectLinkTests {
     }
 
     @MainActor
-    @Test func aLinkFromOutsideTheAppDoesToo() {
+    @Test func aLinkFromOutsideTheAppStartsNothing() {
         let started = Box()
         let app = store(started)
         app.open(URL(string: "june://connect/con_tasklist")!)
-        #expect(started.ids == ["con_tasklist"])
+        app.open(URL(string: "june://connect/contacts")!)
+        #expect(started.ids.isEmpty)
     }
 
     @Test @MainActor func otherLinksAndBadIdsStartNothing() {
@@ -283,6 +284,57 @@ struct ConnectorFlowTests {
         await store.connectLink("con_nothing")
         #expect(store.linkFailure?.id == "con_nothing")
         #expect(fake.opened.isEmpty)
+    }
+
+    @Test func aLinkNeverStartsAPhoneSource() async {
+        let rig = makeStore(signInPages: true); let store = rig.store; let fake = rig.fake
+        defer { withExtendedLifetime(rig) {} }
+        await store.connectLink("contacts")
+        #expect(fake.opened.isEmpty)
+        #expect(store.status(of: "contacts") == .connecting)   // as the sample seeds it: untouched
+        #expect(store.linkFailure?.id == "contacts")
+    }
+
+    @Test func connectingSettlesTheTodayCardOnTheStream() async throws {
+        let rig = makeStore(); let store = rig.store
+        defer { withExtendedLifetime(rig) {} }
+        MockState.shared.resetCards()
+        await store.loadSetup()
+        await store.loadConnectors()
+        let notebook = try #require(store.connectors?.first { $0.id == "con_notebook" })
+        await store.connectAndRun(notebook)
+        let events = MockState.shared.drainCardEvents()
+        guard case .card(let card)? = events.first else { Issue.record("no card event"); return }
+        #expect(card.id == "card_connect_con_notebook" && card.title == "Notebook is connected" && card.actions.isEmpty)
+    }
+
+    @Test func notNowOnTheCardEndsTheSuggestionEverywhere() async throws {
+        let rig = makeStore(); let store = rig.store
+        defer { withExtendedLifetime(rig) {} }
+        MockState.shared.resetCards()
+        _ = try await rig.app.api?.cardAction(cardId: "card_connect_con_notebook", actionId: "act_connect_notnow")
+        await store.loadSetup()
+        await store.loadConnectors()
+        #expect(store.setup?.sources.contains { $0.id == "con_notebook" } == false)      // not in Suggested
+        #expect(store.connectors?.first { $0.id == "con_notebook" }?.suggested == nil)
+        #expect(store.connectors?.contains { $0.id == "con_notebook" } == true)          // still under More to connect
+    }
+
+    @Test func disconnectingTakesTheConnectedCardOffToday() async throws {
+        let rig = makeStore(); let store = rig.store
+        defer { withExtendedLifetime(rig) {} }
+        MockState.shared.resetCards()
+        await store.loadSetup()
+        await store.loadConnectors()
+        let notebook = try #require(store.connectors?.first { $0.id == "con_notebook" })
+        await store.connectAndRun(notebook)
+        _ = MockState.shared.drainCardEvents()
+        let connected = try #require(store.setup?.sources.first { $0.id == "con_notebook" })
+        await store.disconnect(connected)
+        #expect(!MockState.shared.allCards().contains { $0.id == "card_connect_con_notebook" })
+        let events = MockState.shared.drainCardEvents()
+        #expect(events.contains { if case .remove("card_connect_con_notebook") = $0 { true } else { false } })
+        #expect(store.connectors?.first { $0.id == "con_notebook" }?.suggested == nil)   // no new suggestion
     }
 
     @Test func aLinkForOneThatIsConnectedDoesNothing() async {

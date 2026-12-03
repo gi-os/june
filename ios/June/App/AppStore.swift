@@ -267,6 +267,7 @@ final class AppStore {
         let key = Keys.token(for: server)
         guard !useSampleData, let token, Keychain.get(key) == token else { return }
         Keychain.remove(key)
+        forgetKeys(for: server)
         refreshPairing()
         if HTTPJuneAPI.normalizedAddress(server) == appliedServerURL {
             rebuildAPI()
@@ -278,30 +279,32 @@ final class AppStore {
     @discardableResult
     func pair(code: String) async -> Bool {
         let address = serverURL
-        guard await requestToken(server: address, code: code) else { return false }
-        pairingNote = "Paired."
+        guard let answer = await requestToken(server: address, code: code) else { return false }
+        pairingNote = Self.pairedNote(answer)
         usePairedServer(address)
         return true
     }
 
-    /// Asks `server` for a token and saves it for that address only. Nothing else changes, so a code
-    /// the server turns down leaves the current server and its pairing as they were.
-    private func requestToken(server: String, code: String) async -> Bool {
+    /// Asks `server` for a token and saves it for that address only, with new signing keys when this phone can make them.
+    /// Nothing else changes, so a code the server turns down leaves the current server and its pairing as they were.
+    private func requestToken(server: String, code: String) async -> PairResponse? {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty else { return nil }
         isPairing = true
         pairingNote = nil
         defer { isPairing = false }
         do {
             let unpaired = try HTTPJuneAPI(serverAddress: server, token: nil)
-            let token = try await unpaired.pair(code: trimmed, deviceName: "iPhone")
+            let keys = await Self.keysForPairing()
+            let answer = try await unpaired.pair(code: trimmed, deviceName: "iPhone", keys: keys?.publicKeys)
             // `server` was captured before the request, so the token is saved for the server that issued it
             // even if the field changed meanwhile.
-            Keychain.set(token, for: Keys.token(for: server))
-            return true
+            Keychain.set(answer.token, for: Keys.token(for: server))
+            keep(keys, for: server, answer: answer)
+            return answer
         } catch {
             pairingNote = error.userMessage
-            return false
+            return nil
         }
     }
 
@@ -323,10 +326,8 @@ final class AppStore {
     /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
     func open(_ url: URL) {
         guard url.scheme?.lowercased() == "june" else { return }
-        if url.host()?.lowercased() == "connect" {
-            openLink(url.absoluteString)
-            return
-        }
+        // A link from outside the app never starts a connection: connecting is for a card's own button or Sources.
+        if url.host()?.lowercased() == "connect" { return }
         if url.host()?.lowercased() == "meetings" {
             openLink(url.absoluteString)
             return
@@ -349,10 +350,12 @@ final class AppStore {
     /// If the server turns the code down, June stays on the server it was using and the link stays up
     /// with the reason.
     func pair(with link: PairingLink) async {
-        guard await requestToken(server: link.server, code: link.code) else { return }
+        guard let answer = await requestToken(server: link.server, code: link.code) else { return }
         serverURL = link.server
         pairingLink = nil
-        pairingLinkMessage = "Paired with \(link.serverName)."
+        pairingLinkMessage = answer.canApprove == false
+            ? "Paired with \(link.serverName). To approve here, allow this phone on a device you already use."
+            : "Paired with \(link.serverName)."
         usePairedServer(link.server)
     }
 
@@ -362,6 +365,7 @@ final class AppStore {
             Task { try? await client.revokeDevice() }
         }
         Keychain.remove(Keys.token(for: serverURL))
+        forgetKeys(for: serverURL)
         refreshPairing()
         pairingNote = nil
         // Rebuild only if this is the server in use; an edited address takes effect when Settings closes.
@@ -414,6 +418,7 @@ final class AppStore {
         let loadedSetup = try? await api.setup()   // older servers have no /setup; that is fine
         guard current() else { return }
         setup = loadedSetup
+        Task { await sendKeysIfNeeded() }   // a phone paired without keys sends them once (contract 0.10)
         do { let v = try await chatHistory(from: api); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
         do { let v = try await api.map().boards; guard current() else { return }; boards = v } catch { if current() { fail(error) } }
         do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
@@ -600,6 +605,8 @@ final class AppStore {
     // MARK: Chat
 
     private var checkInLoadTask: Task<Void, Never>?
+    /// The message Chat scrolls to once a check-in's Reply has found it. Sending clears it.
+    var chatFocusID: String?
 
     private func chatHistory(from api: any JuneAPI, before: String? = nil) async throws -> [Message] {
         try await api.chatMessages(before: before, limit: 50)
@@ -653,15 +660,17 @@ final class AppStore {
             do {
                 while !messages.contains(where: { $0.id == id }) {
                     let history = try await chatHistory(from: api, before: before)
-                    guard current(), !messages.contains(where: { $0.id == id }) else { return }
+                    guard current() else { return }
+                    if messages.contains(where: { $0.id == id }) { break }
                     if let checkIn = history.first(where: { $0.id == id && $0.role == .june }) {
                         insertCheckIn(checkIn)
-                        return
+                        break
                     }
                     guard let oldest = history.first, oldest.createdAt >= earliest,
                           seenCursors.insert(oldest.id).inserted else { return }
                     before = oldest.id
                 }
+                chatFocusID = id
             } catch { if current() { fail(error) } }
         }
     }
@@ -687,6 +696,7 @@ final class AppStore {
 
     private func start(_ text: String, images: [ImageRef], api: any JuneAPI) -> Bool {
         isSending = true
+        chatFocusID = nil
         Task { await send(text, images: images, api: api) }
         return true
     }

@@ -6,6 +6,8 @@ With a workroom on this machine (``workroom.py``), June's hands move into it, on
   run on the server: they are checked word by word, run with no shell, and some are about the server itself.
 - ``browser``: Chromium, driven from here over its debugging pipe (``CdpBridge``).
 - ``tool-<name>``: one room for each tool server whose program runs over stdio (``tool_program``).
+- ``research-<number>``: one room for each research run (``research.py``), thrown away when it ends. It reads pages
+  with a plain fetch (``read_page``), with no cookies and nothing of the owner's.
 
 A room has no network of its own and its own channel to the core, so the proxy knows for certain which room every
 request came from: a command can't borrow the browser's way out, and code June didn't write (a script, a tool
@@ -31,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import os
 import re
@@ -61,6 +64,78 @@ MOST_FILE = 64 * 1024 * 1024  # what the runner moves in one put or get
 AT_ONCE = 8  # files moved at the same time
 MOST_MESSAGE = 64 * 1024 * 1024  # one message on Chromium's debugging pipe
 NO_ROOM = 'June runs her hands only in her workroom ([workroom] use = "always"), and this machine has none.'
+MOST_PAGE = 2 * 1024 * 1024  # bytes of one page a research room reads
+MOST_ANSWER = 1024 * 1024  # bytes of what the reader prints back: the runner keeps no more
+PAGE_SECONDS = 40.0
+
+# Runs inside a research room: one GET through the room's proxy, with no cookies and nothing kept, and the page turned
+# into text and links there, so the core never parses a hostile page's markup. Prints one line of JSON.
+READER = r"""
+import json, sys, urllib.error, urllib.request
+from html.parser import HTMLParser
+url, most = sys.argv[1], int(sys.argv[2])
+BLOCKS = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "header", "footer", "table", "ul", "ol"}
+class Page(HTMLParser):
+    SKIP = {"script", "style", "noscript", "template", "svg", "head", "iframe", "object"}
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.depth, self.parts, self.title, self.in_title, self.links, self.href, self.words = 0, [], "", False, [], None, []
+    def handle_starttag(self, tag, attrs):
+        if tag == "title":
+            self.in_title = True
+        if tag in self.SKIP:
+            self.depth += 1
+        if tag == "a":
+            self.href, self.words = dict(attrs).get("href"), []
+        if tag in BLOCKS:
+            self.parts.append("\n")
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
+        if tag in self.SKIP and self.depth:
+            self.depth -= 1
+        if tag in BLOCKS:
+            self.parts.append("\n")
+        if tag == "a" and self.href is not None:
+            if len(self.links) < 300:
+                self.links.append([" ".join("".join(self.words).split())[:120], self.href[:1000]])
+            self.href = None
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+        if self.depth:
+            return
+        self.parts.append(data)
+        if self.href is not None:
+            self.words.append(data)
+def say(**what):
+    sys.stdout.buffer.write(json.dumps(what, ensure_ascii=False).encode("utf-8"))  # under the runner's 1 MB of output
+try:
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; reader)", "Accept": "text/html, text/plain;q=0.9"})
+    with urllib.request.build_opener().open(request, timeout=30) as answer:
+        kind = (answer.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        body = answer.read(most).decode(answer.headers.get_content_charset() or "utf-8", "replace")
+        status, final = answer.status, answer.geturl()
+except urllib.error.HTTPError as error:
+    say(status=error.code, url=url, text="")
+    sys.exit(0)
+except Exception as error:
+    say(error=type(error).__name__)
+    sys.exit(0)
+if kind in ("text/html", "application/xhtml+xml", ""):
+    page = Page()
+    try:
+        page.feed(body)
+        page.close()
+    except Exception:
+        pass
+    lines = [" ".join(line.split()) for line in "".join(page.parts).splitlines()]
+    say(status=status, url=final, title=" ".join(page.title.split())[:300], text="\n".join(line for line in lines if line)[:100000], links=page.links)
+elif kind.startswith("text/"):
+    say(status=status, url=final, title="", text=body[:100000], links=[])
+else:
+    say(error="not a page it can read (" + kind[:40] + ")")
+"""
 
 
 def mode_of(settings) -> str:
@@ -850,6 +925,27 @@ class Rooms:
             await self.stop_room(BROWSER)
 
         return address, stop
+
+    # --- research ---
+
+    async def read_page(self, label: str, url: str, *, turn: dict | None = None, seconds: float = PAGE_SECONDS) -> dict:
+        """Read one page in the research room ``label`` (started if it isn't running): a plain GET with no cookies,
+        through the proxy and the gate like every request from a room. Returns what the room printed, unchecked: the
+        room is hostile, and ``research.Page`` checks it. The caller stops the room when its run ends."""
+        room = await self.room(label)
+        activity = Activity(label, "a research task", turn)
+        self.policy.begin(activity)
+        try:
+            result = await room.run(["python3", "-I", "-c", READER, url, str(MOST_PAGE)], timeout=seconds)
+        finally:
+            self.policy.end(activity)
+        if result.timed_out:
+            return {"error": "it took too long"}
+        try:
+            said = json.loads(result.stdout[:MOST_ANSWER].decode("utf-8", "replace").strip() or "null")
+        except ValueError:
+            return {"error": "its answer couldn't be read"}
+        return said if isinstance(said, dict) else {"error": "its answer couldn't be read"}
 
     # --- tool servers ---
 

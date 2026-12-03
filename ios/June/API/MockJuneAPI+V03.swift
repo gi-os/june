@@ -16,6 +16,8 @@ final class MockState: @unchecked Sendable {
                                 spaces: [.init(id: "work", label: "Work", cloud: .never, keepActionItems: false,
                                                sources: [MockJuneAPI.sampleWorkSource.id])])
     private var proposalEvents: [Proposal] = []
+    /// Card changes waiting to go out on the Today stream (a connector's card settling or going away).
+    private var cardEvents: [TodayEvent] = []
     private var setup = MockState.seedSetup()
     private var connectors = MockState.seedConnectors()
     private var questions = MockState.seedQuestions()
@@ -48,11 +50,29 @@ final class MockState: @unchecked Sendable {
 
     /// Once a suggested connector is connected, its Today card says so and drops its buttons.
     func settleConnectCard(for connector: Source) {
-        _ = updateCard("card_connect_\(connector.id)") { card in
+        let card = updateCard("card_connect_\(connector.id)") { card in
             card.title = "\(connector.name) is connected"
             card.body = nil
             card.actions = []
         }
+        if let card { locked { cardEvents.append(.card(card)) } }
+    }
+
+    /// Disconnecting takes the card that said it was connected off Today, and the stream says so. No new suggestion comes back.
+    func dropConnectCard(for connectorID: String) {
+        let id = "card_connect_\(connectorID)"
+        locked {
+            guard cards.contains(where: { $0.id == id }) else { return }
+            cards.removeAll { $0.id == id }
+            cardEvents.append(.remove(id))
+        }
+    }
+
+    /// "Not now" on a connector's card: it is not suggested again, in Today or in Sources. It stays under More to connect.
+    func dismissConnectSuggestion(cardID: String) {
+        let prefix = "card_connect_"
+        guard cardID.hasPrefix(prefix) else { return }
+        _ = updateSource(String(cardID.dropFirst(prefix.count))) { $0.suggested = nil }
     }
 
     /// Moves the sample order one step; nil once it is ready.
@@ -85,6 +105,7 @@ final class MockState: @unchecked Sendable {
     /// Outcomes waiting to go out on the Today stream.
     func queue(event proposal: Proposal) { locked { proposalEvents.append(proposal) } }
     func drainProposalEvents() -> [Proposal] { locked { let out = proposalEvents; proposalEvents = []; return out } }
+    func drainCardEvents() -> [TodayEvent] { locked { let out = cardEvents; cardEvents = []; return out } }
 
     func draft(_ id: String) -> Draft? { locked { drafts[id] } }
 
@@ -126,7 +147,9 @@ final class MockState: @unchecked Sendable {
     }
     func allConnectors() -> [Source] { locked { connectors } }
     /// Back to the seeds (tests).
-    func resetConnectors() { locked { connectors = MockState.seedConnectors() } }
+    func resetConnectors() { locked { connectors = MockState.seedConnectors(); cardEvents = [] } }
+    /// Puts the connector's own Today card back as seeded (tests start from it).
+    func resetCards() { locked { cards = MockState.seedCards(); cardEvents = [] } }
     func currentQuestions() -> [Question] { locked { questions } }
     func removeQuestion(_ id: String) { locked { questions.removeAll { $0.id == id } } }
     func currentProfile() -> [ProfileItem] { locked { profile } }
@@ -250,7 +273,7 @@ final class MockState: @unchecked Sendable {
                   details: [.init(id: "to", label: "To", value: "billing@example.com"),
                             .init(id: "subject", label: "Subject", value: "Re: Invoice 1042")],
                   revision: 1,
-                  canUndo: false)]
+                  canUndo: false)].map { MockSigning.withIntent($0) } + MockSigning.extraProposals
     }
 
     private static func seedCards() -> [Card] {
@@ -327,7 +350,14 @@ final class MockState: @unchecked Sendable {
                  title: "Project check-in decisions", body: work.notes?.decisions.joined(separator: "\n"),
                  actions: [meetingAction], sources: [meetingSource], createdAt: created)
         ]
-        return workCards + existing + [connectCard(created: created)] + live
+        let checkIn = MockJuneAPI.checkInMessage
+        let checkIns = MockJuneAPI.checkInDemo ? [
+            Card(id: "card_checkin_morning", kind: .other, tag: "From June", pebble: .mist,
+                 title: "The GPU box is still offline.", body: "Want the SSH steps before tonight?",
+                 actions: [Action(id: "act_checkin_reply_\(checkIn.id)", label: "Reply", kind: .link, target: "june://chat")],
+                 sources: [], createdAt: checkIn.createdAt)
+        ] : []
+        return checkIns + workCards + existing + [connectCard(created: created)] + live
     }
 
     static func moneySeries() -> [BalancePoint] {
@@ -404,6 +434,7 @@ extension MockJuneAPI {
     func disconnectSource(id: String, forget: Bool) async throws {
         await wait(200)
         _ = MockState.shared.updateSource(id) { $0.status = .off; $0.detail = nil; $0.items = nil; $0.suggested = nil }
+        MockState.shared.dropConnectCard(for: id)
     }
 
     func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse {
@@ -467,6 +498,7 @@ extension MockJuneAPI {
                     p.cost = Money(amount: edit.value.lowercased().contains("large") ? "7.75" : "6.75", currency: "USD")
                 }
             }
+            if p.intent != nil { p = MockSigning.withIntent(p) }   // a new revision has a new intent
         }
         guard let updated else { throw Self.notFound }
         return updated
@@ -523,6 +555,7 @@ extension MockJuneAPI {
                     if Task.isCancelled { break }
                     tick += 1
                     for proposal in MockState.shared.drainProposalEvents() { continuation.yield(.proposal(proposal)) }
+                    for event in MockState.shared.drainCardEvents() { continuation.yield(event) }
                     if tick % 4 == 0, let card = MockState.shared.advanceOrder() { continuation.yield(.card(card)) }
                 }
                 continuation.finish()
@@ -542,6 +575,7 @@ extension MockJuneAPI {
                 card.title = "Kept both photos"
                 card.actions = []
             case "act_connect_notnow":
+                MockState.shared.dismissConnectSuggestion(cardID: cardId)
                 card.title = "Okay, I won't suggest it again"
                 card.body = nil
                 card.actions = []

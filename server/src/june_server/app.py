@@ -17,6 +17,8 @@ from .redact import install_log_redaction
 from .sentinel import Sentinel
 from .state import State
 from .uploads import Uploads
+from .web import client as web_client
+from .web.sessions import Sessions as WebSessions
 
 log = logging.getLogger("june.app")
 
@@ -51,12 +53,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.devices = Devices(settings.server.data_dir, settings.pair_code)
+    app.state.web_sessions = WebSessions(settings.server.data_dir)  # browsers' sign-ins (contract 0.11)
     app.state.probes = Probes(settings)
     app.state.uploads = Uploads(settings.server.data_dir)
     # The Sentinel, made once: every action June takes passes it (gate.py). The proposals' own total
     # of today's approved costs counts towards the caps as well as the audit log's.
     app.state.sentinel = Sentinel.from_settings(settings, external_spent=lambda: app.state.june.proposals.spent_today())
     app.state.june = State(settings, app.state.uploads, sentinel=app.state.sentinel)
+    app.state.june.brain_watch.status = app.state.probes  # one story about the model box: the watch's looks feed /status
     # June as an MCP server at /mcp (outside /v1), with its own sign-in under /oauth.
     app.state.connect = Connect(settings, app.state.june, app.state.devices)
 
@@ -67,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     errors.install(app)
     app.include_router(pair_page.router)
+    app.include_router(web_client.router)  # the web client's files, at /web/
     app.include_router(connector_page.router)
     app.include_router(app.state.june.inbox.router())  # the page where a mail account is added
     app.include_router(routes.open_router)

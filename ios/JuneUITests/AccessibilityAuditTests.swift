@@ -146,6 +146,9 @@ final class AccessibilityAuditTests: XCTestCase {
         // The ask bar, composer and search field float above the list.
         let field = app.textFields.firstMatch
         if field.exists, field.frame.minY > visible.midY { bottom = min(bottom, field.frame.minY - 12) }
+        // So do a proposal's Approve and Deny, pinned over the end of its content.
+        let decision = app.otherElements["proposal.decision"]
+        if decision.exists, decision.frame.minY > visible.midY { bottom = min(bottom, decision.frame.minY - 12) }
         var top = visible.minY
         let bar = app.navigationBars.firstMatch
         if bar.exists { top = max(top, bar.frame.maxY) }
@@ -287,7 +290,9 @@ final class AccessibilityAuditTests: XCTestCase {
         XCTAssertTrue(app.buttons["Approve"].waitForExistence(timeout: 15))
         expandSheet(app)
         ignoresHiddenScreen = true
-        try audit(app, screen: "Proposal")
+        // With its full content (contract 0.10) the card is longer than the screen: audited as it opens and at its end.
+        let expires = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Expires'")).firstMatch
+        try audit(app, screen: "Proposal", stops: [.start, .end], endMarker: expires)
     }
 
     @MainActor

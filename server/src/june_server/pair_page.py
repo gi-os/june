@@ -66,6 +66,7 @@ _SCRIPT = """
   document.getElementById("code").textContent = code;
   document.getElementById("open").href =
     "june://pair?server=" + encodeURIComponent(base) + "&code=" + encodeURIComponent(code);
+  document.getElementById("web").href = base + "/web/#code=" + encodeURIComponent(code);
   document.getElementById("found").hidden = false;
 })();
 """
@@ -91,6 +92,7 @@ PAGE = f"""<!doctype html>
   .code {{ margin: 2px 0 22px; font: 600 40px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; }}
   a.button {{ display: block; padding: 14px; border-radius: 14px; background: #B8613F; color: #fff;
              text-align: center; text-decoration: none; font-weight: 600; }}
+  a.button.second {{ margin-top: 10px; background: transparent; color: #B8613F; border: 1px solid #E8DFD3; }}
   .note {{ margin: 16px 0 0; color: #645A51; font-size: 15px; }}
 </style>
 </head>
@@ -102,6 +104,7 @@ PAGE = f"""<!doctype html>
     <p class="label">Code</p>
     <p class="code" id="code"></p>
     <a class="button" id="open" href="#">Open in June</a>
+    <a class="button second" id="web" href="#">Use June in this browser</a>
     <p class="note">Or open June, go to Settings, and paste this page's address into the server field.</p>
   </div>
   <p id="missing" hidden>This link has no pairing code. Open the link the server printed.</p>

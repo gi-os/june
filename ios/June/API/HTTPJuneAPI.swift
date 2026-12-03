@@ -153,9 +153,10 @@ struct HTTPJuneAPI: JuneAPI {
 
     // MARK: Pairing and status
 
-    func pair(code: String, deviceName: String) async throws -> String {
-        let req = try makeRequest("POST", "pair", body: PairRequest(code: code, deviceName: deviceName), authorized: false)
-        return try await send(PairResponse.self, req).token
+    func pair(code: String, deviceName: String, keys: DeviceKeys?) async throws -> PairResponse {
+        let req = try makeRequest("POST", "pair", body: PairRequest(code: code, deviceName: deviceName, keys: keys),
+                                  authorized: false)
+        return try await send(PairResponse.self, req)
     }
 
     func revokeDevice() async throws {
@@ -424,6 +425,24 @@ struct HTTPJuneAPI: JuneAPI {
     func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, revision: Int?) async throws -> Proposal {
         try await send(Proposal.self, makeRequest("POST", "proposals/\(id)",
                                                   body: ProposalDecisionRequest(decision: decision, revision: revision)))
+    }
+
+    // MARK: Signed approvals
+
+    func proposalContent(id: String) async throws -> Data {
+        var req = try makeRequest("GET", "proposals/\(id)/content")
+        req.cachePolicy = .reloadIgnoringLocalCacheData   // an old copy would never match a new digest
+        let (data, response) = try await session.data(for: req)
+        try check(response, data: data)
+        return data
+    }
+
+    func decideProposal(id: String, request: ProposalDecisionRequest) async throws -> Proposal {
+        try await send(Proposal.self, makeRequest("POST", "proposals/\(id)", body: request))
+    }
+
+    func sendDeviceKeys(_ keys: DeviceKeys) async throws -> Device {
+        try await send(Device.self, makeRequest("PUT", "devices/keys", body: keys))
     }
 
     // MARK: Live cards
