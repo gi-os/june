@@ -1,0 +1,14 @@
+format = 1
+
+[app]
+id = "june.countdown"
+name = "Countdown"
+version = "1.0.2"
+publisher = "June"
+does = "Days left until the dates you care about"
+pebble = "mist"
+license = "Apache-2.0"
+source = "https://github.com/gi-os/june/tree/main/server/src/june_server/app_catalog/apps/june.countdown"
+
+[view]
+file = "view.py"

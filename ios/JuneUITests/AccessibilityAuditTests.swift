@@ -38,7 +38,10 @@ final class AccessibilityAuditTests: XCTestCase {
         // is ink on an opaque paper label (about 15:1).
         ("Learned", "Nov 26"), ("Learned", "Nov 27"), ("Learned", "Nov 28"), ("Learned", "Nov 29"), ("Learned", "Tonight"),
         // The system's own "Done" button in a sheet's navigation bar reports partial Dynamic Type support.
-        ("Proposal", "Done"), ("Wiki page", "Done"), ("More to Connect", "Done"),
+        ("Proposal", "Done"), ("Wiki page", "Done"), ("Reminders", "Done"), ("Apps list", "Done"), ("Budget app", "Done"), ("What June Did", "Done"), ("Notifications", "Done"), ("More to Connect", "Done"),
+        // On wide layouts the Apps list sits on the right page and the audit also reads the Map's header on the left page,
+        // which the Map's own audit leaves out (it only audits inside its list).
+        ("Apps list", "Everything"),
         // The heading of a group of sources keeps the style it had before (ink2 on paper, about 6:1); the checker
         // reads it against the shadow of the card above.
         ("Sources", "PHONE"),
@@ -48,8 +51,17 @@ final class AccessibilityAuditTests: XCTestCase {
         ("Chat", "New skill"), ("Chat", "Today"),
         // Ink on paper (about 8:1) under the top tab bar's glass on wide layouts; the same style passes on the phone.
         ("Proposal", "ready at 8:10"),
+        // The day names at the top of What June Did sit right under the nav bar's glass on iPad; they are ink (about 14:1)
+        // on paper, the same style as the headers that pass on the phone.
+        ("What June Did", "Today"), ("What June Did", "Yesterday"),
+        // The labels of the quiet hours rows are the system's own text (a label next to a picker). On iPad's page sheet the
+        // Dynamic Type check reports them; the same rows pass on the phone.
+        ("Notifications", "From"), ("Notifications", "To"),
         // On wide layouts the left page's last cards sit under the ask bar's glass when the audit measures it.
         ("Proposal", "Ticket"), ("Proposal", "Morning Light"), ("Proposal", "Now playing"), ("Proposal", "See money"),
+        // Today's cards stay in the accessibility tree under the Reminders sheet, and the audit measures them through
+        // the sheet's glass. They are audited on Today.
+        ("Reminders", "Show me"), ("Reminders", "Promise"), ("Reminders", "You said you'd reply"),
     ]
 
     /// Where a long screen is audited: as it opens, or scrolled to the end of its list.
@@ -214,6 +226,8 @@ final class AccessibilityAuditTests: XCTestCase {
                     if partial, let frame = issue.element?.frame, !frame.isEmpty, !area.contains(frame) { return true }
                     let key = Found(type: issue.auditType.rawValue, label: label)
                     found.insert(key)
+                    // Every run lists what it saw, so an audit that times out later still leaves its findings in the log.
+                    print("A11Y-SEEN | \(screen) | audit \(finished + 1) | \(issue.auditType) | \(issue.compactDescription) | \(label) | \(issue.element?.elementType.rawValue ?? 0) | \(issue.element?.frame ?? .zero)")
                     guard let reports, reports.contains(key) else { return true }
                     print("A11Y-ISSUE | \(screen) | \(issue.auditType) | \(issue.compactDescription) | \(label) | \(issue.element?.elementType.rawValue ?? 0) | \(issue.element?.frame ?? .zero) | \(issue.detailedDescription.prefix(300))")
                     return false
@@ -298,6 +312,25 @@ final class AccessibilityAuditTests: XCTestCase {
         try audit(app, screen: "Proposal", stops: [.start, .end], endMarker: expires)
     }
 
+    /// What June Did opens as a sheet over Today (`-JuneActivity YES`), one page of items with Undo.
+    @MainActor
+    func testWhatJuneDid() throws {
+        let app = launch(["-JuneTab", "today", "-JuneActivity", "YES"])
+        XCTAssertTrue(app.buttons["undo-atv_budget"].waitForExistence(timeout: 15))
+        ignoresHiddenScreen = true
+        try audit(app, screen: "What June Did")
+    }
+
+    /// The notification settings, as a sheet (`-JuneNotifications YES`).
+    @MainActor
+    func testNotificationSettings() throws {
+        let app = launch(["-JuneTab", "today", "-JuneNotifications", "YES"])
+        XCTAssertTrue(app.switches["notificationsOn"].waitForExistence(timeout: 15))
+        expandSheet(app)
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Notifications")
+    }
+
     /// The apps list, opened from Map's Apps entry.
     @MainActor
     func testAppsList() throws {
@@ -316,7 +349,17 @@ final class AccessibilityAuditTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["stat-Spent"].waitForExistence(timeout: 15))
         expandSheet(app)
         ignoresHiddenScreen = true
-        try audit(app, screen: "Budget app", stops: [.start, .end], endMarker: last)
+        // The strip under the navigation bar's glass is left out, as on Days: text there is measured against the blur.
+        try audit(app, screen: "Budget app", stops: [.start, .end], fadedTop: 100, endMarker: last)
+    }
+
+    @MainActor
+    func testReminders() throws {
+        let app = launch(["-JuneTab", "today", "-JuneReminders", "YES"])
+        XCTAssertTrue(app.buttons["Mark Pay the water bill done"].waitForExistence(timeout: 15))
+        expandSheet(app)
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Reminders")
     }
 
     @MainActor

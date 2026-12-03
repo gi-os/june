@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.9"
+VERSION = "0.11"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -85,7 +85,7 @@ def clock(value, path):
 
 ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "expired", "unavailable",
                # Contract 0.10 (PR 124), served ahead of the doc.
-               "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused")
+               "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused", "switched_off")
 
 
 def code(value, path):
@@ -97,7 +97,7 @@ def size(value, path):
     assert value > 0, f"{path}: expected a size in pixels, got {value!r}"
 
 
-_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|activity|settings/notifications|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+)$")
+_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|activity|settings/notifications|apps|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+|apps/app_[0-9a-f]{8}|connect/[a-z0-9_]+)$")
 
 
 def action(value, path):
@@ -178,6 +178,7 @@ NOTIFICATION_SETTINGS = {
     "on": boolean,
     "kinds": {"needs_you": boolean, "reminders": boolean, "done": boolean, "suggestions": boolean, "recap": boolean},
     "quiet": Opt({"from": clock, "to": clock}),
+    "private": Opt(boolean),  # 0.10: pushes with no words (PR 124)
 }
 ACTIVITY = {
     "id": prefixed("atv_"),
@@ -198,7 +199,7 @@ ACTIVITY_PAGE = {"items": [ACTIVITY], "more": Opt(boolean)}
 PEBBLE = OneOf("clay", "ochre", "sage", "mist", "lilac")
 
 SOURCE_REF = {
-    "kind": OneOf("mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting"),
+    "kind": OneOf("mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting", "app", "activity"),
     "id": ident,  # "src_…", except a reminder card's (kind "task"): the reminder's own id on the phone, its external_id
     "title": text,
     "at": iso_time,
@@ -313,7 +314,7 @@ _VIEWS = {
     "photos": {"type": text, "images": [IMAGE_REF]},
 }
 
-ERROR = {"error": {"code": code, "message": text}}
+ERROR = {"error": {"code": code, "message": text, "field": Opt(ident)}}
 
 # --- pairing and status -----------------------------------------------------
 
@@ -349,6 +350,15 @@ STATUS = {
 
 # --- today ------------------------------------------------------------------
 
+STREAM = {  # new in 0.11 (docs/contract-0.11)
+    "from": OneOf("check_in", "recap", "suggestion", "app", "follow_up", "overnight", "job"),
+    "priority": OneOf("low", "normal", "high"),
+    "checked": boolean,
+    "app": Opt({"id": text, "title": text, "pebble": PEBBLE}),
+    "note_id": Opt(text),
+    "job_id": Opt(text),
+    "kept": Opt(boolean),
+}
 CARD = {
     "id": ident,
     "kind": OneOf("home_lab", "promise", "overnight", "reminder", "people", "travel", "money", "other"),
@@ -361,7 +371,9 @@ CARD = {
     "view": Opt(card_view),
     "proposal_id": Opt(prefixed("prop_")),
     "sources": [SOURCE_REF],
+    "stream": Opt(STREAM),
     "created_at": iso_time,
+    "thread_id": Opt(prefixed("thr_")),  # 0.11
 }
 TODAY = {"date": date, "greeting": text, "summary": text, "cards": [CARD]}
 TODAY_EVENTS = {"card": CARD, "remove": {"id": ident}, "proposal": PROPOSAL, "ready": {}}
@@ -395,6 +407,32 @@ MESSAGE = {
     "tools": [{"summary": text}],
     "skills": [{"name": text, "event": OneOf("new", "used")}],
     "model": text,
+    # 0.11: threads, queue and steer
+    "thread": Opt(ident),
+    "threads": Opt([{"id": prefixed("thr_"), "title": text, "count": integer}]),
+    "steer": Opt(boolean),
+}
+STEER = {
+    "id": prefixed("stn_"),
+    "text": text,
+    "status": OneOf("waiting", "read", "sent", "missed"),
+    "at": iso_time,
+    "message_id": Opt(ident),
+}
+THREAD = {
+    "id": prefixed("thr_"),
+    "title": text,
+    "from": {"kind": OneOf("message", "card"), "id": ident, "title": text},
+    "created_at": iso_time,
+    "updated_at": iso_time,
+    "count": integer,
+    "archived": Opt(boolean),
+}
+QUEUE = {
+    "thread": ident,
+    "working": boolean,
+    "reply_to": Opt(ident),
+    "items": [{"id": ident, "text": text, "images": Opt([IMAGE_REF]), "created_at": iso_time, "position": integer}],
 }
 CHAT_EVENTS = {
     "delta": {"text": text},
@@ -405,6 +443,8 @@ CHAT_EVENTS = {
     "consent": {"id": ident, "agent": ident, "reason": text, "shares": [text]},
     "done": MESSAGE,
     "error": {"code": code, "message": text},
+    "queued": {"id": ident, "position": integer},  # 0.11
+    "steer": STEER,  # 0.11
 }
 
 # --- wiki -------------------------------------------------------------------
@@ -499,10 +539,19 @@ TASK_EVENTS = {
     "approval": {"id": ident, "title": text, "command": text, "explain": text, "proposal_id": Opt(prefixed("prop_"))},
     "change": {"label": text, "before": text, "after": text},
     "status": {"status": TASK_STATUS},
+    "steer": STEER,  # 0.11
 }
 
 # --- setup ------------------------------------------------------------------
 
+CONNECTOR_ACCOUNT = {
+    "id": ident,
+    "label": text,
+    "mode": OneOf("read_only", "ask"),
+    "status": OneOf("on", "connecting", "needs_sign_in", "error"),
+    "detail": Opt(text),
+    "token_can_write": Opt(boolean),
+}
 SOURCE = {
     "id": ident,
     "name": text,
@@ -510,8 +559,13 @@ SOURCE = {
     "status": OneOf("off", "connecting", "on", "error"),
     "detail": Opt(text),
     "items": Opt(integer),
-    "kind": Opt(OneOf("meetings")),
+    "kind": Opt(OneOf("meetings", "connector")),
     "space": Opt(OneOf("work")),
+    "suggested": Opt(boolean),
+    "why": Opt(text),
+    "does": Opt(text),
+    "mode": Opt(OneOf("read_only", "ask")),
+    "accounts": Opt([CONNECTOR_ACCOUNT]),
 }
 SETUP = {
     "stage": OneOf("connect", "reading", "review", "done"),
@@ -543,6 +597,8 @@ DRAFT = {
     "text": text,
     "updated_at": iso_time,
     "style_note": Opt(text),
+    "saved": Opt({"folder": text, "at": iso_time}),  # 0.11: a copy is in the Drafts folder
+    "can_send": Opt(boolean),  # 0.11: whether Send works for this draft now
 }
 PRIVACY = {
     "cloud": OneOf("never", "ask", "allowed"),
@@ -631,11 +687,8 @@ def documented_endpoints() -> set[tuple[str, str]]:
     return found
 
 
-# Routes from contract 0.10 (PR 124, docs/contract-0.10) that the server serves before that version of
-# docs/api.md lands. Remove each once the doc lists it.
-AHEAD_OF_DOC = {
-    ("GET", "/devices"), ("PUT", "/devices/keys"), ("DELETE", "/devices/{}"), ("GET", "/proposals/{}/content"),
-}
+# Routes the server serves before docs/api.md lists them. Remove each once the doc lists it.
+AHEAD_OF_DOC: set[tuple[str, str]] = set()
 
 
 def documented_sockets() -> set[str]:
@@ -678,3 +731,100 @@ def parse_event(lines: list[str]) -> tuple[str, dict] | None:
     assert name, f"event without an `event:` name: {lines!r}"
     assert len(data) == 1, f"event {name!r} should have one JSON `data:` line, got {data!r}"
     return name, json.loads(data[0])
+
+
+# --- apps (new in 0.9) --------------------------------------------------------
+
+TONE = OneOf("neutral", "good", "warn", "bad")
+_FIELD = {
+    "id": ident,
+    "label": text,
+    "kind": OneOf("text", "number", "money", "date", "choice", "toggle"),
+    "choices": Opt([text]),
+    "value": Opt(text),
+    "required": Opt(boolean),
+}
+_BLOCKS = {
+    "heading": {"type": text, "text": text},
+    "text": {"type": text, "text": text, "style": Opt(OneOf("body", "caption"))},
+    "stats": {"type": text, "items": [{"label": text, "value": text, "detail": Opt(text), "tone": Opt(TONE)}]},
+    "progress": {"type": text, "label": text, "value": number, "max": number, "detail": Opt(text), "tone": Opt(TONE)},
+    "list": {
+        "type": text,
+        "items": [{"title": text, "detail": Opt(text), "value": Opt(text), "tone": Opt(TONE), "action_id": Opt(ident)}],
+        "empty": Opt(text),
+    },
+    "table": {"type": text, "columns": [text], "rows": [[text]]},
+    "chart": {"type": text, "kind": OneOf("bar", "line"), "points": [{"label": text, "value": number}], "unit": Opt(text)},
+    "form": {"type": text, "id": ident, "fields": [_FIELD], "submit": {"action_id": ident, "label": text}},
+    "buttons": {
+        "type": text,
+        "items": [{"action_id": ident, "label": text, "style": Opt(OneOf("primary", "plain", "destructive"))}],
+    },
+    "divider": {"type": text},
+}
+
+
+def block(value, path):
+    """A Block: the shape depends on its `type`. (A client skips a type it doesn't know; a server never sends one.)"""
+    assert isinstance(value, dict) and value.get("type") in _BLOCKS, f"{path}: unknown block {value!r}"
+    check(value, _BLOCKS[value["type"]], path)
+    if value["type"] == "stats":
+        assert 1 <= len(value["items"]) <= 3, f"{path}: stats holds 1 to 3 items"
+    if value["type"] == "progress":
+        assert value["max"] > 0, f"{path}: progress needs a max above zero"
+    if value["type"] == "form":
+        for index, field in enumerate(value["fields"]):
+            assert (field["kind"] == "choice") == ("choices" in field), f"{path}.fields[{index}]: choices go with the choice kind"
+
+
+def blocks(value, path):
+    assert isinstance(value, list) and len(value) <= 200, f"{path}: at most 200 blocks"
+    for index, item in enumerate(value):
+        block(item, f"{path}[{index}]")
+
+
+# 0.11 adds the last four, and the package fields below (App packages).
+APP_STATUS = OneOf("ready", "suggested", "needs_sign_in", "paused", "withdrawn", "needs_workroom")
+APP_FROM = OneOf("june", "catalog", "outside")
+APP_PARTS = [OneOf("view", "tools", "background", "skill")]
+MODE = OneOf("read_only", "ask")
+
+
+def grant(value, path):
+    """A Grant (0.10): its own routes check its shape; here only that it is one."""
+    assert isinstance(value, dict) and isinstance(value.get("id"), str) and isinstance(value.get("kind"), str), f"{path}: not a grant {value!r}"
+
+
+APP_ACCOUNT = {
+    "id": ident, "kind": ident, "label": text, "mode": MODE, "status": OneOf("on", "connecting", "needs_sign_in", "error"),
+    "detail": Opt(text), "token_can_write": Opt(boolean),
+}
+APP_TOOL = {
+    "name": ident, "does": text, "class": OneOf("read", "change"), "spends": Opt({"payee": text}), "sends_as_you": Opt(boolean),
+    "undo": Opt(ident), "held": Opt(boolean),
+}
+NOTE_LINK = {
+    "id": prefixed("lnk_"), "from": prefixed("app_"), "account": Opt(ident), "to": text, "label": text,
+    "carries_data_out": Opt(boolean), "spends": Opt(boolean), "paused": Opt(boolean), "made_at": iso_time, "proposal_id": prefixed("prop_"),
+}
+APP_ABOUT = {
+    "package_id": text, "publisher": text, "version": text, "from": APP_FROM, "reviewed": Opt(date), "digest": prefixed("sha256:"),
+    "does": text, "parts": APP_PARTS, "license": Opt(text), "source_url": Opt(https), "mode": MODE, "paused": boolean,
+    "paused_by": Opt(OneOf("you", "june")), "paused_why": Opt(text), "notes_muted": boolean,
+    "reads": [{"kind": OneOf("money", "calendar", "reminders", "parcels", "places"), "why": Opt(text)}],
+    "hosts": [{"host": text, "why": text}],
+    "account_kinds": [{"kind": ident, "label": text, "many": Opt(boolean), "sign_in": OneOf("oauth", "key")}],
+    "accounts": [APP_ACCOUNT], "tools": [APP_TOOL], "schedule": Opt(text), "links": [NOTE_LINK], "grants": [grant],
+    "settings": Opt([_FIELD]),
+}
+APP_SUMMARY = {
+    "id": prefixed("app_"), "title": text, "pebble": PEBBLE, "status": APP_STATUS, "summary": Opt(text), "why": Opt(text),
+    "proposal_id": Opt(prefixed("prop_")), "updated_at": iso_time,
+    "parts": Opt(APP_PARTS), "publisher": Opt(text), "version": Opt(text), "from": Opt(APP_FROM),
+}
+APP_VIEW = {
+    "id": prefixed("app_"), "title": text, "pebble": PEBBLE, "status": APP_STATUS, "updated_at": iso_time, "blocks": blocks,
+    "problem": Opt(text), "why": Opt(text), "proposal_id": Opt(prefixed("prop_")), "about": Opt(APP_ABOUT),
+}
+ACTION_RESULT = {"view": APP_VIEW, "message": Opt(text), "proposal": Opt(PROPOSAL)}

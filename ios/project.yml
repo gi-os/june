@@ -30,8 +30,18 @@ targets:
         # The icons you can pick in Settings: copies with another pebble color, made by Scripts/alternate-icons.py.
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconOchre AppIconSage AppIconMist AppIconLilac
         ENABLE_PREVIEWS: YES
-        SUPPORTS_MACCATALYST: NO
-        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: YES
+        # A Mac version through Mac Catalyst: the same app in a window, with a menu bar. It takes over from "Designed for
+        # iPad" on a Mac. Its sandbox permissions are in June/June.mac.entitlements.
+        SUPPORTS_MACCATALYST: YES
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": June/June.mac.entitlements
+    # Push notifications. `development` is what Xcode writes for a capability; exporting for TestFlight and the App Store
+    # re-signs with the distribution profile, which makes it `production` (ios/release.sh). A free Apple ID can't sign this
+    # capability, so ios/install.sh builds without the file.
+    entitlements:
+      path: June/June.entitlements
+      properties:
+        aps-environment: development
     info:
       path: June/Info.plist
       properties:
@@ -53,11 +63,17 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:
           - audio
-        NSCameraUsageDescription: June uses the camera when you take a photo to show it.
+          # Background refresh: June does what the server asked of the phone (add to Reminders) while the app is closed.
+          - fetch
+          # Silent pushes: the server wakes the phone for work it has for it (PushWake).
+          - remote-notification
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).tasks
+        NSCameraUsageDescription: June uses the camera when you take a photo to show it, and to scan the code your computer shows when you set June up.
         NSMicrophoneUsageDescription: June listens during calls and when you record a meeting.
         NSSpeechRecognitionUsageDescription: June turns what you say into text on your phone during calls.
-        NSCalendarsFullAccessUsageDescription: June reads your calendar and sends it to your June server, to fill in your days and prepare for meetings.
-        NSRemindersFullAccessUsageDescription: June reads your reminders and sends them to your June server, to keep track of what you promised.
+        NSCalendarsFullAccessUsageDescription: June reads your calendar and sends it to your June server, to fill in your days and prepare for meetings. June also adds events you ask for.
+        NSRemindersFullAccessUsageDescription: June reads your reminders and sends them to your June server, to keep track of what you promised. June also adds reminders you ask for and marks them done.
         NSContactsUsageDescription: June reads your contacts and sends them to your June server, so it knows who people are.
         NSPhotoLibraryUsageDescription: June reads the date and place of your photos, not the pictures, to fill in your days.
         NSLocationWhenInUseUsageDescription: June notes where you are when it syncs, to fill in your days.

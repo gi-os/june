@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .connector_catalog import CONNECTOR_ID, Entry as ConnectorEntry
+
 CONFIG_ENV = "JUNE_CONFIG"
 LOCAL_CONFIG = Path("config") / "june.local.toml"
 DEFAULT_GIT_COMMIT_EMAIL = "15931917+gi-os@users.noreply.github.com"
@@ -129,6 +131,8 @@ class ActionSettings:
     # Whether June may put a card saved in the password manager into a checkout. Off, she
     # hands checkout to you in the browser. On, she still needs both caps above.
     pay_with_saved_card: bool = False
+    # The one currency the server counts money in (the caps above, and the limits in Autonomy). An ISO code.
+    currency: str = "USD"
 
 
 @dataclass(frozen=True)
@@ -276,6 +280,61 @@ class McpSettings:
         names = [server.name for server in self.servers]
         if len(set(names)) != len(names):
             raise ValueError("[[mcp.servers]]: two servers have the same name")
+        if any(name.startswith("con_") for name in names):
+            # A connector's tools follow their own rules (reads run at once, never_send): a configured server must not be taken for one.
+            raise ValueError("[[mcp.servers]]: names that start with con_ are for connectors (see [connectors])")
+
+
+@dataclass(frozen=True)
+class ConnectorSettings:
+    """Apps and services June can sign in to as you (``[connectors]``). The built-in list is in ``connector_catalog``."""
+
+    add: tuple[ConnectorEntry, ...] = ()  # more services, each with its own MCP address
+    off: tuple[str, ...] = ()  # ids that stay off: never suggested, never connected
+    suggest: bool = True  # June may suggest one when she sees a use for it
+    # Sign in with a client ID metadata document (the current MCP spec): the client_id is the https address of a small
+    # public document. ``client_metadata_url`` is your own, at a public address, whose sign-ins come back to
+    # ``<base>/connectors/callback``. Left out, the project's shared document is used and sign-ins come back to the app
+    # link june://oauth/callback. ``metadata_documents = false`` keeps the 0.9 registration for every service.
+    client_metadata_url: str = ""
+    metadata_documents: bool = True
+
+    def __post_init__(self) -> None:
+        if self.client_metadata_url:
+            parts = urlsplit(self.client_metadata_url)
+            if parts.scheme != "https" or not parts.hostname or parts.path in ("", "/"):
+                raise ValueError("[connectors] client_metadata_url is an https address with a path, like https://example.org/june/client.json")
+        ids = [entry.id for entry in self.add]
+        if len(set(ids)) != len(ids):
+            raise ValueError("[[connectors.add]]: two services have the same id")
+        if not all(isinstance(name, str) and CONNECTOR_ID.fullmatch(name) for name in self.off):
+            raise ValueError("[connectors] off is a list of ids like con_notion")
+
+
+def _connectors(table: dict) -> ConnectorSettings:
+    added = table.get("add", [])
+    if not isinstance(added, list) or not all(isinstance(entry, dict) for entry in added):
+        raise ValueError("[[connectors.add]] has to be a list of tables")
+    known = set(ConnectorEntry.__dataclass_fields__) - {"docs"}
+    built = []
+    for entry in added:
+        values = {key: value for key, value in entry.items() if key in known}
+        for key in ("domains", "words", "asks"):
+            if key in values:
+                if not isinstance(values[key], list):
+                    raise ValueError(f"[[connectors.add]] {entry.get('id')!r}: {key} is a list")
+                values[key] = tuple(values[key])
+        missing = {"id", "name", "does", "url"} - set(values)
+        if missing:
+            raise ValueError(f"[[connectors.add]]: every service needs {', '.join(sorted(missing))}")
+        built.append(ConnectorEntry(**values))
+    off = table.get("off", [])
+    if not isinstance(off, list):
+        raise ValueError("[connectors] off is a list")
+    return ConnectorSettings(
+        add=tuple(built), off=tuple(off), suggest=bool(table.get("suggest", True)),
+        client_metadata_url=str(table.get("client_metadata_url", "")), metadata_documents=bool(table.get("metadata_documents", True)),
+    )
 
 
 def _mcp(table: dict) -> McpSettings:
@@ -316,6 +375,20 @@ class WorkerSettings:
     enabled: bool = True
     quiet_hours: str = ""  # "23:00-07:00": no background work between these times; empty means none
     cloud_daily_tokens: int = 20_000  # on a Claude brain, the most background work may use in a day
+
+
+@dataclass(frozen=True)
+class BudgetSettings:
+    """What chat, Desk tasks and calls may use in a day when the brain is a cloud model (``[brain] provider = "claude"``).
+
+    Counted in tokens (what Claude says a call used: what went in, new cache entries and what came out), per
+    local day. 0 turns a budget off. Background work has its own, ``[worker] cloud_daily_tokens``. A model at
+    home has none of these: nothing is counted and nothing is refused.
+    """
+
+    chat_daily_tokens: int = 400_000
+    tasks_daily_tokens: int = 1_000_000
+    calls_daily_tokens: int = 150_000
 
 
 def _quiet_hours(value) -> str:
@@ -376,9 +449,11 @@ class Settings:
     actions: ActionSettings = field(default_factory=ActionSettings)
     cards: CardSettings = field(default_factory=CardSettings)
     meeting_services: tuple[MeetingServiceSettings, ...] = ()
+    connectors: ConnectorSettings = field(default_factory=ConnectorSettings)
     meetings: MeetingSettings = field(default_factory=MeetingSettings)
     checkins: CheckinSettings = field(default_factory=CheckinSettings)
     worker: WorkerSettings = field(default_factory=WorkerSettings)
+    budgets: BudgetSettings = field(default_factory=BudgetSettings)
     workroom: WorkroomSettings = field(default_factory=WorkroomSettings)
     push: PushSettings = field(default_factory=PushSettings)
 
@@ -397,6 +472,11 @@ class Settings:
                 # A notes service's tools must never reach a brain: its Work meetings follow the Work space's rules.
                 if server.url and same_address(server.url, service.url):
                     raise ValueError(f"[[mcp.servers]] {server.name!r} is the notes service {service.id}: list it in one place only")
+        for entry in self.connectors.add:
+            # A connector's tools reach the brains, so it can't also be a notes service (its Work rules) or a tool server (its own approvals).
+            for other in (*(s.url for s in self.meeting_services), *(s.url for s in self.mcp.servers if s.url)):
+                if same_address(other, entry.url):
+                    raise ValueError(f"[[connectors.add]] {entry.id!r} is already listed as a notes service or tool server: list it in one place only")
 
 
 def find_config(start: Path | None = None) -> Path | None:
@@ -432,6 +512,21 @@ def _switch(value) -> bool:
     return value
 
 
+def _currency(value) -> str:
+    """An ISO currency code such as "USD", checked, so a typo stops the server at startup."""
+    text = str(value).strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", text):
+        raise ValueError('[actions] currency is a three-letter code such as "USD"')
+    return text
+
+
+def _tokens(value) -> int:
+    """A token budget: a whole number of 0 or more (0 turns it off)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("a budget is a whole number of tokens, 0 or more (0 turns it off)")
+    return value
+
+
 def _section(cls, table: dict, **converters):
     """Build a settings dataclass from a TOML table, ignoring unknown keys."""
     known = {name for name in cls.__dataclass_fields__}
@@ -464,9 +559,10 @@ def load_settings(path: Path | None = None) -> Settings:
         brain=_section(BrainSettings, raw.get("brain", {}), provider=_provider),
         claude=_section(ClaudeSettings, raw.get("claude", {}), api_key_env=str, api_key_file=str),
         mcp=_mcp(raw.get("mcp", {})),
+        connectors=_connectors(raw.get("connectors", {})),
         research=_section(ResearchSettings, raw.get("research", {}), search_url=str),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
-        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch),
+        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch, currency=_currency),
         meeting_services=tuple(
             _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])
         ),
@@ -483,6 +579,7 @@ def load_settings(path: Path | None = None) -> Settings:
             start=_time_of_day,
             end=_time_of_day,
         ),
+        budgets=_section(BudgetSettings, raw.get("budgets", {}), chat_daily_tokens=_tokens, tasks_daily_tokens=_tokens, calls_daily_tokens=_tokens),
         worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours, cloud_daily_tokens=int),
         workroom=_section(WorkroomSettings, raw.get("workroom", {}), use=str, backend=str, tools_on_server=tuple),
         push=_section(PushSettings, raw.get("push", {}), key_file=str, key_id=str, team_id=str, bundle_id=str),

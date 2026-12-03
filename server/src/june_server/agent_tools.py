@@ -22,6 +22,7 @@ and ``scheduled`` use ``schedule.py``. The rules every tool here keeps (the same
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import datetime as dt
 import logging
 import re
@@ -308,6 +309,7 @@ class AgentTools:
 
     def draft(self, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
         state = self.state
+        turn.pop("draft_id", None)  # a call that fails below must not leave an earlier draft's id for a save to pick up
         text = str(args.get("text") or "").strip()
         if not text:
             return "Write the words of the draft as text.", None
@@ -343,6 +345,7 @@ class AgentTools:
                 + "Tell them it's ready to look at."
             )
         who = ", ".join(draft.to or [])
+        turn["draft_id"] = draft.id  # so a save to the Drafts folder, asked for with this call, knows which
         state.today.put(draft_card(draft))
         article = "an" if draft.kind == "email" else "a"
         return f"{said} (id {draft.id})", ToolLine(summary=f"drafted {article} {draft.kind}{f' to {who}' if who else ''}"[:70])
@@ -572,7 +575,7 @@ class AgentTools:
         # is not "Pay rent", and "from savings to checking" is not "from checking to savings".
         found = exact or [i for i in open_ones if words and _in_order(words, _title_words(i["title"]))]
         if found and not exact:  # one that has the same words in another order is another candidate: then they are asked which
-            loose = [i for i in open_ones if set(words) <= set(_title_words(i["title"]))]
+            loose = [i for i in open_ones if not Counter(words) - Counter(_title_words(i["title"]))]  # each word as often as asked
             if len(loose) > len(found):
                 found = loose
         if not found:

@@ -75,9 +75,20 @@ Apps are made by June, so they are drawn in June's own design and never as a web
 - Read every edge's own inset. Never hard-code 20, 44, 47, 59, 34, 49 or 83, and never assume left equals right.
 - Paintings, paper and gradients may run under every edge. Text and anything you can tap stays inside the safe area.
 - **Closed Duo (466 × 678, measured in the simulator):** the status bar is a vertical strip on the right edge, away from the hinge: camera, time, battery. The system stacks toolbar buttons and the tab bar in Liquid Glass capsules in that strip (Files does the same). Content keeps 99 pt clear of the right edge and 34 pt off the bottom. Hinge corners are 8 pt, the others 59 pt.
-- **Open Duo (951 × 669):** two pages. The left shows the current screen, the right shows the detail you opened (proposal, draft, wiki page, money, task). No crease or bar between them. Which side the status strip is on is read at run time (`toolbarVerticalEdge` in SwiftUI); it was not measured yet because the simulator could not unfold from this Mac.
+- **Open Duo (951 × 669):** two pages. The left shows the current screen, the right shows the detail you opened (proposal, draft, wiki page, money, reminders, task). No crease or bar between them. Which side the status strip is on is read at run time (`toolbarVerticalEdge` in SwiftUI); it was not measured yet because the simulator could not unfold from this Mac.
 - Folding keeps your place: a detail on the right page becomes a sheet on the closed screen.
 
 ## Voice
 
 June's words follow `SOUL.md` at the repo root, including "Never like a bot": no assistant filler, no brochure words, no stock sentence shapes, no em dashes. Interface copy is plain and short ("Preview", "Could not load the map").
+
+
+## The Mac
+
+June runs on a Mac as a Mac Catalyst app: the iPad layout in a window (the spread shows from 900 points wide), with a menu bar. It replaces "Designed for iPad" on a Mac.
+
+- **Menu.** Go has Today, Days, Chat, Map, Learned and Desk on ⌘1 to ⌘6; Settings is ⌘, in the app menu. The same shortcuts work with a keyboard on an iPad.
+- **Window.** It can't go smaller than 720 × 560 points, which is as small as the layouts hold.
+- **Sandbox.** `June/June.mac.entitlements` (used only for the Mac SDK) asks for the network, the camera, the microphone, and what June reads to fill in your days: calendar, contacts, location and photos. Nothing else.
+- **Build.** `cd ios && xcodegen && xcodebuild build -scheme June -destination 'platform=macOS,variant=Mac Catalyst' CODE_SIGNING_ALLOWED=NO`. Checked on a Mac with Xcode 27: it builds, and the app stays up when started with `-useSampleData YES`.
+- **Not checked.** What it looks like and how it feels in a window, the system's permission prompts, calls and the browser view, and signing for the Mac App Store. Those need someone at the Mac.

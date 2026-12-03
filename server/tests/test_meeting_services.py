@@ -74,6 +74,9 @@ def configured(settings, tmp_path, url, work_accounts=True):
 
 @pytest.fixture
 def june(settings, tmp_path, notes, monkeypatch):
+    from june_server.stream import Stream
+
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, now: True)  # follow-ups wait out quiet hours, and these run on the real clock
     real = configured(settings, tmp_path, notes.url)
     use_token(real, "test-token")
     with TestClient(create_app(real), client=("127.0.0.1", 50000)) as client:
@@ -133,7 +136,9 @@ def test_what_you_owe_is_on_today(june):
     assert owed[0]["body"].startswith("For Robin, from Pricing review")
     assert all(card["tag"] == "You owe · Notes" for card in owed)
     pricing = service_meeting(june, "Pricing review", -1)
-    assert owed[0]["actions"] == [{"id": "act_open", "label": "Open", "kind": "link", "target": f"june://meetings/{pricing['id']}"}]
+    assert owed[0]["actions"][0] == {"id": "act_open", "label": "Open", "kind": "link", "target": f"june://meetings/{pricing['id']}"}
+    assert [a["id"] for a in owed[0]["actions"]][1:] == ["act_keep", "act_not_now"]  # a follow-up is in the stream (contract 0.11)
+    assert owed[0]["stream"] == {"from": "follow_up", "priority": "normal", "checked": True}
     assert owed[0]["sources"][0]["kind"] == "meeting" and owed[0]["sources"][0]["url"] == "https://notes.example.com/m/101"
 
 
@@ -286,7 +291,7 @@ def test_one_meeting_failing_does_not_stop_the_rest(june, monkeypatch):
 def test_saved_files_are_private_from_the_start(tmp_path, monkeypatch):
     import os
 
-    from june_server import notes_service
+    from june_server import mcp_signin
 
     made = []
     opening = os.open
@@ -295,9 +300,10 @@ def test_saved_files_are_private_from_the_start(tmp_path, monkeypatch):
         made.append(mode)
         return opening(path, flags, mode, *args, **kwargs)
 
-    monkeypatch.setattr(notes_service.os, "open", watch)
-    notes_service._write_private(tmp_path / "x" / "tokens.json", "{}")
+    monkeypatch.setattr(mcp_signin.os, "open", watch)
+    mcp_signin.write_private(tmp_path / "x" / "tokens.json", "{}")
     assert made == [0o600] and (tmp_path / "x" / "tokens.json").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "x").stat().st_mode & 0o777 == 0o700  # the folder too
 
 
 def test_the_today_stream_starts_with_the_same_cards(june):

@@ -3,6 +3,8 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @Environment(SetupStore.self) private var setupStore
+    @Environment(NotificationsStore.self) private var notifications
+    @Environment(ThreadsStore.self) private var threads
 
     /// Presents setup when the server wants it (or `-JuneSetup YES`) and the person hasn't closed it.
     private var setupBinding: Binding<Bool> {
@@ -13,18 +15,22 @@ struct RootView: View {
     /// One sheet at a time. Welcome, Setup, Settings and meetings can present on any layout.
     /// Other details are sheets on the phone and show on the spread in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
-        case welcome, setup, settings
-        case proposal(String), draft(DraftRoute), money, browser, apps(AppsRoute), wiki(WikiRoute), meeting(String)
+        case welcome, firstRun, setup, settings, activity, notificationSettings
+        case proposal(String), draft(DraftRoute), money, browser, reminders, apps(AppsRoute), wiki(WikiRoute), meeting(String)
 
         var id: String {
             switch self {
             case .welcome: "welcome"
+            case .firstRun: "firstRun"
             case .setup: "setup"
             case .settings: "settings"
+            case .activity: "activity"
+            case .notificationSettings: "notificationSettings"
             case .proposal(let id): "proposal:\(id)"
             case .draft(let route): "draft:\(route.id)"
             case .money: "money"
             case .browser: "browser"
+            case .reminders: "reminders"
             case .apps: "apps"   // one sheet while you move between apps, so folding keeps your place
             case .wiki(let route): "wiki:\(route.id)"
             case .meeting(let id): "meeting:\(id)"
@@ -34,14 +40,18 @@ struct RootView: View {
 
     private func activeSheet(wide: Bool) -> RootSheet? {
         if store.showWelcome { return .welcome }
+        if store.showFirstRun { return .firstRun }
         if setupBinding.wrappedValue { return .setup }
         if store.showSettings { return .settings }
+        if store.activityRoute { return .activity }
+        if store.notificationSettingsRoute { return .notificationSettings }
         if let id = store.meetingRoute { return .meeting(id) }
         if wide { return nil }
         if let id = store.proposalRoute { return .proposal(id) }
         if let draft = store.draftRoute { return .draft(draft) }
         if store.moneyRoute { return .money }
         if store.browserRoute { return .browser }
+        if store.remindersRoute { return .reminders }
         if let route = store.appsRoute { return .apps(route) }
         if let page = store.wikiRoute { return .wiki(page) }
         return nil
@@ -51,12 +61,16 @@ struct RootView: View {
         guard let current = activeSheet(wide: wide) else { return }
         switch current {
         case .welcome: store.showWelcome = false
+        case .firstRun: store.showFirstRun = false
         case .setup: store.setupDismissed = true
         case .settings: store.showSettings = false
+        case .activity: store.activityRoute = false
+        case .notificationSettings: store.notificationSettingsRoute = false
         case .proposal: store.proposalRoute = nil
         case .draft: store.draftRoute = nil
         case .money: store.moneyRoute = false
         case .browser: store.browserRoute = false
+        case .reminders: store.remindersRoute = false
         case .apps: store.appsRoute = nil
         case .wiki: store.wikiRoute = nil
         case .meeting: store.meetingRoute = nil
@@ -67,12 +81,16 @@ struct RootView: View {
     private func sheetContent(_ sheet: RootSheet) -> some View {
         switch sheet {
         case .welcome: WelcomeView()
+        case .firstRun: FirstRunView()
         case .setup: SetupView()
         case .settings: SettingsView()
+        case .activity: ActivitySheet()
+        case .notificationSettings: NotificationSettingsSheet()
         case .proposal(let id): ProposalSheet(proposalID: id)
         case .draft(let route): DraftSheet(draftID: route.id, fallbackText: route.text)
         case .money: MoneyView()
         case .browser: BrowserView()
+        case .reminders: RemindersView()
         case .apps(let route): AppsView(opening: route.app)
         case .wiki(let route): WikiPageView(pageID: route.id)
         case .meeting(let id): MeetingView(id: id)
@@ -92,8 +110,16 @@ struct RootView: View {
                 }
                 // Only while no other sheet is up; every sheet above carries its own, so a cloud question
                 // is always reachable.
-                .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil)
+                .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil && threads.open == nil)
+                // A side thread, from Chat or from a card.
+                .sheet(item: Bindable(threads).open) { ThreadView(thread: $0) }
                 .environment(\.juneWide, wide)
+                // For sheets that open at half height: they need to know when the window is too short for that.
+                .environment(\.windowHeight, geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
+                // A notification tapped over a wiki page or draft waits until they close.
+                .onChange(of: store.wikiRoute == nil && store.draftRoute == nil) { _, free in
+                    if free { store.openPendingNotification() }
+                }
         }
         .background(Color.paper.ignoresSafeArea())
         .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {
@@ -107,6 +133,13 @@ struct RootView: View {
             Button("Cancel", role: .cancel) {}
         } message: { failure in
             Text(failure.message)
+        }
+        // After pairing, once the person is back on the main screen: one line on why, then the system's question.
+        .alert("Turn on notifications?", isPresented: notificationOffer) {
+            Button("Turn On") { Task { await notifications.requestPermission() } }
+            Button("Not Now", role: .cancel) {}
+        } message: {
+            Text("June can tell you when something needs you.")
         }
         .task {
             #if DEBUG
@@ -132,6 +165,13 @@ struct RootView: View {
             }
         }
         .preferredColorScheme(.light)
+    }
+
+    /// Asks once after pairing, while iOS hasn't been asked yet and no sheet is up (Setup may follow pairing).
+    private var notificationOffer: Binding<Bool> {
+        let wide = store.isWide
+        return Binding(get: { store.notificationOfferPending && notifications.permission == .notDetermined && activeSheet(wide: wide) == nil },
+                       set: { if !$0 { store.notificationOfferPending = false } })
     }
 
     private func layout(wide: Bool) -> some View {

@@ -2,9 +2,12 @@ import SwiftUI
 
 struct ChatView: View {
     @Environment(AppStore.self) private var store
+    @Environment(ThreadsStore.self) private var threads
     @State private var draft = ""
+    @State private var showThreads = false
+    @State private var steerFailed = false
     /// `-JuneCall YES` as a launch argument opens the call screen (for screenshots and UI tests).
-    @State private var showCall = UserDefaults.standard.bool(forKey: "JuneCall")
+    @State private var showCall = LaunchFlags.bool("JuneCall")
     @State private var searching = false
     @State private var query = ""
     @State private var photos: [PendingPhoto] = []
@@ -41,6 +44,7 @@ struct ChatView: View {
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 slashRow
+                steerNoteRow
                 if !photos.isEmpty { photoRow }
                 composer
             }
@@ -50,6 +54,11 @@ struct ChatView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 photoMenu
+                if threads.available == true {
+                    Button { showThreads = true } label: { Image(systemName: "text.bubble") }
+                        .accessibilityLabel("Threads")
+                        .accessibilityIdentifier("openThreads")
+                }
                 Button { showCall = true } label: { Image(systemName: "phone") }
                     .accessibilityLabel("Call June")
                 Button {
@@ -63,15 +72,17 @@ struct ChatView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $showCall) { CallView() }
+        .sheet(isPresented: $showThreads) { ThreadsListView() }
         .photoSources($sources, maxCount: max(1, 4 - photos.count)) { added in
             photos = Array((photos + added.map(PendingPhoto.init)).prefix(4))
         }
         .imageViewer($viewing)
         // What June said by herself while another tab was open. (Coming back to the app does this for every tab.)
         .task { await store.refreshChat() }
+        .task { await threads.load() }
         .task {
             // Launch argument for screenshots: `-JuneConsent YES` asks something that needs the web.
-            if UserDefaults.standard.bool(forKey: "JuneConsent"), store.useSampleData, !sentConsentDemo {
+            if LaunchFlags.bool("JuneConsent"), store.useSampleData, !sentConsentDemo {
                 sentConsentDemo = true
                 try? await Task.sleep(for: .milliseconds(600))
                 _ = store.submit("search the web for Mac mini sleep settings")
@@ -115,6 +126,7 @@ struct ChatView: View {
                             DayDivider(label: dayLabel(message.createdAt))
                         }
                         MessageView(message: message,
+                                    queuedPosition: store.queuedPositions[message.id],
                                     failed: store.failedMessageIDs.contains(message.id),
                                     onRetry: { store.retry(message.id) },
                                     onOpenImage: { viewing = $0 })
@@ -188,6 +200,29 @@ struct ChatView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Command \(command)")
             }
+        }
+    }
+
+    /// Notes sent to June while she works, with what became of each.
+    @ViewBuilder private var steerNoteRow: some View {
+        if !store.steerNotes.isEmpty || store.steerError != nil {
+            VStack(alignment: .trailing, spacing: 4) {
+                if let error = store.steerError {
+                    Text(error).font(.footnote).foregroundStyle(Color.clayText)
+                        .accessibilityIdentifier("steerError")
+                }
+                ForEach(store.steerNotes) { note in
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(note.text).font(.footnote).foregroundStyle(Color.ink2).lineLimit(2)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Color.chip.opacity(0.6), in: Capsule())
+                        Text(note.statusText).font(.caption2).foregroundStyle(Color.ink3)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Note to June: \(note.text). \(note.statusText)")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -270,18 +305,32 @@ struct ChatView: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("Talk")
-        let send = PebbleButton(systemName: "arrow.up", label: "Send", action: sendDraft)
-            .disabled(store.isSending)
+        // While June works, a message waits its turn (on a server that has the queue), and a note can steer her.
+        let canQueue = store.chatQueueing
+        let send = PebbleButton(systemName: "arrow.up", label: store.isSending ? "Send and wait" : "Send", action: sendDraft)
+            .disabled(store.isSending && !canQueue)
+        let steer = Button {
+            let text = draft
+            Task { if await store.steer(text) { draft = "" } }
+        } label: {
+            Image(systemName: "arrow.turn.up.right").font(.system(size: 16)).foregroundStyle(Color.ink2)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Steer June")
+        .accessibilityHint("Sends this as a note she reads before her next step")
+        .accessibilityIdentifier("steerButton")
+        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+        let showSteer = store.isSending && canQueue
         return Group {
             if typeSize.isAccessibilitySize {
                 // The field gets its own line so it keeps its width.
                 VStack(alignment: .leading, spacing: 0) {
                     field.frame(minHeight: 44)
-                    HStack(spacing: 2) { Spacer(minLength: 0); mic; send }
+                    HStack(spacing: 2) { Spacer(minLength: 0); mic; if showSteer { steer }; send }
                 }
                 .padding(.leading, 16).padding(.trailing, 4).padding(.top, 4)
             } else {
-                HStack(spacing: 2) { field; mic; send }
+                HStack(spacing: 2) { field; mic; if showSteer { steer }; send }
                     .padding(.leading, 16).padding(.trailing, 4)
             }
         }
@@ -306,12 +355,75 @@ struct ChatView: View {
 
 private struct MessageView: View {
     @Environment(AppStore.self) private var store
+    @Environment(ThreadsStore.self) private var threads
     let message: Message
+    /// Where the reply waits in line, while June is busy: 1 is next.
+    var queuedPosition: Int?
     var failed = false
     var onRetry: () -> Void = {}
     var onOpenImage: (ImageRef) -> Void = { _ in }
 
+    /// A message the server knows by its own id (not one still being sent) can start a thread.
+    private var canThread: Bool {
+        threads.available == true && !message.id.hasPrefix("local_") && !message.id.hasPrefix("pending_")
+            && (!message.text.isEmpty || message.images?.isEmpty == false)
+    }
+
+    /// What a thread started from this message is called until the server names it.
+    private var titleHint: String { message.text.isEmpty ? "Photo" : String(message.text.prefix(60)) }
+
+    /// The threads started from this message: what the server said, plus one this phone started since.
+    private var threadLinks: [ThreadLink] {
+        if let known = message.threads, !known.isEmpty { return known }
+        guard let id = threads.existing(.message, message.id), let thread = threads.threads.first(where: { $0.id == id }) else { return [] }
+        return [ThreadLink(id: thread.id, title: thread.title, count: thread.count)]
+    }
+
     var body: some View {
+        row
+            .contextMenu {
+                if canThread {
+                    Button { ask() } label: { Label(threads.existing(.message, message.id) == nil ? "Ask about this" : "Open thread",
+                                                    systemImage: "text.bubble") }
+                }
+            }
+            .accessibilityAction(named: threads.existing(.message, message.id) == nil ? "Ask about this" : "Open thread") {
+                if canThread { ask() }
+            }
+    }
+
+    private func ask() {
+        Task {
+            if let id = threads.existing(.message, message.id), let thread = threads.threads.first(where: { $0.id == id }) {
+                threads.show(thread)
+            } else {
+                await threads.start(.message, id: message.id, title: titleHint)
+            }
+        }
+    }
+
+    /// "3 replies" under a message that threads started from.
+    @ViewBuilder private var repliesLine: some View {
+        if !threadLinks.isEmpty, threads.available == true {
+            ForEach(threadLinks) { link in
+                Button {
+                    Task {
+                        if let known = threads.threads.first(where: { $0.id == link.id }) { threads.show(known) }
+                        else { await threads.start(.message, id: message.id, title: titleHint) }
+                    }
+                } label: {
+                    Label(link.repliesText, systemImage: "text.bubble")
+                        .font(.caption.weight(.semibold)).foregroundStyle(Color.ink3)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the thread")
+            }
+        }
+    }
+
+    @ViewBuilder private var row: some View {
         switch message.role {
         case .you:
             VStack(alignment: .trailing, spacing: 4) {
@@ -328,6 +440,7 @@ private struct MessageView: View {
                 } else if failed {
                     Text("Photo not sent").font(.caption).foregroundStyle(Color.ink2)
                 }
+                repliesLine
                 if failed {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
@@ -344,11 +457,19 @@ private struct MessageView: View {
             .padding(.leading, 60)
         case .june:
             VStack(alignment: .leading, spacing: 8) {
-                Text(message.text.isEmpty ? "…" : message.text)
+                if message.text.isEmpty, queuedPosition != nil, store.queuedIDs[message.id] != nil {
+                    Button("Take back") { Task { await store.takeBack(pending: message.id) } }
+                        .font(.footnote.weight(.semibold))
+                        .frame(minHeight: 44)
+                        .accessibilityHint("Cancels this message before June starts on it")
+                        .accessibilityIdentifier("takeBack")
+                }
+                Text(message.text.isEmpty ? (queuedPosition.map(ThreadText.waitingLine(position:)) ?? "…") : message.text)
                     .serif(19, relativeTo: .body)
-                    .foregroundStyle(Color.ink)
+                    .foregroundStyle(message.text.isEmpty && queuedPosition != nil ? Color.ink3 : Color.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("June: \(message.text)")
+                    .accessibilityLabel(message.text.isEmpty && queuedPosition != nil
+                                        ? ThreadText.waitingLine(position: queuedPosition ?? 1) : "June: \(message.text)")
                 imageGrid(alignment: .leading)
                 MessageExtras(message: message)
                 ForEach(message.memory, id: \.self) { ref in
@@ -372,6 +493,7 @@ private struct MessageView: View {
                     Chip(symbol: "sparkle", text: "\(skill.event == .new ? "New skill" : "Used skill") · \(skill.name)",
                          fill: Color(hex: 0xEDE6F3), foreground: Color.lilacText)
                 }
+                repliesLine
             }
         }
     }

@@ -26,7 +26,7 @@ final class SetupStore {
     var linkFailure: ConnectFailure?
 
     /// `-JuneSetup YES` opens the setup sheet at launch, even with sample data.
-    var forceShow: Bool { UserDefaults.standard.bool(forKey: "JuneSetup") }
+    var forceShow: Bool { LaunchFlags.bool("JuneSetup") }
 
     @ObservationIgnored var signIn: any SignIn = WebAuth()
     /// After a sign-in ends, `/setup` is read up to this many times, this far apart, until the source is on or has failed.

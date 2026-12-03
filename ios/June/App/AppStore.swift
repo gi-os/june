@@ -46,6 +46,7 @@ enum DetailRoute: Equatable {
     case draft(DraftRoute)
     case money
     case browser
+    case reminders
     case apps(AppsRoute)
     case wiki(String)
     case task(String)
@@ -56,9 +57,9 @@ enum DetailRoute: Equatable {
 final class AppStore {
     // Navigation
     /// Start tab. `-JuneTab chat` as a launch argument opens another tab (for screenshots and UI tests).
-    var tab: JuneTab = JuneTab(rawValue: UserDefaults.standard.string(forKey: "JuneTab") ?? "") ?? .today
+    var tab: JuneTab = JuneTab(rawValue: LaunchFlags.string("JuneTab") ?? "") ?? .today
     /// `-JuneSettings YES` opens Settings at launch (tests, screenshots: on a wide layout the gear sits under the tab bar).
-    var showSettings = UserDefaults.standard.bool(forKey: "JuneSettings")
+    var showSettings = LaunchFlags.bool("JuneSettings")
     /// The first-run welcome, over the sample data a fresh install starts with. Closing it any way marks it seen.
     /// `-JuneWelcomed YES` skips it (tests, screenshots) and `-JuneWelcomed NO` shows it again.
     var showWelcome: Bool {
@@ -67,21 +68,31 @@ final class AppStore {
     /// The wiki page showing in a sheet. `-JuneWiki pg_mac_mini` opens one on launch.
     var wikiRoute: WikiRoute?
     /// Page to open shortly after launch (RootView opens it once the window is up).
-    let launchWikiID = UserDefaults.standard.string(forKey: "JuneWiki")
+    let launchWikiID = LaunchFlags.string("JuneWiki")
     /// A draft showing in a sheet.
     var draftRoute: DraftRoute?
     /// The meeting showing in a sheet, opened from Days or a meeting link.
     var meetingRoute: String?
     /// `-JuneMeeting <id>` opens a meeting when Days first appears.
-    var launchMeetingID = UserDefaults.standard.string(forKey: "JuneMeeting")
+    var launchMeetingID = LaunchFlags.string("JuneMeeting")
     var showDeskNotice = false
     /// The money screen showing as a sheet or on the right page.
-    var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
+    var moneyRoute = LaunchFlags.bool("JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
+    /// What June Did, showing as a sheet. `-JuneActivity YES` opens it on launch.
+    var activityRoute = UserDefaults.standard.bool(forKey: "JuneActivity")
+    /// The notification settings, showing as a sheet. Settings shows the same screen as a row. `-JuneNotifications YES` opens it on launch.
+    var notificationSettingsRoute = UserDefaults.standard.bool(forKey: "JuneNotifications")
+    /// Set once a phone is paired: the app offers notifications when the person is back on the main screen.
+    var notificationOfferPending = false
+    /// A notification tapped while a wiki page or a draft is open. It waits, so unsaved text isn't thrown away.
+    var pendingNotification: PushPayload?
+    /// The Reminders screen showing as a sheet or on the right page.
+    var remindersRoute = false
     /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
     var appsRoute: AppsRoute?
-    let launchAppID = UserDefaults.standard.string(forKey: "JuneApp")
+    let launchAppID = LaunchFlags.string("JuneApp")
     /// The Desk task showing on the right page.
     var deskTaskID: String?
     /// True while the window is wide enough for the two-page spread. RootView keeps this up to date;
@@ -90,7 +101,7 @@ final class AppStore {
     /// The day Days shows; nil means today.
     var selectedDay: String?
     /// `-JuneSearch mac` opens the Map with these results showing. The Map takes it once.
-    var launchSearch: String? = UserDefaults.standard.string(forKey: "JuneSearch")
+    var launchSearch: String? = LaunchFlags.string("JuneSearch")
 
     // Settings (persisted)
     var useSampleData: Bool {
@@ -113,6 +124,16 @@ final class AppStore {
     private var appliedToken: String?
     private(set) var isPaired = false
     var pairingNote: String?
+    private var confirmingConsent = false
+    /// Why "Always for this" didn't go (no passcode, or Face ID failed). The consent sheet shows it. Nil when the person
+    /// cancelled themselves.
+    var consentAuthMessage: String?
+    /// What is wrong with the address in the field, if anything. Nil for an empty field.
+    var serverAddressProblem: ServerAddress.Problem? {
+        let text = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, case .failure(let problem) = ServerAddress.check(text) else { return nil }
+        return problem
+    }
     var isPairing = false
 
     // Data
@@ -122,7 +143,24 @@ final class AppStore {
     var messages: [Message] = []
     /// Your messages that didn't get a reply. Chat shows "Not sent" and Try again under them.
     var failedMessageIDs: Set<String> = []
-    var isSending = false
+    /// How many sends are in flight. More than one only when the server lets messages wait (`chatQueueing`).
+    private(set) var sendingCount = 0
+    var isSending: Bool { sendingCount > 0 }
+    /// True once the server has answered `/chat/threads`: it has the queue and steer too (contract 0.11), so a message
+    /// sent while June works waits its turn instead of being refused here.
+    var chatQueueing = false
+    /// Where each waiting reply stands, by the id of its placeholder bubble: 1 is next.
+    private(set) var queuedPositions: [String: Int] = [:]
+    /// For a waiting reply (by its placeholder id): the server's id for the message, and the local bubble of yours.
+    private(set) var queuedIDs: [String: (server: String, local: String?)] = [:]
+    @ObservationIgnored private var cancelledPending: Set<String> = []
+    /// Steer notes that became a message: message id → the notes it holds, in order.
+    @ObservationIgnored private var followedSteers: [String: [String]] = [:]
+    @ObservationIgnored private var lastHandoff: Handoff?
+    /// Notes sent to June while she works in main, with their status.
+    private(set) var steerNotes: [Steer] = []
+    /// Why the last steer note didn't go, shown above the composer. Cleared by the next one that does.
+    var steerError: String?
     var agent: SendMessageRequest.Agent = .auto
     /// Where June's default model runs, from `/status`. Nil until known, and on servers older than 0.7 (at home).
     var brain: ServerStatus.Brain?
@@ -156,6 +194,7 @@ final class AppStore {
         if let draft = draftRoute { return .draft(draft) }
         if moneyRoute { return .money }
         if browserRoute { return .browser }
+        if remindersRoute { return .reminders }
         if let route = appsRoute { return .apps(route) }
         if let page = wikiRoute { return .wiki(page.id) }
         if tab == .desk, let id = deskTaskID { return .task(id) }
@@ -168,6 +207,7 @@ final class AppStore {
         if draftRoute != nil { draftRoute = nil; return }
         if moneyRoute { moneyRoute = false; return }
         if browserRoute { browserRoute = false; return }
+        if remindersRoute { remindersRoute = false; return }
         if appsRoute != nil { appsRoute = nil; return }
         if wikiRoute != nil { wikiRoute = nil; return }
         deskTaskID = nil
@@ -188,7 +228,7 @@ final class AppStore {
     /// Bumps whenever `api` is rebuilt, so the area stores know to forget what they hold.
     private(set) var apiVersion = 0
     private let sampleAPI: MockJuneAPI
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private enum Keys {
         static let sample = "useSampleData"
         static let welcomed = "JuneWelcomed"
@@ -203,14 +243,17 @@ final class AppStore {
     init(defaults: UserDefaults = .standard, sampleAPI: MockJuneAPI = MockJuneAPI()) {
         self.defaults = defaults
         self.sampleAPI = sampleAPI
-        let sample = defaults.object(forKey: Keys.sample) as? Bool ?? true
+        let sample = defaults.savedObject(forKey: Keys.sample) as? Bool ?? true
         useSampleData = sample
-        serverURL = defaults.string(forKey: Keys.server) ?? ""
-        showWelcome = sample && !defaults.bool(forKey: Keys.welcomed)
+        serverURL = defaults.savedObject(forKey: Keys.server) as? String ?? ""
+        showWelcome = sample && !defaults.savedBool(forKey: Keys.welcomed)
         if launchSearch != nil { tab = .map }
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
         rebuildAPI()
+        // `-JuneReminders YES` opens the Reminders screen at launch (screenshots and UI tests). After `rebuildAPI`,
+        // which closes every screen.
+        if UserDefaults.standard.bool(forKey: "JuneReminders") { remindersRoute = true }
     }
 
     // MARK: Connection
@@ -241,6 +284,7 @@ final class AppStore {
     }
 
     private func rebuildAPI() {
+        let previousAPI = api
         resetForNewConnection()
         apiVersion += 1
         appliedServerURL = HTTPJuneAPI.normalizedAddress(serverURL)
@@ -254,6 +298,7 @@ final class AppStore {
                 Task { @MainActor in self?.handleUnauthorized(server: address, token: token) }
             }
         }
+        notePushConnection(server: appliedServerURL, token: appliedToken, previous: previousAPI)
     }
 
     /// True when the address in the field is the server the client talks to, however it's spelled.
@@ -261,6 +306,10 @@ final class AppStore {
 
     /// The server the client actually talks to (not an edit in Settings that isn't applied yet).
     var activeServer: String { appliedServerURL }
+
+    /// True when the address in Settings' field is the one the app is using (or sample data is on, which has no address).
+    /// Anything that acts on the server (the gate, devices) waits until it is, so it never acts on the one that was typed over.
+    var addressIsApplied: Bool { useSampleData || isActiveServer }
 
     /// Applies an edited server address. Settings calls this on submit and whenever it closes,
     /// including a swipe down, so the screen never shows one server while talking to another.
@@ -325,6 +374,21 @@ final class AppStore {
         refreshPairing()
         guard HTTPJuneAPI.normalizedAddress(serverURL) == HTTPJuneAPI.normalizedAddress(address) else { return }
         if useSampleData { useSampleData = false } else { rebuildAPI(); reload() }
+        notificationOfferPending = true
+    }
+
+    /// "Set up June at home" is showing (from the welcome).
+    var showFirstRun = false
+
+    /// Pairs for the first-run steps and answers nil, or why not. The steps show the reason themselves, so the
+    /// Settings link and its message are left empty.
+    func firstRunPair(_ link: PairingLink) async -> String? {
+        pairingNote = nil
+        pairingLinkMessage = nil
+        await pair(with: link)
+        defer { pairingLinkMessage = nil }
+        if pairingLinkMessage != nil, pairingNote == nil { return nil }
+        return pairingNote ?? "Could not pair."
     }
 
     /// A pairing link waiting for the person to confirm it in Settings. Nothing changes until they do.
@@ -335,28 +399,34 @@ final class AppStore {
     /// Starts connecting a source for a `june://connect/<id>` link. Set by the app, which owns the setup store.
     @ObservationIgnored var onConnect: (@MainActor (String) -> Void)?
 
-    /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
+    /// Handles a link opened from outside the app. A link `DeepLink` doesn't know is dropped without a word.
+    /// A pairing link opens Settings, which asks before pairing; nothing else it can open changes anything.
     func open(_ url: URL) {
-        guard url.scheme?.lowercased() == "june" else { return }
-        // A link from outside the app never starts a connection: connecting is for a card's own button or Sources.
-        if url.host()?.lowercased() == "connect" { return }
-        if url.host()?.lowercased() == "meetings" {
-            openLink(url.absoluteString)
+        guard let link = DeepLink.parse(url, from: .outside) else {
+            // A pairing link that can't be read says so. Every other link that isn't known is dropped.
+            if url.scheme?.lowercased() == "june", url.host()?.lowercased() == "pair" {
+                pairingNote = nil
+                showWelcome = false
+                showFirstRun = false   // a link from outside goes to Settings, where it is read and confirmed
+                pairingLink = nil
+                pairingLinkMessage = "Could not read this pairing link."
+                setupDismissed = true
+                showSettings = true
+            }
             return
         }
-        if url.host()?.lowercased() == "browser" { openBrowser(); return }
-        if url.host()?.lowercased() == "apps" { openLink(url.absoluteString); return }
-        pairingNote = nil
-        showWelcome = false
-        if let link = PairingLink(url: url) {
-            pairingLink = link
+        switch link {
+        case .pair(let pairing):
+            pairingNote = nil
+            showWelcome = false
+            showFirstRun = false   // guided setup steps aside: Settings shows this link and waits for the tap
+            pairingLink = pairing
             pairingLinkMessage = nil
-        } else {
-            pairingLink = nil
-            pairingLinkMessage = "Could not read this pairing link."
+            setupDismissed = true   // Setup would cover Settings; it comes back with the next load if it's still needed.
+            showSettings = true
+        default:
+            follow(link)
         }
-        setupDismissed = true   // Setup would cover Settings; it comes back with the next load if it's still needed.
-        showSettings = true
     }
 
     /// Pairs with the link's server and only then switches to it. Called once the person confirms.
@@ -404,7 +474,7 @@ final class AppStore {
     /// The data itself is cleared by `loadAll`.
     /// Doesn't touch `loadTask`: `reload()` already replaced it with the load for the new connection.
     func resetForNewConnection() {
-        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; deskTaskID = nil; meetingRoute = nil
+        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; deskTaskID = nil; meetingRoute = nil
         appsRoute = nil
         showDeskNotice = false
         ratings = [:]; undone = []; undoing = []
@@ -415,7 +485,7 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; steerError = nil; queuedIDs = [:]; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -520,15 +590,29 @@ final class AppStore {
     }
 
     /// On the spread the right page holds one thing at a time, so the newest pick wins: call this before setting a route.
-    private func clearDetailRoutes() {
-        guard isWide else { return }
-        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
+    /// `always` also clears on a phone, where the sheet picker gives older routes priority: Apps and Reminders use it so
+    /// their own link opens at once, even over the other one.
+    private func clearDetailRoutes(always: Bool = false) {
+        guard isWide || always else { return }
+        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
+    }
+
+    /// A tab chosen from the menu or the keyboard: what covers the tabs goes (on the phone layout, the details are sheets; on
+    /// the spread they are the right page and stay). Desk is only there on the spread, so on the phone layout it isn't chosen.
+    func showTabFromMenu(_ tab: JuneTab) {
+        if tab == .desk, !isWide { return }
+        showSettings = false
+        if !isWide {
+            proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; appsRoute = nil; wikiRoute = nil
+        }
+        meetingRoute = nil
+        self.tab = tab
     }
 
     /// Shows the apps June made, or one of them: a sheet on the phone, the right page on the spread.
     func openApps(_ id: String? = nil) {
         if showSettings { applyServerAddress() }
-        clearDetailRoutes()
+        clearDetailRoutes(always: true)
         showSettings = false
         appsRoute = AppsRoute(app: id)
     }
@@ -546,38 +630,46 @@ final class AppStore {
         browserRoute = true
     }
 
+    /// Shows the Reminders screen: a sheet on the phone, the right page on the spread. Settings closes first.
+    func openReminders() {
+        if showSettings { applyServerAddress() }
+        clearDetailRoutes(always: true)
+        showSettings = false
+        remindersRoute = true
+    }
+
     func openPage(_ id: String) {
         clearDetailRoutes()
         wikiRoute = WikiRoute(id: id)
     }
 
-    private func openLink(_ target: String) {
+    func openLink(_ target: String) {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
         switch scheme {
         case "june":
-            guard let screen = url.host()?.lowercased() else { return }
-            if screen == "browser" { openBrowser(); return }
-            if screen == "connect" {
-                if let id = ConnectLink.sourceID(in: url) { onConnect?(id) }
-                return
-            }
-            let rest = url.pathComponents.filter { $0 != "/" }.first
-            if screen == "apps" {
-                openApps(rest.flatMap { Self.isAppID($0) ? $0 : nil })
-                return
-            }
-            if screen == "meetings" {
-                if let rest { meetingRoute = rest }
-                return
-            }
-            guard let tab = JuneTab(rawValue: screen) else { return }
-            self.tab = tab
-            if tab == .days, let day = rest, DayKey.date(day) != nil { selectedDay = day }
-            if tab == .map, let board = rest { openBoardID = board }
-        case "http", "https":
+            if let link = DeepLink.parse(url, from: .server) { follow(link) }
+        case "https":
             UIApplication.shared.open(url)
         default:
-            break
+            break   // plain http and anything else is not opened
+        }
+    }
+
+    /// Goes where a checked link points. Pairing is handled by `open(_:)`, which asks first.
+    private func follow(_ link: DeepLink) {
+        switch link {
+        case .pair: break
+        case .browser: openBrowser()
+        case .reminders: openReminders()
+        case .apps(let id): openApps(id)
+        case .activity: openActivity()
+        case .connect(let id): onConnect?(id)
+        case .notificationSettings: openSettings("notifications")
+        case .meeting(let id): meetingRoute = id
+        case .screen(let tab, let detail):
+            self.tab = tab
+            if tab == .days, let detail { selectedDay = detail }
+            if tab == .map, let detail { openBoardID = detail }
         }
     }
 
@@ -766,7 +858,7 @@ final class AppStore {
     @discardableResult
     func submit(_ text: String, photos: [Data] = []) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !photos.isEmpty, !isSending else { return false }
+        guard !trimmed.isEmpty || !photos.isEmpty, !isSending || chatQueueing else { return false }
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
             return false
@@ -781,15 +873,23 @@ final class AppStore {
     }
 
     private func start(_ text: String, images: [ImageRef], api: any JuneAPI) -> Bool {
-        isSending = true
+        sendingCount += 1
         chatFocusID = nil
-        Task { await send(text, images: images, api: api) }
+        steerNotes.removeAll { $0.status != .waiting }
+        // Messages reach the server in the order they were sent, whatever each one has to upload first. Only the hand-off is
+        // in order: the replies are not held back for each other.
+        let before = lastHandoff
+        let mine = Handoff()
+        lastHandoff = mine
+        // The model picked now is the one this message goes with, even if it waits behind another.
+        let chosen = agent
+        Task { await send(text, images: images, agent: chosen, api: api, after: before, handoff: mine) }
         return true
     }
 
     /// Sends a failed message again, with its text and photos.
     func retry(_ id: String) {
-        guard !isSending, let api, let i = messages.firstIndex(where: { $0.id == id }) else { return }
+        guard !isSending || chatQueueing, let api, let i = messages.firstIndex(where: { $0.id == id }) else { return }
         let text = messages[i].text
         let images = messages[i].images ?? []
         messages.remove(at: i)
@@ -797,13 +897,15 @@ final class AppStore {
         _ = start(text, images: images, api: api)
     }
 
-    private func send(_ trimmed: String, images: [ImageRef], api: any JuneAPI) async {
-        defer { isSending = false }
+    private func send(_ trimmed: String, images: [ImageRef], agent: SendMessageRequest.Agent, api: any JuneAPI, after before: Handoff?, handoff: Handoff) async {
+        defer { sendingCount -= 1; handoff.finish() }
         let mine = "local_\(UUID().uuidString)"
         var failed = false
         messages.append(Message(id: mine, role: .you, text: trimmed, createdAt: .now,
                                 memory: [], tools: [], skills: [], model: nil,
                                 images: images.isEmpty ? nil : images))
+        // The one before has to be on its way to the server first, or this one could be answered ahead of it.
+        await before?.wait()
 
         // Upload photos first, then send the message with their ids.
         var uploaded = images
@@ -823,21 +925,45 @@ final class AppStore {
         let pending = "pending_\(UUID().uuidString)"
         messages.append(Message(id: pending, role: .june, text: "", createdAt: .now,
                                 memory: [], tools: [], skills: [], model: nil))
+        let stream = api.sendMessage(text: trimmed, agent: agent, images: uploaded.map(\.id))
+        let result = await consume(stream, pending: pending, mine: mine, handoff: handoff)
+        failed = result.failed
+        if cancelledPending.remove(pending) != nil {
+            // Taken back before June started on it: neither sent nor failed, and nothing is left on screen.
+            messages.removeAll { $0.id == pending || $0.id == mine }
+            return
+        }
+        if failed { failedMessageIDs.insert(mine) } else { await reconcileSent(local: mine, text: trimmed, serverID: result.queuedID, api: api) }
+    }
 
+    /// Reads a reply's events into its placeholder. Answers true when it failed. The first event means the server has the
+    /// message, so the next one may go.
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?) {
+        var failed = false
+        var queuedID: String?
         func update(_ change: (inout Message) -> Void) {
             guard let i = messages.firstIndex(where: { $0.id == pending }) else { return }
             change(&messages[i])
         }
-
         do {
-            for try await event in api.sendMessage(text: trimmed, agent: agent, images: uploaded.map(\.id)) {
+            for try await event in stream {
+                handoff?.finish()
                 switch event {
-                case .delta(let piece): update { $0.text += piece }
+                case .accepted:
+                    break         // only here to let the next message go (above)
+                case .queued(let id, let position):
+                    queuedPositions[pending] = position
+                    queuedIDs[pending] = (id, mine)
+                    queuedID = id
+                case .steer(let note): upsertSteer(note)
+                case .delta(let piece):
+                    queuedPositions[pending] = nil
+                    update { $0.text += piece }
                 case .memory(let ref): update { $0.memory.append(ref) }
                 case .tool(let summary): update { $0.tools.append(.init(summary: summary)) }
                 case .skill(let name, let kind): update { $0.skills.append(.init(name: name, event: kind)) }
                 case .proposal(let proposal): update { $0.proposals = ($0.proposals ?? []) + [proposal] }
-                case .consent(let consent): pendingConsent = consent
+                case .consent(let consent): consentAuthMessage = nil; pendingConsent = consent
                 case .done(let final):
                     if let i = messages.firstIndex(where: { $0.id == pending }) { messages[i] = final }
                 case .error(_, let message):
@@ -849,6 +975,9 @@ final class AppStore {
             if !error.isCancellation { failed = true }
             fail(error)
         }
+        handoff?.finish()
+        queuedPositions[pending] = nil
+        queuedIDs[pending] = nil
         if let i = messages.firstIndex(where: { $0.id == pending }) {
             if messages[i].text.isEmpty {
                 messages.remove(at: i)
@@ -857,14 +986,120 @@ final class AppStore {
                 messages[i].id = "local_\(UUID().uuidString)"
             }
         }
-        if failed { failedMessageIDs.insert(mine) }
+        return (failed, queuedID)
+    }
+
+    // MARK: Taking a waiting message back
+
+    /// Withdraws a message that is still waiting its turn (the "Take back" under a waiting reply). Once June has started on
+    /// it the server says no, and it carries on.
+    func takeBack(pending: String) async {
+        guard let waiting = queuedIDs[pending], let api else { return }
+        do {
+            try await api.cancelQueued(id: waiting.server)
+            cancelledPending.insert(pending)
+            queuedPositions[pending] = nil
+            queuedIDs[pending] = nil
+            messages.removeAll { $0.id == pending || $0.id == waiting.local }
+            steerError = nil
+        } catch {
+            if case JuneAPIError.server(_, let code, _) = error, code == "conflict" {
+                errorMessage = "June has already started on it."
+                queuedIDs[pending] = nil
+                queuedPositions[pending] = nil
+            } else if !error.isCancellation { errorMessage = error.userMessage }
+        }
+    }
+
+    // MARK: Matching a sent message to the server's copy
+
+    /// The server's copy of a message just sent, when it can only be one: the message of yours with the same words that isn't
+    /// already shown. With two of them (the same words sent twice) nothing can tell which is which, so none is picked.
+    nonisolated static func matchSent(text: String, in history: [Message], knownIDs: Set<String>) -> Message? {
+        let candidates = history.filter { $0.role == .you && $0.text == text && !knownIDs.contains($0.id) }
+        return candidates.count == 1 ? candidates[0] : nil
+    }
+
+    /// Gives a sent message the server's id once the reply is in, so it can start a thread. Quiet when it can't tell.
+    private func reconcileSent(local: String, text: String, serverID: String?, api: any JuneAPI) async {
+        // A message that waited was given its id by the `queued` event: no guessing.
+        if let serverID, let i = messages.firstIndex(where: { $0.id == local }), !messages.contains(where: { $0.id == serverID }) {
+            messages[i].id = serverID
+            return
+        }
+        guard let history = try? await api.chatMessages(before: nil, limit: 8, thread: nil),
+              let match = Self.matchSent(text: text, in: history, knownIDs: Set(messages.map(\.id))),
+              let i = messages.firstIndex(where: { $0.id == local }) else { return }
+        messages[i].id = match.id
+    }
+
+    // MARK: A steer note that became a message
+
+    /// June didn't read a note before her reply ended, so the server sent it as your next message and is answering it. Shows
+    /// the note as your message and follows the reply. Once per message, since several notes can become one.
+    func followSentSteer(_ note: Steer) {
+        guard note.status == .sent, let id = note.messageId, let api else { return }
+        if var texts = followedSteers[id] {
+            // Another note that went in the same message: the bubble holds all of them.
+            guard !texts.contains(note.text) else { return }
+            texts.append(note.text)
+            followedSteers[id] = texts
+            if let i = messages.firstIndex(where: { $0.id == id }) { messages[i].text = texts.joined(separator: "\n") }
+            return
+        }
+        followedSteers[id] = [note.text]
+        if !messages.contains(where: { $0.id == id }) {
+            messages.append(Message(id: id, role: .you, text: note.text, createdAt: note.at ?? .now, memory: [], tools: [], skills: [], model: nil))
+        }
+        let pending = "pending_\(UUID().uuidString)"
+        messages.append(Message(id: pending, role: .june, text: "", createdAt: .now, memory: [], tools: [], skills: [], model: nil))
+        sendingCount += 1
+        Task {
+            _ = await consume(api.replyStream(messageID: id), pending: pending, mine: nil, handoff: nil)
+            sendingCount -= 1
+        }
+    }
+
+    // MARK: Steer
+
+    private func upsertSteer(_ note: Steer) {
+        if let i = steerNotes.firstIndex(where: { $0.id == note.id }) { steerNotes[i] = note } else { steerNotes.append(note) }
+        followSentSteer(note)
+    }
+
+    /// A word to June while she writes a reply in main (contract 0.11, Steer). Without a reply in progress the server
+    /// says to send a message instead. Returns whether it went.
+    @discardableResult
+    func steer(_ text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let api else { return false }
+        guard trimmed.count <= SteerLimits.longest else { steerError = "That note is too long."; return false }
+        do {
+            upsertSteer(try await api.steer(text: trimmed, thread: nil))
+            steerError = nil
+            return true
+        } catch {
+            steerError = ThreadChatStore.steerMessage(error)
+            return false
+        }
     }
 
     /// Answers the cloud question from the chat stream; the stream carries on with the answer.
     func answerConsent(allow: Bool, remember: Bool = false) {
-        guard let consent = pendingConsent, let api else { return }
-        pendingConsent = nil
+        guard let consent = pendingConsent, let api, !confirmingConsent else { return }
+        consentAuthMessage = nil
         Task {
+            // "Always for this" is a standing rule, so it asks for Face ID first. A one-time answer is a tap in chat.
+            if allow, remember {
+                confirmingConsent = true
+                let result = await DeviceAuth.confirm("Always send this to the cloud")
+                confirmingConsent = false
+                guard result == .confirmed else {
+                    consentAuthMessage = result.message
+                    return   // the question stays up
+                }
+            }
+            pendingConsent = nil
             do { try await api.answerConsent(id: consent.id, allow: allow, remember: remember) }
             catch { fail(error) }
         }
@@ -882,5 +1117,29 @@ final class AppStore {
         } catch {
             fail(error)
         }
+    }
+}
+
+
+/// A message is on its way to the server: the next one may go. Waited on by the one after it, finished once.
+final class Handoff: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if done { lock.unlock(); continuation.resume() } else { waiting.append(continuation); lock.unlock() }
+        }
+    }
+
+    func finish() {
+        lock.lock()
+        done = true
+        let all = waiting
+        waiting = []
+        lock.unlock()
+        all.forEach { $0.resume() }
     }
 }

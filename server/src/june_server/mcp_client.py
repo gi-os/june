@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Collection
 from urllib.parse import urlsplit
 
 import httpx2
@@ -97,10 +98,13 @@ def render(result) -> str:
 class Link:
     """One tool server: a task that owns its connection, a kept list of its tools, and its calls."""
 
-    def __init__(self, settings: McpServerSettings, base: Settings, auth: httpx2.Auth | None = None, rooms=None) -> None:
+    def __init__(
+        self, settings: McpServerSettings, base: Settings, auth: httpx2.Auth | None = None, hooks: dict | None = None, rooms=None,
+    ) -> None:
         self.settings = settings
         self._base = base
         self._auth = auth  # a sign-in the server asks for (OAuth), next to or instead of headers_file
+        self._hooks = hooks  # httpx event hooks: a service's sign-in documents may only lead to public addresses
         self._rooms = rooms  # rooms.Rooms, or None: programs start here and servers are reached directly
         self._lock = asyncio.Lock()
         self._runner: asyncio.Task | None = None
@@ -125,7 +129,7 @@ class Link:
             return stdio_client(StdioServerParameters(command=server.command, args=list(server.args)), errlog=errors)
         if rooms is not None and rooms.on and urlsplit(server.url).scheme == "https":
             return self._through_the_proxy(rooms)
-        http = httpx2.AsyncClient(headers=mcp_headers(self._base, server), auth=self._auth, timeout=CALL_SECONDS)
+        http = httpx2.AsyncClient(headers=mcp_headers(self._base, server), auth=self._auth, timeout=CALL_SECONDS, event_hooks=self._hooks)
         closing.append(http.aclose)
         return streamable_http_client(server.url, http_client=http)
 
@@ -134,7 +138,8 @@ class Link:
         """A remote server, reached through the workroom's proxy: a gate decision, recorded, like the rooms' own."""
         server = self.settings
         http = httpx2.AsyncClient(
-            headers=mcp_headers(self._base, server), auth=self._auth, timeout=CALL_SECONDS, proxy=await rooms.door(server.name)
+            headers=mcp_headers(self._base, server), auth=self._auth, timeout=CALL_SECONDS, event_hooks=self._hooks,
+            proxy=await rooms.door(server.name),
         )
         try:
             async with streamable_http_client(server.url, http_client=http) as streams:
@@ -258,48 +263,152 @@ class Link:
         return render(result), bool(getattr(result, "is_error", False))
 
 
-class McpHub:
-    """Every configured tool server, and the tools they offer under June's names."""
+def _canonical(schema) -> str:
+    """A tool's input schema as one text, the same for two schemas that differ only in key order or in the order of ``required``
+    (which has no meaning)."""
 
-    def __init__(self, settings: Settings, rooms=None) -> None:
+    def order(value):
+        if isinstance(value, dict):
+            return {key: (sorted(map(str, item)) if key == "required" and isinstance(item, list) else order(item)) for key, item in value.items()}
+        if isinstance(value, list):
+            return [order(item) for item in value]
+        return value
+
+    return json.dumps(order(schema or {}), sort_keys=True)
+
+
+class McpHub:
+    """Every configured tool server, and the tools they offer under June's names.
+
+    ``extra`` is the connectors (``connectors.Connectors``): the services you signed in to, which come and go while the
+    server runs. Their read tools run at once and the rest ask first; ``skip`` leaves some out (a cloud model never
+    sees a connector kept at home)."""
+
+    def __init__(self, settings: Settings, extra=None, rooms=None) -> None:
         self.settings: McpSettings = settings.mcp
         self._links = {server.name: Link(server, settings, rooms=rooms) for server in self.settings.servers}
+        self._extra = extra
         self._names: dict[str, tuple[McpServerSettings, str]] = {}
+        self._at_once: set[tuple[str, str]] = set()  # (server, tool) of connector tools that only read
+        self._tools_seen: dict[tuple[str, str, str], object] = {}  # (server, account, tool) -> the tool as the service described it to that account
+        self._pick: dict[str, str] = {}  # June's tool name -> the argument that picks the account (only where the tool has one)
+        self._who: dict[str, dict[str, str]] = {}  # June's tool name -> the accounts that may use it: label -> account id
         self._capped = False
 
     @property
     def enabled(self) -> bool:
-        return bool(self._links)
+        return bool(self._links) or (self._extra is not None and self._extra.any_on())
+
+    def _all(self) -> dict[str, Link]:
+        return {**self._links, **(self._extra.links() if self._extra is not None else {})}
+
+    def connector(self, server: str) -> bool:
+        """Whether a tool server is a connector. A server in the config never is: its name can't start with ``con_``."""
+        return self._extra is not None and self._extra.owns(server)
+
+    def session(self, server: str, account: str = "main") -> int | None:
+        """Which sign-in a connector's account is on now (it changes when you sign out or in again), None for any other
+        server. An OK is for the sign-in that was asked about."""
+        return self._extra.session(server, account) if self.connector(server) else None
+
+    def account_field(self, name: str) -> str | None:
+        """The argument June's tool takes to pick an account, or None when the tool has none (one account). It is never a
+        name the service uses for something of its own."""
+        return self._pick.get(name)
+
+    def accounts_for(self, name: str) -> dict[str, str]:
+        """The accounts that may use one of June's tool names, label -> account id: for a connector's tool only, and only the
+        accounts whose mode lets June use it (a read only account has no change tools). Empty for any other server's tool."""
+        return dict(self._who.get(name, {}))
+
+    def shown(self, server: str) -> str:
+        """What June calls a tool server when she talks about it: a connector's own name."""
+        return self._extra.title(server) if self.connector(server) else server
 
     @staticmethod
     def owns(name: str) -> bool:
         return name.startswith(PREFIX)
 
-    async def definitions(self) -> list[dict]:
+    async def definitions(self, skip: Collection[str] = ()) -> list[dict]:
         """The tools as June's brains take them (OpenAI-style, converted for Claude by ``ClaudeBrain``),
-        at most ``most_tools``. Servers come in config order, each one's tools in its own order."""
-        names: dict[str, tuple[McpServerSettings, str]] = {}
+        at most ``most_tools``. Servers come in config order, then the connectors, each one's tools in its own
+        order. Servers named in ``skip`` offer nothing (and aren't reached)."""
+        kept_home = {name for name in skip if self.connector(name)}  # a name in ``skip`` that is a category, not a connector, is none of ours
+        names: dict[str, tuple[McpServerSettings, str]] = {
+            name: found for name, found in self._names.items() if found[0].name in kept_home  # what another turn was offered stays callable
+        }
+        at_once = {pair for pair in self._at_once if pair[0] in kept_home}
         defined: list[dict] = []
-        lists = await asyncio.gather(*(link.tools() for link in self._links.values()))
+        links = {name: link for name, link in self._all().items() if name not in kept_home}
+
+        async def listed(name: str, link) -> list[tuple[object, dict]]:
+            """What one tool server offers: for a connector, each account's own list, since what a service lets an account do can differ."""
+            if not self.connector(name):
+                return [(link, {tool.name: tool for tool in await link.tools()})]
+            accounts = self._extra.active(name)
+            found = await asyncio.gather(*(account.link().tools() for account in accounts))
+            return [(account, {tool.name: tool for tool in tools}) for account, tools in zip(accounts, found)]
+
+        lists = await asyncio.gather(*(listed(name, link) for name, link in links.items()))
         over = False
-        for link, tools in zip(self._links.values(), lists):
-            for tool in tools:
+        who: dict[str, dict[str, str]] = {name: found for name, found in self._who.items() if name in names}  # what another turn was offered
+        picks = {name: found for name, found in self._pick.items() if name in names}
+        for link, per_account in zip(links.values(), lists):
+            server_name = link.settings.name
+            connector = self.connector(server_name)
+            accounts = [who_ for who_, _ in per_account] if connector else []
+            by_name: dict[str, object] = {}  # each tool once: the first account's description of it
+            for _, found in per_account:
+                for own_name, tool in found.items():
+                    by_name.setdefault(own_name, tool)
+            for tool in by_name.values():
+                allowed = []
+                if connector:
+                    for account, found in per_account:
+                        own = found.get(tool.name)  # this account's own description of it: its mode is judged on that
+                        if own is not None:
+                            self._tools_seen[(server_name, account.account_id, tool.name)] = own
+                            if self._extra.allows(account, own):
+                                allowed.append((account, own))
+                    if not allowed:
+                        continue  # read only: no account may use a tool that changes things, so it isn't offered at all
+                    # Offered with the first allowed account's own description; an account the service describes differently
+                    # (other arguments) is left out of this tool, so a call is never built from another account's schema.
+                    tool = allowed[0][1]
+                    first = _canonical(tool.input_schema)
+                    allowed = [(account, own) for account, own in allowed if _canonical(own.input_schema) == first]
+                    # It runs without asking only if the service describes it as a read to EVERY account that may use it.
+                    plain_read = all(self._extra.reads(server_name, own) for _, own in allowed)
+                    allowed = [account for account, _ in allowed]
                 schema = dict(tool.input_schema or {})
                 if len(json.dumps(schema)) > MOST_SCHEMA:
                     continue  # too big to be worth the model's room
                 if len(defined) >= self.settings.most_tools:
                     over = True
                     continue
-                name = tool_name(link.settings.name, tool.name, set(names))
+                name = tool_name(server_name, tool.name, set(names))
                 names[name] = (link.settings, tool.name)
+                if connector and plain_read:
+                    at_once.add((server_name, tool.name))
                 schema.setdefault("type", "object")
+                if connector:
+                    who[name] = {a.shown_label: a.account_id for a in allowed}
+                    picks.pop(name, None)
+                    if len(accounts) > 1:  # each tool once, with the account to use it on
+                        properties = dict(schema.get("properties") or {})
+                        field = "account"
+                        while field in properties:
+                            field = "june_" + field  # the service's own argument keeps its name
+                        properties[field] = {"type": "string", "enum": list(who[name]), "description": "Which account to use it on"}
+                        schema = {**schema, "properties": properties, "required": [*(schema.get("required") or []), field]}
+                        picks[name] = field
                 description = " ".join((tool.description or "").split())[:MOST_DESCRIPTION]
                 defined.append(
                     {
                         "type": "function",
                         "function": {
                             "name": name,
-                            "description": f"From the {link.settings.name} tool server. {description}".strip(),
+                            "description": f"From the {self.shown(server_name)} tool server. {description}".strip(),
                             "parameters": schema,
                         },
                     }
@@ -307,7 +416,7 @@ class McpHub:
         if over and not self._capped:
             log.warning("MCP: more than %s tools; the rest aren't offered ([mcp] most_tools)", self.settings.most_tools)
         self._capped = over
-        self._names = names
+        self._names, self._at_once, self._who, self._pick = names, at_once, who, picks
         return defined
 
     def lookup(self, name: str) -> tuple[McpServerSettings, str] | None:
@@ -320,15 +429,35 @@ class McpHub:
         if found is None:
             return True
         server, tool = found
+        if self.connector(server.name):
+            return (server.name, tool) not in self._at_once  # a connector: only what plainly reads runs at once
         return server.approve != "none" and tool not in server.run_at_once
 
-    async def call_tool(self, server: str, tool: str, arguments: dict) -> tuple[str, bool]:
+    async def call_tool(self, server: str, tool: str, arguments: dict, session: int | None = None, account: str | None = None) -> tuple[str, bool]:
         """Call one tool on one server, by their own names (what an approval was given for), never by a
-        June name that a later look at the tool list may have given to another tool."""
-        link = self._links.get(server)
+        June name that a later look at the tool list may have given to another tool. ``session`` is the
+        sign-in the OK was for: after you sign out and in again (perhaps as someone else), it doesn't run."""
+        link = self._all().get(server)
         if link is None:
             raise McpUnavailable("that tool server isn't set up")
+        if self.connector(server):
+            account = account or "main"
+            found = next((a for a in self._extra.active(server) if a.account_id == account), None)
+            if found is None:
+                raise McpUnavailable("that account isn't signed in")
+            if session is not None and found.generation != session:
+                raise McpUnavailable("you signed in again since")
+            seen = self._tool_named(server, found.account_id, tool)
+            if seen is None or not self._extra.allows(found, seen):
+                raise McpUnavailable("that account may not use that tool")
+            link = found.link()
+        elif session is not None and self.session(server) != session:
+            raise McpUnavailable("you signed in again since")
         return await link.call(tool, arguments)
+
+    def _tool_named(self, server: str, account: str, tool: str):
+        """The service's own description of a tool to one account, as last listed (for the mode check at the moment of the call)."""
+        return self._tools_seen.get((server, account, tool))
 
     async def call(self, name: str, arguments: dict) -> str:
         found = self._names.get(name)

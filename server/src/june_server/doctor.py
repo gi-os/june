@@ -18,11 +18,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import CONTRACT_VERSION, __version__, hardening, rooms, sandbox, zones
+from .autonomy import Autonomy
+from .budgets import KEYS, Budgets
 from .brain_watch import SWITCH_FIX, first_words, switch_note
 from .checks import ANTHROPIC_VERSION, Tools, _kind_of, answer, chromium_installed, claude_answers, healthy, playwright_present
 from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
 from .probe import models_at
+from .sentinel import Sentinel
 from .tunnel import CONFIG_FILE, CONNECT_PATHS, is_public_tunnel, read_routes, restart_hint, running_tunnel
 from .push import load_apns
 from .voice import find_soul
@@ -267,7 +270,15 @@ class Doctor:
         """Push through Apple: set up (a key June can use), not set up, or set up wrong. Nothing about the key is shown."""
         apns, problem = load_apns(self.settings)
         if apns is not None:
-            return ok("Push", "the APNs key is private and usable, so June can notify you when the app is closed")
+            from .push import PushStore
+
+            private = PushStore(self.settings.server.data_dir).settings.private
+            mode = (
+                "pushes are private: Apple gets no words, and the phone fetches them from home"
+                if private
+                else "pushes carry their titles and lines, except what stays home (turn on private in the app's notification settings)"
+            )
+            return ok("Push", f"the APNs key is private and usable, so June can notify you when the app is closed; {mode}")
         if problem:
             return fail("Push", problem, "fix [push] in the config (see server/docs/notifications.md), then run june doctor")
         return skip("Push", "no APNs key is set, so June can't notify you when the app is closed (server/docs/notifications.md)")
@@ -310,6 +321,34 @@ class Doctor:
             parts.append("the reader has Messages")
         return ok("Zones", "on: " + " and ".join(parts))
 
+    def budgets(self) -> Line:
+        """What chat, tasks and calls have used today against their daily token budgets (budgets.py)."""
+        if self.view.provider != "claude":
+            return skip("Budgets", "not used: June runs on a model at home, so nothing is counted or refused")
+        counted = Budgets.read(self.settings.server.data_dir, self.settings.budgets).snapshot()
+        parts, spent = [], []
+        for name, (used, limit) in counted.items():
+            parts.append(f"{name} {used:,} of {limit:,}" if limit else f"{name} {used:,} (no limit)")
+            if limit and used >= limit:
+                spent.append(KEYS[name])
+        text = "tokens used today: " + ", ".join(parts) + ". They reset at midnight"
+        if spent:
+            return warn("Budgets", text + f". Used up: {', '.join(spent)}", "wait until midnight, or raise it under [budgets] in the config and restart June")
+        return ok("Budgets", text)
+
+    def autonomy(self) -> list[Line]:
+        """What the policy file says that Settings override, or that makes them stricter (autonomy.py)."""
+        data = self.settings.server.data_dir
+        if not (data / "sentinel.json").is_file():
+            return []
+        store = Autonomy.open(data, None, currency=self.settings.actions.currency)
+        if store.problem:
+            return [fail("Autonomy", store.problem, "fix or delete autonomy.json in the data folder")]
+        notes = store.notes(Sentinel(data, repair=False))
+        if not notes:
+            return [ok("Autonomy", "sentinel.json and the settings agree")]
+        return [warn("Autonomy", note, "change it in Settings, or edit sentinel.json") for note in notes]
+
     def hardening(self) -> list[Line]:
         """File modes, links out of the workspace, synced folders, disk encryption and risky settings (hardening.py)."""
         found = hardening.check_all(self.settings)
@@ -339,6 +378,8 @@ class Doctor:
             self.command_sandbox(),
             Line("Workroom", *rooms.doctor_line(self.settings)),
             self.split(),
+            self.budgets(),
+            *self.autonomy(),
             *self.hardening(),
         ]
 

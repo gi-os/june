@@ -52,6 +52,14 @@ struct WelcomeView: View {
             .accessibilityIdentifier("welcomeLookAround")
             Button {
                 store.showWelcome = false
+                store.showFirstRun = true
+            } label: {
+                Text("Set up June at home").frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(PillButtonStyle(fill: .card, foreground: .ink, height: 48))
+            .accessibilityIdentifier("welcomeSetUp")
+            Button {
+                store.showWelcome = false
                 store.showSettings = true
             } label: {
                 Text("Connect your June").frame(maxWidth: .infinity, minHeight: 44)

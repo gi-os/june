@@ -30,6 +30,11 @@ struct ConsentSheet: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            if let message = store.consentAuthMessage {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(Color.clayText)
+                    .accessibilityIdentifier("consentAuthMessage")
+            }
             VStack(spacing: 8) {
                 Button { store.answerConsent(allow: true, remember: false) } label: {
                     Text("Send once").frame(maxWidth: .infinity)
@@ -47,9 +52,10 @@ struct ConsentSheet: View {
             .padding(.top, 4)
         }
         .padding(.horizontal, 20).padding(.top, 24).padding(.bottom, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // Fills the sheet at any height, so the paper reaches every edge at half height and at full height.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.paper.ignoresSafeArea())
-        .presentationDetents([.medium, .large])
+        .halfSheetDetents()
         .presentationDragIndicator(.visible)
     }
 }

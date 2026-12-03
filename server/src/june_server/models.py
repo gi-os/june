@@ -26,7 +26,7 @@ def iso(moment: dt.datetime) -> str:
 IsoTime = Annotated[dt.datetime, PlainSerializer(iso, return_type=str)]
 
 Pebble = Literal["clay", "ochre", "sage", "mist", "lilac"]
-SourceKind = Literal["mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting"]
+SourceKind = Literal["mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting", "app", "activity"]
 ActionKind = Literal["open", "draft", "run", "link", "approve", "server"]
 CardKind = Literal[
     "home_lab", "promise", "overnight", "reminder", "people", "travel", "money", "other"
@@ -392,6 +392,23 @@ class Status(Model):
 # --- Today ------------------------------------------------------------------
 
 
+StreamFrom = Literal["check_in", "recap", "suggestion", "app", "follow_up", "overnight", "job"]
+StreamPriority = Literal["low", "normal", "high"]
+
+
+class StreamInfo(Model):
+    """A card June brought up herself (contract 0.11, "The stream"). ``checked`` says every name, number and date in
+    its words is in its sources; when it is false the app draws no action but Keep and Not now."""
+
+    from_: StreamFrom = Field(alias="from")
+    priority: StreamPriority = "normal"
+    checked: bool
+    app: dict | None = None
+    note_id: str | None = None
+    job_id: str | None = None
+    kept: bool | None = None
+
+
 class Card(Model):
     id: str
     kind: CardKind
@@ -404,7 +421,9 @@ class Card(Model):
     view: CardView | None = None
     proposal_id: str | None = None
     sources: list[SourceRef]
+    stream: StreamInfo | None = None
     created_at: IsoTime
+    thread_id: str | None = None  # the side thread opened from it (contract 0.11)
 
 
 class BrowserStatus(Model):
@@ -476,6 +495,14 @@ class SkillChip(Model):
     event: SkillEvent
 
 
+class ThreadLink(Model):
+    """A side thread that started from a message, shown under it ("3 replies")."""
+
+    id: str
+    title: str
+    count: int
+
+
 class Message(Model):
     id: str
     role: Role
@@ -490,17 +517,108 @@ class Message(Model):
     tools: list[ToolLine]
     skills: list[SkillChip]
     model: str
+    # Contract 0.11 (threads.py). Main's messages leave ``thread`` out; ``threads`` is filled in when they're read.
+    thread: str | None = None
+    threads: list[ThreadLink] | None = None
+    steer: bool | None = None  # a steer note June read in the middle of a reply
 
 
 class ChatBody(Body):
     text: str = ""  # may be empty when there are images
     agent: ChatAgent | None = None
     images: list[str] | None = None  # image ids from POST /uploads
+    thread: str | None = None  # left out (or "main"): main (contract 0.11)
 
     @model_validator(mode="after")
     def _has_something_to_send(self) -> ChatBody:
         if not self.text.strip() and not self.images:
             raise ValueError("Send some text or at least one image")
+        return self
+
+
+# --- Threads, queue and steer (contract 0.11) ---------------------------------
+
+ThreadFromKind = Literal["message", "card"]
+SteerStatus = Literal["waiting", "read", "sent", "missed"]
+
+
+class ThreadFrom(Model):
+    kind: ThreadFromKind
+    id: str
+    title: str
+
+
+class Thread(Model):
+    id: str
+    title: str
+    from_: ThreadFrom = Field(alias="from")
+    created_at: IsoTime
+    updated_at: IsoTime
+    count: int
+    archived: bool | None = None  # left out unless it is
+
+
+class QueueItem(Model):
+    id: str
+    text: str
+    images: list[ImageRef] | None = None
+    created_at: IsoTime
+    position: int
+
+
+class Queue(Model):
+    thread: str
+    working: bool
+    reply_to: str | None = None
+    items: list[QueueItem]
+
+
+class Steer(Model):
+    id: str
+    text: str
+    status: SteerStatus
+    at: IsoTime
+    message_id: str | None = None
+
+
+class ThreadFromBody(Body):
+    kind: ThreadFromKind
+    id: str = Field(min_length=1)
+
+
+class ThreadBody(Body):
+    from_: ThreadFromBody = Field(alias="from")
+
+
+class ThreadPatch(Body):
+    title: str | None = Field(None, min_length=1, max_length=120)
+    archived: bool | None = None
+
+    @model_validator(mode="after")
+    def _not_blank(self) -> ThreadPatch:
+        if self.title is not None and not self.title.strip():
+            raise ValueError("title: write a title, or leave it out")
+        return self
+
+
+class SteerBody(Body):
+    text: str = Field(min_length=1, max_length=2000)
+    thread: str | None = None  # left out: main
+
+    @model_validator(mode="after")
+    def _not_blank(self) -> SteerBody:
+        if not self.text.strip():
+            raise ValueError("text: write the note")
+        return self
+
+
+class TaskSteerBody(Body):
+    text: str = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def _not_blank(self) -> TaskSteerBody:
+        if not self.text.strip():
+            raise ValueError("text: write the note")
         return self
 
 
@@ -740,6 +858,20 @@ SourceId = Literal["mail", "calendar", "contacts", "photos", "health", "location
 PhoneSource = Literal["calendar", "contacts", "photos", "health", "location", "reminders"]
 
 
+ConnectorMode = Literal["read_only", "ask"]
+
+
+class ConnectorAccount(Model):
+    """One sign-in of a connector (contract 0.11)."""
+
+    id: str
+    label: str
+    mode: ConnectorMode
+    status: Literal["on", "connecting", "needs_sign_in", "error"]
+    detail: str | None = None
+    token_can_write: bool | None = None  # its key can write even in read_only: the service has no read-only scopes
+
+
 class Source(Model):
     id: str
     name: str
@@ -747,8 +879,13 @@ class Source(Model):
     status: Literal["off", "connecting", "on", "error"]
     detail: str | None = None
     items: int | None = None
-    kind: Literal["meetings"] | None = None
+    kind: Literal["meetings", "connector"] | None = None
     space: Literal["work"] | None = None
+    suggested: bool | None = None  # a connector June suggests (see connector_suggest)
+    why: str | None = None  # one line on why
+    does: str | None = None  # one line on what June can do with a connector
+    mode: ConnectorMode | None = None  # a connector: whether June may change things through it (the stricter of it and its accounts)
+    accounts: list[ConnectorAccount] | None = None  # a connector signed in more than once
 
 
 class Phase(Model):
@@ -774,6 +911,29 @@ class Setup(Model):
 class ConnectResult(Model):
     next: Literal["done", "open_url", "on_phone", "on_mac"]
     url: str | None = None
+
+
+class ConnectBody(Body):
+    allow_changes: bool = False  # off: the account starts read only and signs in with read scopes alone
+
+
+class AccountBody(ConnectBody):
+    label: str | None = Field(default=None, max_length=40)
+
+
+class AccountPatch(Body):
+    label: str | None = Field(default=None, max_length=40)
+    mode: ConnectorMode | None = None
+
+
+class SourcePatch(Body):
+    mode: ConnectorMode
+
+
+class OAuthCallbackBody(Body):
+    state: str = Field(min_length=1, max_length=512)
+    code: str | None = Field(default=None, max_length=4096)
+    error: str | None = Field(default=None, max_length=200)
 
 
 class IngestItem(Body):
@@ -879,6 +1039,13 @@ class ProposalDecision(Body):
     assertion: Assertion | None = None  # a web device's passkey, in place of signature (contract 0.11)
 
 
+class DraftSaved(Model):
+    """A copy of an email draft is in the owner's own Drafts folder (contract 0.11)."""
+
+    folder: str
+    at: IsoTime
+
+
 class Draft(Model):
     id: str
     kind: Literal["email", "message", "post", "note"]
@@ -887,6 +1054,8 @@ class Draft(Model):
     text: str
     updated_at: IsoTime
     style_note: str | None = None
+    saved: DraftSaved | None = None  # kept with the draft
+    can_send: bool | None = None  # set when it is shown (``State.styled_draft``), never kept
     style_thread: str = Field(default="", exclude=True)
     style_place: str = Field(default="", exclude=True)
 
