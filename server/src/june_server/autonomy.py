@@ -88,7 +88,7 @@ GROUPS: tuple[Group, ...] = (
     Group("reminders", "Reminders", "Add and complete reminders", ("reminder.write", "reminders.add", "reminders.done"), "allow", stays_home=True),
     Group("mail_filing", "File and label mail", "Move and label mail in your inbox", ("mail.file",), "ask", stays_home=True),
     Group("calendar", "Calendar", "Add and change events", ("calendar.write",), "ask"),
-    Group("apps", "Make and change her apps", "Build and edit her own small apps", ("app.write",), "ask"),
+    Group("apps", "Make and change her apps", "Build and edit her own small apps", ("app.write", "app.remove"), "ask"),
     Group("jobs", "Plan work for later", "Schedule tasks that start on their own", ("job.create",), "allow"),
     Group("connectors", "Use connected services", "Call tools on services you connected", ("mcp.call",), "ask"),
     Group("forms", "Type and submit on sites", "Fill in forms, submit them and download files", ("browser.type", "browser.submit", "browser.download"), "ask"),

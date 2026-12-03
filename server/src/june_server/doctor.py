@@ -270,7 +270,15 @@ class Doctor:
         """Push through Apple: set up (a key June can use), not set up, or set up wrong. Nothing about the key is shown."""
         apns, problem = load_apns(self.settings)
         if apns is not None:
-            return ok("Push", "the APNs key is private and usable, so June can notify you when the app is closed")
+            from .push import PushStore
+
+            private = PushStore(self.settings.server.data_dir).settings.private
+            mode = (
+                "pushes are private: Apple gets no words, and the phone fetches them from home"
+                if private
+                else "pushes carry their titles and lines, except what stays home (turn on private in the app's notification settings)"
+            )
+            return ok("Push", f"the APNs key is private and usable, so June can notify you when the app is closed; {mode}")
         if problem:
             return fail("Push", problem, "fix [push] in the config (see server/docs/notifications.md), then run june doctor")
         return skip("Push", "no APNs key is set, so June can't notify you when the app is closed (server/docs/notifications.md)")

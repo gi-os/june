@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).tasks</string>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -55,7 +59,7 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>June reads the date and place of your photos, not the pictures, to fill in your days.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>June reads your reminders and sends them to your June server, to keep track of what you promised.</string>
+	<string>June reads your reminders and sends them to your June server, to keep track of what you promised. June also adds reminders you ask for and marks them done.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>June turns what you say into text on your phone during calls.</string>
 	<key>UIApplicationSceneManifest</key>
@@ -66,6 +70,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>fetch</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>

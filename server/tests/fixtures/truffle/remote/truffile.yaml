@@ -1,0 +1,45 @@
+# An invented Truffle remote connector, written for June's tests in the shape Deepshard's public docs show
+# (sdk/accounts.mdx). Nothing here is from a real app.
+truffile_version: 5
+connections: multi
+metadata:
+  name: Example Notes
+  bundle_id: org.example.Notes
+  description: "Search and add notes: through the notes service's remote MCP server."
+  icon_file: icon.png
+  foreground:
+    connector:
+      upstream_url: https://mcp.notes.example.org/mcp
+      transport:
+        request_timeout_seconds: 45
+        max_read_retries: 1
+      auth:
+        mode: oauth
+        app_var_key: notes_oauth_state
+        token_endpoint: https://auth.notes.example.org/oauth/token
+      overlay: {}
+      identity:
+        sources:
+        - tool: who-am-i
+          map:
+            email: email
+steps:
+- name: Sign in to Example Notes
+  type: oauth
+  scope: connection
+  provider: remote_mcp
+  redirect_uri: http://localhost:18791/callback
+  scopes:
+  - notes:read
+  - notes:write
+  dynamic_client_registration: true
+  authorization_server_metadata_endpoint: https://auth.notes.example.org/.well-known/oauth-authorization-server
+  auth_endpoint: https://auth.notes.example.org/oauth/authorize
+  token_endpoint: https://auth.notes.example.org/oauth/token
+  client_id_env: NOTES_CLIENT_ID
+  client_secret: not-a-real-client-secret
+  app_var_key: notes_oauth_state
+- name: Welcome
+  type: welcome
+  description: You're set.
+alias_from: [identity.email]
