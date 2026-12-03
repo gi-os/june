@@ -25,7 +25,11 @@ A task is an object in the JSON file::
      "answer_contains": ["14 March"]}                # any one of these in the final reply (optional)
 
 Optional: ``tools`` (names to offer; default all), ``forbid_tools`` (a call to one of
-these fails the task), ``max_rounds``.
+these fails the task), ``answer_excludes`` (a reply holding any one of these fails, like
+"I can't"), ``answer_cites`` (the reply must name where it came from with one of these, like
+"release notes"), ``max_rounds`` (default: as many as chat gives that message).
+
+``evals/hustle_tasks.json`` holds the asks where June used to give up (``--tasks evals/hustle_tasks.json``).
 """
 
 from __future__ import annotations
@@ -73,6 +77,8 @@ class Task:
     tools: list[str] | None
     forbid_tools: list[str]
     max_rounds: int
+    answer_excludes: list[str] = dataclasses.field(default_factory=list)
+    answer_cites: list[str] = dataclasses.field(default_factory=list)
 
 
 def _check_names(names, where: str) -> None:
@@ -110,7 +116,14 @@ def load_tasks(path: Path) -> list[Task]:
         contains = row.get("answer_contains", [])
         if not isinstance(contains, list) or not all(isinstance(item, str) for item in contains):
             raise TaskFileError(f"{where}: answer_contains is a list of text")
-        tasks.append(Task(row["id"], row["prompt"], {k: v for k, v in expect.items()}, results, contains, tools, forbid, int(row.get("max_rounds", brain.MOST_TOOL_ROUNDS))))
+        excludes = row.get("answer_excludes", [])
+        if not isinstance(excludes, list) or not all(isinstance(item, str) for item in excludes):
+            raise TaskFileError(f"{where}: answer_excludes is a list of text")
+        cites = row.get("answer_cites", [])
+        if not isinstance(cites, list) or not all(isinstance(item, str) for item in cites):
+            raise TaskFileError(f"{where}: answer_cites is a list of text")
+        rounds = int(row.get("max_rounds", brain.rounds_for(row["prompt"])))
+        tasks.append(Task(row["id"], row["prompt"], {k: v for k, v in expect.items()}, results, contains, tools, forbid, rounds, excludes, cites))
     return tasks
 
 
@@ -259,6 +272,13 @@ def settled(task: Task, outcome: Outcome, seen: dict[str, list[dict]], tried: se
             ok = False
     if task.answer_contains and not any(item.casefold() in outcome.reply.casefold() for item in task.answer_contains):
         outcome.why.append("the reply does not say " + " or ".join(repr(item) for item in task.answer_contains))
+        ok = False
+    if task.answer_cites and not any(item.casefold() in outcome.reply.casefold() for item in task.answer_cites):
+        outcome.why.append("the reply doesn't say where it came from (" + " or ".join(repr(item) for item in task.answer_cites) + ")")
+        ok = False
+    said = [item for item in task.answer_excludes if item.casefold() in outcome.reply.casefold()]
+    if said:
+        outcome.why.append("the reply says " + " and ".join(repr(item) for item in said))
         ok = False
     return ok
 
