@@ -228,7 +228,7 @@ final class MockState: @unchecked Sendable {
                   details: [.init(id: "to", label: "To", value: "billing@example.com"),
                             .init(id: "subject", label: "Subject", value: "Re: Invoice 1042")],
                   revision: 1,
-                  canUndo: false)]
+                  canUndo: false)].map { MockSigning.withIntent($0) } + MockSigning.extraProposals
     }
 
     private static func seedCards() -> [Card] {
@@ -305,7 +305,14 @@ final class MockState: @unchecked Sendable {
                  title: "Project check-in decisions", body: work.notes?.decisions.joined(separator: "\n"),
                  actions: [meetingAction], sources: [meetingSource], createdAt: created)
         ]
-        return workCards + existing + MockReminders.cards(created: created) + live
+        let checkIn = MockJuneAPI.checkInMessage
+        let checkIns = MockJuneAPI.checkInDemo ? [
+            Card(id: "card_checkin_morning", kind: .other, tag: "From June", pebble: .mist,
+                 title: "The GPU box is still offline.", body: "Want the SSH steps before tonight?",
+                 actions: [Action(id: "act_checkin_reply_\(checkIn.id)", label: "Reply", kind: .link, target: "june://chat")],
+                 sources: [], createdAt: checkIn.createdAt)
+        ] : []
+        return checkIns + workCards + existing + MockReminders.cards(created: created) + live
     }
 
     static func moneySeries() -> [BalancePoint] {
@@ -434,6 +441,7 @@ extension MockJuneAPI {
                     p.cost = Money(amount: edit.value.lowercased().contains("large") ? "7.75" : "6.75", currency: "USD")
                 }
             }
+            if p.intent != nil { p = MockSigning.withIntent(p) }   // a new revision has a new intent
         }
         guard let updated else { throw Self.notFound }
         return updated

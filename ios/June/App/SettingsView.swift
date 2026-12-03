@@ -178,6 +178,8 @@ struct SettingsView: View {
                     }
                 }
 
+                AppIconSection()
+
                 AboutSection()
             }
             .navigationTitle("Settings")
