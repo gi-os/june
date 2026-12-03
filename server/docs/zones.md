@@ -31,6 +31,9 @@ A few exact requests, and nothing else. There is no "list everything" and no "gi
 | `login` | One password | The gate's record (below), that the login is saved for that very site, https, one use per record |
 | `card` | One card | Both of Keys' own caps are set, the amount fits under them and under today's total, the gate's record for that amount and site, one use per record |
 | `forward/<name>/…` | One request to the service a key is for, with the key put on in Keys | The key's name, its host, and the paths it is for (`/v1/messages`, `/v1/models` for Claude) |
+| `outlook/trade` | Nothing back but which tenant and user signed in: Keys trades a work Microsoft 365 sign-in's code and keeps the tokens (issue 391) | The answer has exactly the four Graph read scopes, an ID token made for June's client id, and the pinned tenant and user. Its epoch is above Keys' floor and not older than the tokens Keys has |
+| `outlook/graph/…` | One Graph read, `GET` only, with the account's token put on in Keys | The path is one of the read paths under `/v1.0/me` (mail folders, messages, calendar view, contacts), to `graph.microsoft.com` alone |
+| `outlook/check`, `outlook/clear` | That a token works (refreshed if it had to be), or the tokens deleted | A clear carries the disconnect's epoch, raises Keys' floor to it, and removes the tokens only if they are at that epoch or older |
 
 Every request is a line in Keys' own log (`~junekeys/keys/keys.log`), with who asked, what for and how it went,
 never the secret. Core can't write that log.
@@ -134,6 +137,9 @@ tool servers' header files and the phones' device tokens are still in Core: Keys
 - A password for a site, if the audit log has a recent sign-in check for that site that no fill has used, and the login is saved for that very site.
 - A card, if the audit log has a recent checkout check for that amount and site, and the amount fits under Keys' own caps.
 - Any number of Claude requests on the key Keys holds, to `/v1/messages` and `/v1/models` only. Keys doesn't ask the gate for these.
+- Any number of Graph reads of the Outlook account, `GET` on the read paths only. Keys doesn't ask the gate for these
+  either: Core reads the account on its own clock, as it reads IMAP mail. A read token can't send, move or delete, and
+  Core never gets the token itself, so a bug in Core can read the account while it runs, but can't take the account away.
 
 Why the gate's record limits that: a bug that skips the gate gets no password and no card, because there
 is no check line for it. But Core writes its own audit log, so Core taken over completely can write a line
