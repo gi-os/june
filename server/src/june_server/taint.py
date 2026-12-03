@@ -386,7 +386,8 @@ def said_by_owner(arguments: Any, words: str) -> bool:
     raw = words or ""
     typed = set(raw)
     said = unicodedata.normalize("NFKC", raw)
-    tokens, typed_gaps = set(_WORD.findall(said)), set(_WORD.split(said))
+    said_words, said_gaps = _scan(said)
+    tokens, typed_gaps = set(said_words), set(said_gaps)
     # An ellipsis between two words joins them into one token once it is three dots: each word on its own is theirs too.
     theirs = {norm(part) for word in tokens for part in (word, *_ELLIPSIS.split(word))}
     allowed = _SEPARATORS | {char for gap in typed_gaps for char in gap}
@@ -397,12 +398,13 @@ def said_by_owner(arguments: Any, words: str) -> bool:
             if unicodedata.normalize("NFKC", piece) != piece and not _typed(piece, raw):
                 return False
         plain = unicodedata.normalize("NFKC", text)
-        for word in _WORD.findall(plain):
+        words_in, gaps_in = _scan(plain)
+        for word in words_in:
             if norm(word) and norm(word) not in theirs:
                 return False
             if not norm(word) and len(word) > _MOST_BETWEEN and word not in tokens:  # a run of dots or dashes, as they typed it
                 return False
-        for gap in _WORD.split(plain):
+        for gap in gaps_in:
             if gap in typed_gaps:
                 continue
             # A mark or a format character (a variation selector, a zero-width joiner) is invisible punctuation at best:
@@ -410,6 +412,32 @@ def said_by_owner(arguments: Any, words: str) -> bool:
             if len(gap) > _MOST_BETWEEN or not set(gap) <= allowed or any(unicodedata.category(char)[0] == "M" or unicodedata.category(char) == "Cf" for char in gap):
                 return False
     return True
+
+
+def _scan(text: str) -> tuple[list[str], list[str]]:
+    """The words of ``text`` and what stands between them (one more than the words, as ``re.split`` gives). A word is
+    letters, digits and ``_@.:/+-``, with the marks that follow them: a vowel sign or an accent is part of its word's
+    spelling (Python's ``\\w`` leaves many of them out). A mark with no letter before it stands between words."""
+    words: list[str] = []
+    gaps: list[str] = []
+    word = gap = ""
+    for char in text:
+        if char.isalnum() or char in "_@.:/+-" or (word and unicodedata.category(char).startswith("M")):
+            if not word:
+                gaps.append(gap)
+                gap = ""
+            word += char
+        else:
+            if word:
+                words.append(word)
+                word = ""
+            gap += char
+    if word:
+        words.append(word)
+        gaps.append("")
+    else:
+        gaps.append(gap)
+    return words, gaps
 
 
 def _pieces(text: str, typed: set[str]) -> list[str]:

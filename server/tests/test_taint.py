@@ -548,3 +548,11 @@ def test_an_invisible_character_the_owner_used_passes_only_where_they_put_it():
     assert said_by_owner({"text": "love ❤️ to the team"}, owner)  # as they typed it
     assert not said_by_owner({"text": "love️ to the team"}, owner)  # the selector moved onto a word
     assert not said_by_owner({"text": "love to‍ the team"}, owner)  # a zero-width joiner they never typed
+
+
+def test_a_words_vowel_signs_are_part_of_its_spelling():
+    owner = "दिल्ली  का मौसम बताओ"  # Devanagari: the vowel signs are marks, which \w leaves out
+    assert said_by_owner({"q": "दिल्ली का मौसम बताओ"}, owner)  # one space where they typed two
+    assert said_by_owner({"q": "दिल्ली"}, owner)  # one word, cut where a query ends
+    assert not said_by_owner({"q": "दिल्ली मुंबई"}, owner)  # a word they didn't write
+    assert not said_by_owner({"q": "ि दिल्ली"}, owner)  # a vowel sign with no letter before it

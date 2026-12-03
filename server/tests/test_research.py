@@ -598,3 +598,15 @@ def test_a_search_joining_two_copied_terms_with_the_owners_comma_is_theirs(tmp_p
     run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "東京、京都の「ｶﾌｪ」を比較して")
     assert run.task.status == "done", steps(run)
     assert [entry["verdict"] for entry in audit(state, "browser.search") if entry["ev"] == "check"] == ["allow"]
+
+
+@pytest.mark.parametrize(("question", "query"), [
+    ("दिल्ली  का मौसम बताओ", "दिल्ली मौसम"),  # two spaces after a word that ends in a vowel sign
+    ("दिल्ली का मौसम बताओ", "दिल्ली"),  # a search cut after that word
+])  # fmt: skip
+def test_a_question_and_a_search_in_a_script_with_vowel_signs_are_the_owners(tmp_path, question, query):
+    state = make_state(tmp_path)
+    brain = Scripted(call("search", query=query), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
+    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), question)
+    assert run.task.status == "done", steps(run)
+    assert [entry["verdict"] for entry in audit(state, "browser.search") if entry["ev"] == "check"] == ["allow"]
