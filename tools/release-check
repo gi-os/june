@@ -321,7 +321,7 @@ class Checker:
     def green(self):
         code, out = run(
             "gh", "run", "list", "--branch", "main", "--commit", self.head(), "--limit", "50",
-            "--json", "workflowName,status,conclusion",
+            "--json", "databaseId,workflowName,status,conclusion",
         )
         if code != 0:
             return self.report(WARN, "could not read CI results with gh; check the Actions page for this commit yourself")
@@ -331,16 +331,45 @@ class Checker:
             return self.report(WARN, "could not read CI results with gh; check the Actions page for this commit yourself")
         if not runs:
             return self.report(WARN, "GitHub has no CI runs for this commit; check the Actions page")
-        waiting = sorted({r["workflowName"] for r in runs if r["status"] != "completed"})
-        broken = sorted({
-            r["workflowName"] for r in runs
-            if r["status"] == "completed" and r["conclusion"] not in ("success", "skipped", "neutral")
-        })
+        waiting, broken, iphone = set(), set(), set()
+        for r in runs:
+            if r["status"] == "completed" and r["conclusion"] in GREEN:
+                continue
+            jobs = self.jobs(r) if r["workflowName"] == "CI" else []
+            if not jobs:
+                # judge the whole run
+                (waiting if r["status"] != "completed" else broken).add(r["workflowName"])
+                continue
+            for job in jobs:
+                if job["status"] == "completed" and job["conclusion"] in GREEN:
+                    continue
+                if job["name"] in IPHONE_JOBS:
+                    iphone.add(job["name"])
+                else:
+                    (waiting if job["status"] != "completed" else broken).add(f"CI / {job['name']}")
         if broken:
-            return self.report(FAIL, f"CI failed on this commit: {', '.join(broken)}")
+            return self.report(FAIL, f"CI failed on this commit: {', '.join(sorted(broken))}")
         if waiting:
-            return self.report(FAIL, f"CI is still running on this commit: {', '.join(waiting)}")
-        self.report(OK, f"CI is green on this commit ({len(runs)} runs)")
+            return self.report(FAIL, f"CI is still running on this commit: {', '.join(sorted(waiting))}")
+        self.report(OK, f"the server's CI is green on this commit ({len(runs)} runs)")
+        if iphone:
+            self.report(
+                WARN,
+                f"the iPhone jobs ({', '.join(sorted(iphone))}) haven't passed yet. A release is what the home server "
+                "installs, and it doesn't install the app, so this doesn't stop it. Check the app before you ship a build of it",
+            )
+
+    def jobs(self, run_):
+        """The jobs of one CI run, or [] if they can't be read (then the run is judged as a whole)."""
+        if "databaseId" not in run_:
+            return []
+        code, out = run("gh", "run", "view", str(run_["databaseId"]), "--json", "jobs")
+        if code != 0:
+            return []
+        try:
+            return json.loads(out).get("jobs") or []
+        except (json.JSONDecodeError, AttributeError):
+            return []
 
     def run_all(self):
         for check in (
@@ -351,6 +380,12 @@ class Checker:
                 check()
             except (OSError, ValueError) as error:
                 self.report(FAIL, f"{check.__name__}: could not run ({error})")
+
+
+GREEN = ("success", "skipped", "neutral")
+# CI's jobs that build and test the iPhone app (.github/workflows/ci.yml). A release is what the home server
+# installs, so they warn instead of stopping it.
+IPHONE_JOBS = {"ios", "ios-ui"}
 
 
 def commands(tag, version):
