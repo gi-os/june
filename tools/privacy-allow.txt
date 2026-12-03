@@ -27,5 +27,3 @@ tailscale-hostname	d41d6f7e34ec039ee1bfee4f4bb886684cbf75efee4f993fd5867f42e09b4
 tailscale-hostname	16d054a0ed91273e749e240c50b90e6337e625e693ae9d8f2198d1c7acafea4e	ios/JuneTests/PairingLinkTests.swift
 tailscale-hostname	a96d95a538dd5e2838b6663a764f4334c63ed71886c5e5512c0ff81388147338	ios/JuneTests/TransportTests.swift
 tailscale-hostname	fa8d3719ec0f61d6f9cc5a18957fb92086e3c55403274d14afc284708972a53e	ios/JuneUITests/PairingLinkUITests.swift
-# A documentation key (AWS's own example) used to check that the pinned texts refuse a secret.
-token	1a5d44a2dca19669d72edf4c4f1c27c4c1ca4b4408fbb17f6ce4ad452d78ddb3	server/tests/test_pinned.py
