@@ -447,6 +447,11 @@ struct AppsStoreTests {
             if case .chart(_, let points, _) = block { return points.first { $0.label == "Nov 8" }?.value } else { return nil }
         }.first
         #expect(week2 == 168.8)
+        // It is not lost: Recent shows it first, though Biggest and the totals stay on November.
+        let recent = view.blocks.compactMap { block -> [String]? in
+            if case .list(let rows, _) = block, rows.first?.value == "$25.00" { return rows.map(\.title) } else { return nil }
+        }.first
+        #expect(recent?.first == "Coffee beans")
         // It is kept: clearing the budget clears it too.
         #expect(await store.run(MockApps.budgetID, action: "clear_expenses") == .done(message: "Cleared 17 expenses"))
     }

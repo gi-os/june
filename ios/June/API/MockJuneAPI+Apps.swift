@@ -287,7 +287,8 @@ final class MockApps: @unchecked Sendable {
                 .init(title: "Bus", detail: "Transport", value: "$2.90", actionId: "quick_bus")
             ], empty: nil),
             .heading("Recent"),
-            .list(expenses.sorted { ($0.date, $0.id) > ($1.date, $1.id) }.prefix(5).map { e in
+            // Newest entry first, whatever its date, so an expense added for another month still shows up here.
+            .list(expenses.sorted { $0.id > $1.id }.prefix(5).map { e in
                 .init(title: e.name, detail: "\(e.category) · \(DayKey.short(e.date))\(e.card ? " · Card" : "")",
                       value: Self.dollars(e.cents), tone: nil, actionId: nil)
             }, empty: "No spending yet")
