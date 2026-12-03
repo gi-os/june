@@ -47,10 +47,10 @@ VERSION = 1
 MONEY = frozenset({"purchase", "payment", "browser.checkout", "app.spend"})
 AUTH = MONEY | frozenset({
     "mail.send", "message.send", "browser.signin", "secret.read", "command.run",
-    "mcp.connect", "skill.install", "device.add", "policy.change", "app.install",
+    "mcp.connect", "skill.install", "device.add", "policy.change", "app.install", "app.link",
 })
 # Approved only once, never as a grant.
-ONCE_ONLY = frozenset({"device.add", "policy.change", "mcp.connect", "skill.install", "pinned.write", "job.change", "app.install"})
+ONCE_ONLY = frozenset({"device.add", "policy.change", "mcp.connect", "skill.install", "pinned.write", "job.change", "app.install", "app.link"})
 # Only change your own settings and devices, so they can be approved, and run, while June is paused.
 WHILE_PAUSED = frozenset({"device.add", "policy.change"})
 
