@@ -75,13 +75,21 @@ extension AppStore {
     var pushConnectionSince: Date? { PushConnection.since(defaults) }
 
     /// Closes whatever would cover where a notification leads: Settings, What June Did, the notification settings, and on a
-    /// phone a proposal, draft, money or browser sheet. Only notifications do this; moving around in the app keeps its backs.
+    /// phone a proposal, money or browser sheet. A wiki page or a draft stays: they can hold text that isn't saved, so a
+    /// notification waits for them (`pendingNotification`). Only notifications do this; moving around keeps its backs.
     private func closeCoveringScreens() {
         if showSettings { applyServerAddress() }
         showSettings = false
         activityRoute = false
         notificationSettingsRoute = false
-        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; wikiRoute = nil; meetingRoute = nil
+        proposalRoute = nil; moneyRoute = false; browserRoute = false; meetingRoute = nil
+    }
+
+    /// Opens the notification that waited for a wiki page or a draft, once both are closed.
+    func openPendingNotification() {
+        guard wikiRoute == nil, draftRoute == nil, let payload = pendingNotification else { return }
+        pendingNotification = nil
+        open(notification: payload)
     }
 
     /// A tap on a notification. An approval (`june.needs_you` and its cost twin, or one the app posted itself) opens the
@@ -89,6 +97,7 @@ extension AppStore {
     /// reminder, the recap, browser help) opens its link, even when it also names a proposal.
     func open(notification payload: PushPayload?) {
         guard let payload else { return }
+        if wikiRoute != nil || draftRoute != nil { pendingNotification = payload; return }
         let category = payload.category.flatMap(PushCategory.init(rawValue:))
         let isApproval = category == nil || category == .needsYou || category == .needsYouCost
         if let id = payload.proposalId, isApproval || payload.link == nil {

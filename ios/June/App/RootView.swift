@@ -103,6 +103,10 @@ struct RootView: View {
                 // is always reachable.
                 .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil)
                 .environment(\.juneWide, wide)
+                // A notification tapped over a wiki page or draft waits until they close.
+                .onChange(of: store.wikiRoute == nil && store.draftRoute == nil) { _, free in
+                    if free { store.openPendingNotification() }
+                }
         }
         .background(Color.paper.ignoresSafeArea())
         .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {

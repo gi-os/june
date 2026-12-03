@@ -362,6 +362,28 @@ struct PushLinkTests {
         #expect(app.browserRoute)
     }
 
+    @Test func aTapWaitsForAWikiPageOrDraftThatMayHoldUnsavedText() {
+        let app = app()
+        app.wikiRoute = WikiRoute(id: "pg_mac_mini")
+        app.open(notification: PushPayload(link: "june://learned"))
+        #expect(app.wikiRoute != nil)          // not thrown away
+        #expect(app.tab != .learned)
+        #expect(app.pendingNotification != nil)
+        app.wikiRoute = nil
+        app.openPendingNotification()
+        #expect(app.tab == .learned)
+        #expect(app.pendingNotification == nil)
+
+        app.draftRoute = DraftRoute(id: "draft_1", text: "")
+        app.open(notification: PushPayload(proposalId: "prop_email", category: "june.needs_you"))
+        #expect(app.draftRoute != nil && app.proposalRoute == nil)
+        app.openPendingNotification()           // still open: it keeps waiting
+        #expect(app.pendingNotification != nil)
+        app.draftRoute = nil
+        app.openPendingNotification()
+        #expect(app.proposalRoute == "prop_email")
+    }
+
     @Test func aTapOnAProposalClosesSettingsToo() {
         let app = app()
         app.showSettings = true

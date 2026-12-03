@@ -84,6 +84,8 @@ final class AppStore {
     var notificationSettingsRoute = UserDefaults.standard.bool(forKey: "JuneNotifications")
     /// Set once a phone is paired: the app offers notifications when the person is back on the main screen.
     var notificationOfferPending = false
+    /// A notification tapped while a wiki page or a draft is open. It waits, so unsaved text isn't thrown away.
+    var pendingNotification: PushPayload?
     /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
     var appsRoute: AppsRoute?
     let launchAppID = LaunchFlags.string("JuneApp")
