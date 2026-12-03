@@ -570,7 +570,7 @@ class Drafts:
 
     def _kept(self, draft_id: str) -> bool:
         """A draft that must stay: you edited or opened it, or it is being sent (or was)."""
-        return draft_id in self._mine or draft_id in self._sending
+        return draft_id in self._mine or draft_id in self._sending or draft_id in self._copies  # a copy in the mailbox keeps its undo
 
     def create(self, kind: str, to: list[str] | None, subject: str | None, text: str) -> Draft:
         """A new draft, written by June. It is only a draft: sending it is ``send``, which needs your approval."""

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import datetime as dt
 import hashlib
 import json
@@ -517,7 +518,10 @@ class State:
                 return draft, "There is no copy in the Drafts folder."
             hand = hands.draft_taken_back(self.mail_drafts, Copy(**copy))
         else:
-            hand = hands.draft_to_mail(self.mail_drafts, draft.id, draft.to or [], draft.subject or "", draft.text, replace=Copy(**copy) if copy else None)
+            hand = hands.draft_to_mail(
+                self.mail_drafts, draft.id, draft.to or [], draft.subject or "", draft.text,
+                account=copy["account"] if copy else None, replace=Copy(**copy) if copy else None,
+            )
 
         async def tap(decision) -> str | None:
             return "tap"  # the owner pressed Save: that is the approval
@@ -533,8 +537,13 @@ class State:
             code = "paused" if acted.decision.rule == "paused" else "conflict"
             raise ApiError(409, code, acted.why_not or "Saving drafts isn't allowed right now")
         if undo:
-            return self.drafts.unsaved(draft_id), "Taken out of the Drafts folder." if acted.value else "It was already gone from the Drafts folder."
-        saved = self.drafts.saved(draft_id, {"account": acted.value.account, "folder": acted.value.folder, "message_id": acted.value.message_id})
+            said = {
+                "removed": "Taken out of the Drafts folder.",
+                "gone": "It was already gone from the Drafts folder.",
+                "changed": "You changed it in your mail app, so June left it there. It's yours now.",
+            }.get(acted.value, "Taken out of the Drafts folder.")
+            return self.drafts.unsaved(draft_id), said
+        saved = self.drafts.saved(draft_id, dataclasses.asdict(acted.value))
         return saved, "Saved in their Drafts folder, not sent."
 
     # --- feedback ---
@@ -1230,8 +1239,9 @@ class State:
                 if not acted.ran:
                     return self._held(acted, turn)
                 said, line = acted.value
-                if name == "draft" and args.get("save_to_mail") and turn is not None and turn.get("draft_id"):
-                    said += " " + await self._save_for_model(turn["draft_id"], turn)
+                made = turn.pop("draft_id", None) if turn is not None else None  # taken out, so a later call can't reuse it
+                if name == "draft" and args.get("save_to_mail") and made:
+                    said += " " + await self._save_for_model(made, turn)
                 return said, line, None, None
             if self.mcp.owns(name):
                 return await self._mcp_tool(name, args, approver, turn)

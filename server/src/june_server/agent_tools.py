@@ -291,6 +291,7 @@ class AgentTools:
 
     def draft(self, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
         state = self.state
+        turn.pop("draft_id", None)  # a call that fails below must not leave an earlier draft's id for a save to pick up
         text = str(args.get("text") or "").strip()
         if not text:
             return "Write the words of the draft as text.", None

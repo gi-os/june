@@ -16,7 +16,11 @@ an app password that may write (the same one the reader uses) and, on Gmail, IMA
 
 from __future__ import annotations
 
+import email
+import email.policy
+import hashlib
 import imaplib
+import logging
 import re
 import secrets
 import time
@@ -30,6 +34,8 @@ from .. import clock
 from .accounts import Account, MailAccounts
 from .imap import MailError, tls_connection
 
+log = logging.getLogger("june.drafts")
+
 # Folder names that mean "Drafts" when the server doesn't flag one.
 DRAFTS_NAMES = {"drafts", "draft", "[gmail]/drafts", "[google mail]/drafts", "inbox.drafts", "drafts messages"}
 MESSAGE_ID_DOMAIN = "draft.june.invalid"  # ``.invalid`` never resolves: nothing can reply to it by accident
@@ -42,6 +48,7 @@ class Copy:
     account: str  # Account.id
     folder: str
     message_id: str
+    digest: str = ""  # a fingerprint of the words June put in, to tell a copy the owner has since edited from hers
 
 
 class MailWriter(Protocol):
@@ -51,7 +58,12 @@ class MailWriter(Protocol):
 
     def file_draft(self, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace: Copy | None = None) -> Copy: ...
 
-    def take_back(self, copy: Copy) -> bool: ...
+    def take_back(self, copy: Copy) -> str: ...
+
+
+def fingerprint(text: str) -> str:
+    """The words of a draft with its white space made plain, as a short hash: a mail app may re-wrap or re-encode a body."""
+    return hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest()[:32]
 
 
 def message_id(draft_id: str) -> str:
@@ -129,50 +141,79 @@ class ImapDrafts:
         return named
 
     def file_draft(self, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace: Copy | None = None) -> Copy:
-        chosen = self._account(account)
+        chosen = self._account(replace.account if replace is not None else account)
         client = self._client(chosen)
         try:
             folder = self.drafts_folder(client)
-            if replace is not None and replace.account == chosen.id:
-                self._delete(client, replace.folder, replace.message_id)
             ident = message_id(draft_id)
             raw = build(chosen, to, subject, text, ident)
             status, _ = client.append(_quote(folder), "(\\Draft \\Seen)", imaplib.Time2Internaldate(time.time()), raw)
             if status != "OK":
                 raise MailError("The mail server did not take the draft.")
-            return Copy(chosen.id, folder, ident)
+            # The new copy is in: only now does the old one go, so a refusal never leaves the owner with neither. If the
+            # old one can't be removed, both stay rather than losing either.
+            if replace is not None and replace.account == chosen.id:
+                try:
+                    self._delete(client, replace.folder, replace.message_id, replace.digest)
+                except (MailError, imaplib.IMAP4.error):
+                    log.info("The earlier copy of a draft could not be removed")
+            return Copy(chosen.id, folder, ident, fingerprint(text))
         except imaplib.IMAP4.error as problem:
             raise MailError("The mail server refused the draft.") from problem
         finally:
             _close(client)
 
-    def take_back(self, copy: Copy) -> bool:
+    def take_back(self, copy: Copy) -> str:
+        """Take June's copy out. ``removed``, ``gone`` (it was already not there) or ``changed`` (the owner edited it in
+        their mail app, so June leaves it). A mailbox that refuses, or can't be searched, raises ``MailError``: the copy
+        may still be there, so June keeps pointing at it."""
         chosen = next((a for a in self._accounts.all() if a.id == copy.account), None)
         if chosen is None:
-            return False
+            raise MailError("That mail account isn't connected any more, so the copy can't be removed from here.")
         client = self._client(chosen)
         try:
-            return self._delete(client, copy.folder, copy.message_id)
+            return self._delete(client, copy.folder, copy.message_id, copy.digest)
         except imaplib.IMAP4.error as problem:
             raise MailError("The mail server refused to remove the draft.") from problem
         finally:
             _close(client)
 
     @staticmethod
-    def _delete(client: imaplib.IMAP4, folder: str, ident: str) -> bool:
-        """Delete the one message with this Message-ID, if it is there. Returns whether it was."""
+    def _delete(client: imaplib.IMAP4, folder: str, ident: str, digest: str = "") -> str:
+        """Delete the one message with this Message-ID, if it is there and still has the words June put in. Returns
+        ``removed``, ``gone`` or ``changed``. Raises ``MailError`` when the server refuses a step: an answer other than
+        "nothing there" must never read as "gone"."""
         status, _ = client.select(_quote(folder))
         if status != "OK":
-            return False
+            raise MailError("The mail server would not open the Drafts folder.")
         status, data = client.uid("SEARCH", None, "HEADER", "Message-ID", _quote(ident))
-        uids = (data[0] or b"").split() if status == "OK" and data else []
+        if status != "OK":
+            raise MailError("The mail server could not search the Drafts folder.")
+        uids = (data[0] or b"").split() if data else []
         if not uids:
-            return False
+            return "gone"
+        if digest and not all(_same_words(client, uid.decode(), digest) for uid in uids):
+            return "changed"  # a mail app can keep the Message-ID through an edit: that message is the owner's now
         for uid in uids:
-            client.uid("STORE", uid.decode(), "+FLAGS", "(\\Deleted)")
+            status, _ = client.uid("STORE", uid.decode(), "+FLAGS", "(\\Deleted)")
+            if status != "OK":
+                raise MailError("The mail server would not remove the draft.")
         if "UIDPLUS" in getattr(client, "capabilities", ()):
             client.uid("EXPUNGE", ",".join(u.decode() for u in uids))  # only these: never what the owner marked themselves
-        return True
+        return "removed"
+
+
+def _same_words(client: imaplib.IMAP4, uid: str, digest: str) -> bool:
+    """Whether the message still says what June put in it. A message that can't be read counts as changed."""
+    status, data = client.uid("FETCH", uid, "(BODY.PEEK[])")
+    if status != "OK":
+        raise MailError("The mail server could not read the draft.")
+    raw = next((part[1] for part in data or [] if isinstance(part, tuple) and isinstance(part[1], bytes)), b"")
+    try:
+        body = email.message_from_bytes(raw, policy=email.policy.default).get_body(preferencelist=("plain",))
+        return body is not None and fingerprint(body.get_content()) == digest
+    except (LookupError, ValueError):
+        return False
 
 
 def _quote(name: str) -> str:

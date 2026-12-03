@@ -18,7 +18,7 @@ from helpers import fails, ok
 from phone import Phone
 from june_server.app import create_app
 from june_server.inbox.accounts import Account, MailAccounts
-from june_server.inbox.drafts_folder import Copy, ImapDrafts, build
+from june_server.inbox.drafts_folder import Copy, ImapDrafts, build, fingerprint
 from june_server.inbox.imap import MailError
 from june_server.models import DraftPatch
 from fake_anthropic import fake_claude  # noqa: F401 (fixture)
@@ -257,8 +257,9 @@ class Client:
 
     capabilities = ("IMAP4REV1", "UIDPLUS")
 
-    def __init__(self, folders=None, found=(b"7",), append_status="OK") -> None:
+    def __init__(self, folders=None, found=(b"7",), append_status="OK", body: bytes | None = None, fail: str = "") -> None:
         self.calls: list[tuple] = []
+        self.body, self.fail = body, fail  # what FETCH answers with; a command that is refused
         self.folders = folders if folders is not None else [b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasNoChildren \\Drafts) "/" "My Drafts"']
         self.found, self.append_status = found, append_status
 
@@ -277,12 +278,16 @@ class Client:
 
     def select(self, folder, readonly=False):
         self.calls.append(("select", folder, readonly))
-        return "OK", [b"1"]
+        return ("NO", [b"no"]) if self.fail == "select" else ("OK", [b"1"])
 
     def uid(self, command, *args):
         self.calls.append(("uid", command, *args))
+        if self.fail == command:
+            return "NO", [b"no"]
         if command == "SEARCH":
             return "OK", [b" ".join(self.found)]
+        if command == "FETCH":
+            return "OK", [(b"7 (BODY[] {1}", self.body or b"")]
         return "OK", [b"done"]
 
 
@@ -318,12 +323,12 @@ def test_a_copy_is_removed_by_its_message_id_and_only_that_message(tmp_path):
     client = Client(found=(b"7",))
     box = writer(tmp_path, client)
     gone = box.take_back(Copy(box.accounts()[0], "My Drafts", mid("drf_1.abc")))
-    assert gone is True
+    assert gone == "removed"
     kinds = [call[:3] for call in client.calls if call[0] == "uid"]
     assert ("uid", "SEARCH", None) in kinds and any(call[:3] == ("uid", "STORE", "7") for call in client.calls)
     assert any(call[:2] == ("uid", "EXPUNGE") and call[2] == "7" for call in client.calls)  # UID EXPUNGE: never the owner's own marked mail
     assert not any(call[0] == "expunge" for call in client.calls)
-    assert writer(tmp_path, Client(found=())).take_back(Copy(box.accounts()[0], "My Drafts", mid("x"))) is False  # already gone
+    assert writer(tmp_path, Client(found=())).take_back(Copy(box.accounts()[0], "My Drafts", mid("x"))) == "gone"  # already gone
 
 
 def test_saving_again_removes_the_earlier_copy_first(tmp_path):
@@ -332,7 +337,7 @@ def test_saving_again_removes_the_earlier_copy_first(tmp_path):
     first = Copy(box.accounts()[0], "My Drafts", mid("old"))
     box.file_draft("drf_1", [], "S", "new words", replace=first)
     order = [call[0] if call[0] != "uid" else call[1] for call in client.calls]
-    assert order.index("STORE") < order.index("append")
+    assert order.index("append") < order.index("STORE")  # the new copy is in before the old one goes
 
 
 def test_the_message_has_no_password_and_no_from_unless_the_user_name_is_an_address():
@@ -340,3 +345,83 @@ def test_the_message_has_no_password_and_no_from_unless_the_user_name_is_an_addr
     raw = build(account, [DANA], "S", "body", mid("id"))
     assert b"From:" not in raw and b"app-password" not in raw
     assert f"From: {ME}".encode() in build(Account("h", 993, ME, "p"), [], "S", "b", mid("i"))
+
+
+def test_a_refused_replacement_leaves_the_earlier_copy_where_it_was(tmp_path):
+    client = Client(found=(b"3",), append_status="NO")
+    box = writer(tmp_path, client)
+    with pytest.raises(MailError, match="did not take"):
+        box.file_draft("drf_1", [], "S", "new words", replace=Copy(box.accounts()[0], "My Drafts", mid("old")))
+    assert not any(call[0] == "select" or (call[0] == "uid" and call[1] == "STORE") for call in client.calls)  # nothing was touched
+
+
+def test_a_copy_the_owner_edited_in_their_mail_app_is_left_alone_even_with_the_same_message_id(tmp_path):
+    ident = mid("drf_1.abc")
+    mine = build(None, [DANA], "Lease", "Hi Dana, the words June wrote.", ident)
+    edited = build(None, [DANA], "Lease", "Hi Dana, the words you rewrote.", ident)
+    copy_of = lambda: Copy("", "My Drafts", ident, fingerprint("Hi Dana, the words June wrote."))  # noqa: E731
+    box = writer(tmp_path, Client(body=edited))
+    copy = Copy(box.accounts()[0], "My Drafts", ident, fingerprint("Hi Dana, the words June wrote."))
+    client = Client(body=edited)
+    assert writer(tmp_path, client).take_back(copy) == "changed"
+    assert not any(call[0] == "uid" and call[1] == "STORE" for call in client.calls)
+    same = Client(body=mine)  # still the words June put in (a mail app may re-wrap them): it goes
+    assert writer(tmp_path, same).take_back(copy) == "removed"
+    # Saving again leaves the owner's edit alone as well, and still adds the new copy.
+    again = Client(body=edited)
+    writer(tmp_path, again).file_draft("drf_1", [DANA], "Lease", "A new version.", replace=copy)
+    assert any(call[0] == "append" for call in again.calls) and not any(call[0] == "uid" and call[1] == "STORE" for call in again.calls)
+
+
+def test_a_server_that_refuses_a_step_never_reads_as_the_copy_being_gone(tmp_path):
+    box = writer(tmp_path, Client())
+    copy = Copy(box.accounts()[0], "My Drafts", mid("drf_1.abc"))
+    for failing in ("select", "SEARCH", "STORE"):
+        with pytest.raises(MailError):
+            writer(tmp_path, Client(fail=failing)).take_back(copy)
+
+
+def test_a_replacement_goes_to_the_account_that_holds_the_copy_even_after_the_accounts_were_reordered(tmp_path):
+    accounts = MailAccounts(tmp_path)
+    first = Account("imap.example.test", 993, ME, "app-password-not-real", "One")
+    second = Account("imap.other.example", 993, address("other"), "app-password-not-real", "Two")
+    accounts.add(first)
+    accounts.add(second)
+    seen: list[str] = []
+
+    def connect(host, port):
+        seen.append(host)
+        return Client()
+
+    box = ImapDrafts(accounts, connect=connect)
+    copy = Copy(first.id, "My Drafts", mid("old"))
+    accounts.add(first)  # reconnecting moves it last: the second account is now first in the list
+    assert accounts.all()[0].id == second.id
+    new = box.file_draft("drf_1", [], "S", "t", account=copy.account, replace=copy)
+    assert new.account == first.id and seen == ["imap.example.test"]
+
+
+def test_a_draft_with_a_copy_in_the_mailbox_is_never_put_away_to_make_room(server, phone):
+    june = state(server)
+    first = june.drafts.create("email", [DANA], "One", "First").id
+    june.drafts.saved(first, {"account": "mbx_test", "folder": "Drafts", "message_id": mid("one")})
+    for number in range(80):
+        june.drafts.create("email", [DANA], f"Later {number}", "x")
+    assert june.drafts.get(first).saved is not None  # still there, so its undo still works
+    assert ok(phone.delete(f"/v1/drafts/{first}/save"), contract.DRAFT).get("saved") is None
+
+
+def test_a_failed_draft_call_never_files_an_earlier_draft(home):
+    june = home.app.state.june
+    june.mail_drafts = box = FakeMailbox()
+    line_of(home, june, "draft", None, kind="email", to=["Dana Reyes"], subject="Lease", text="Hi Dana.")  # made, not asked to be filed
+    said, *_ = line_of(home, june, "draft", None, kind="email", subject="No one", text="Hi.", save_to_mail=True)  # fails: an email needs who it's to
+    assert "needs who it's to" in said and box.filed == []
+
+
+def test_undo_of_a_copy_the_owner_edited_says_so_and_lets_go_of_it(server, phone):
+    draft_id = an_email(server)
+    phone.post(f"/v1/drafts/{draft_id}/save")
+    mailbox(server).edited.update(mailbox(server).inside)
+    undone = ok(phone.delete(f"/v1/drafts/{draft_id}/save"), contract.DRAFT)
+    assert "saved" not in undone and len(mailbox(server).inside) == 1  # June left their version where it is

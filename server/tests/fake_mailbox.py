@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from june_server.inbox.drafts_folder import Copy
+from june_server.inbox.drafts_folder import Copy, fingerprint
 from june_server.inbox.imap import MailError
 
 
@@ -17,6 +17,7 @@ class FakeMailbox:
         self.filed: list[dict] = []  # each file_draft call, as it was made
         self.inside: dict[str, dict] = {}  # message id -> what is in the folder now
         self.removed: list[str] = []
+        self.edited: set[str] = set()  # message ids the owner changed in their mail app
         self.down = ""  # a word for why it can't be reached, when it can't
         self._count = 0
 
@@ -29,13 +30,15 @@ class FakeMailbox:
         if replace is not None:
             self.inside.pop(replace.message_id, None)
         self._count += 1
-        copy = Copy(account or self.account, self.folder, "<" + f"{draft_id}.{self._count}" + "@draft.june" + ".invalid>")
+        copy = Copy(account or self.account, self.folder, "<" + f"{draft_id}.{self._count}" + "@draft.june" + ".invalid>", fingerprint(text))
         self.filed.append({"draft": draft_id, "to": list(to), "subject": subject, "text": text, "replaced": replace.message_id if replace else None})
         self.inside[copy.message_id] = {"to": list(to), "subject": subject, "text": text}
         return copy
 
-    def take_back(self, copy: Copy) -> bool:
+    def take_back(self, copy: Copy) -> str:
         if self.down:
             raise MailError(self.down)
+        if copy.message_id in self.edited:
+            return "changed"
         self.removed.append(copy.message_id)
-        return self.inside.pop(copy.message_id, None) is not None
+        return "removed" if self.inside.pop(copy.message_id, None) is not None else "gone"

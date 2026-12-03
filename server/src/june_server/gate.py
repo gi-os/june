@@ -286,8 +286,8 @@ def draft_to_mail(writer, draft_id: str, to: list[str], subject: str, text: str,
 
 
 def draft_taken_back(writer, copy) -> Hand:
-    """Take a copy June made out of the Drafts folder. Returns whether it was still there."""
-    return Hand("remove a draft", lambda: asyncio.to_thread(writer.take_back, copy), lambda gone: "ok" if gone else "already gone")
+    """Take a copy June made out of the Drafts folder. Returns ``removed``, ``gone`` or ``changed`` (see ``ImapDrafts.take_back``)."""
+    return Hand("remove a draft", lambda: asyncio.to_thread(writer.take_back, copy), lambda said: "ok" if said == "removed" else said)
 
 
 def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
