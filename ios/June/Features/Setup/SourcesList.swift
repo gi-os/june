@@ -8,7 +8,7 @@ struct SourcesList: View {
     @State private var showingMore = false
 
     private let groups: [(title: String, host: Source.Host)] = [
-        ("Phone", .phone), ("Home server", .server), ("Mac", .mac)
+        ("Phone", .phone), ("Server", .server), ("Mac", .mac)
     ]
 
     /// June is removing what it learned from a source you turned off.
@@ -122,7 +122,7 @@ private struct SourceRow: View {
         switch source.status {
         case .on: "Update"
         case .error: "Try again"
-        default: "Connect"
+        default: "Turn on"
         }
     }
 
