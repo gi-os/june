@@ -1,16 +1,19 @@
 """A Desk task that needs you in June's browser waits for you (issue 410, part 3): up to a limit you set, past your quiet
 hours, with one reminder, instead of failing after 15 minutes."""
 
+import asyncio
 import datetime as dt
 
 import pytest
 
 from helpers import until
 from june_server import clock
+from june_server import gate as gate_module
 from june_server import state as state_module
 from june_server.config import BrowserSettings
 from june_server.push import BROWSER_REMINDER, Quiet, remind_at, wait_ends
 from test_browser import browsing, call, yes  # noqa: F401 (fixture)
+from test_grants import SHOP, door
 from test_push import at, fake, june, key, now, phone, push_settings, sweep  # noqa: F401 (fixtures)
 
 QUIET = Quiet(**{"from": "22:00", "to": "07:00"})
@@ -95,6 +98,51 @@ def test_the_wait_comes_from_your_settings(parked, monkeypatch):
     monkeypatch.setattr(state_module, "wait_ends", lambda now, seconds, quiet: asked.append(seconds) or now + dt.timedelta(seconds=0.1))
     client.portal.call(june_state._use_tool, call("browser_ask_for_help", note="Enter the code"), "asked", yes)
     assert asked == [june_state.settings.browser.wait_for_you]
+
+
+# --- coming back cold (security read, point 3) ---
+
+
+def test_a_task_that_waited_comes_back_cold(parked):
+    client, june_state, fake_browser, reminded = parked
+    run = june_state.tasks._new("Book a table for Friday", "local", "test-model")
+    task = run.task.id
+    turn = {"run": run, "task": task, "owner_said": "Book a table on shop.example"}
+    june_state.grants.add(kind="browser.click", target=SHOP, mode="task", task_id=task)  # given before the wait
+    pending = client.portal.start_task_soon(
+        june_state._use_tool, call("browser_ask_for_help", note="Enter the code", reason="one_time_code"), "asked", yes, turn
+    )
+    try:
+        until(lambda: june_state.browser.state == "needs_you")
+        assert task not in june_state.gate.cold_tasks
+        client.portal.call(june_state.browser.your_input, {"type": "hand_back"})
+        pending.result(timeout=5)
+    finally:
+        pending.cancel()
+    assert june_state.grants.covering("browser.click", SHOP, task=task) is None  # its grants from before aren't used
+    assert task in june_state.gate.cold_tasks and june_state.gate.tainted(turn)  # it asks, and has read outside text
+
+
+def test_a_task_that_came_back_cold_asks_before_it_sends_or_spends(tmp_path):
+    door_, grants, _ = door(tmp_path)
+    grants.add(kind="browser.submit", target=SHOP, mode="task", task_id="task_1")
+    grants.add(kind="browser.click", target=SHOP, mode="task", task_id="task_1")
+    turn = {"task": "task_1", "owner_said": "send the form on the shop"}
+
+    async def main():
+        rule = lambda kind: door_.check(kind, SHOP, turn=turn, ask_anyway=True, says="")  # noqa: E731
+        before = [(await rule("browser.submit")).rule, (await rule("browser.click")).rule]
+        door_.cold("task_1")
+        sending, clicking = await door_.check("browser.submit", SHOP, turn=turn, says=""), await rule("browser.click")
+        door_.thawed("task_1")
+        return before, sending, clicking.rule, (await rule("browser.submit")).rule
+
+    before, sending, clicking, thawed = asyncio.run(main())
+    assert before == ["grant", "grant"]
+    assert sending.needs_approval and sending.rule != "grant"  # sending always asks, whatever its grant
+    assert clicking == "grant"  # a click sends nothing: a grant given after the wait still counts
+    assert thawed == "grant"  # the task is over
+    assert {"purchase", "payment", "browser.checkout", "app.spend", "mail.send", "message.send", "browser.submit"} <= gate_module.COLD_ASKS
 
 
 # --- the reminder push ---

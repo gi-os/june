@@ -123,6 +123,10 @@ RESEARCH_MAY = frozenset({
 TAINT_FLAGS = ("tainted", "browsed", "fetched", "read")
 
 
+# What a task that came back cold (issue 410) always asks about: anything that spends, and anything that sends.
+COLD_ASKS = frozenset({kind for kind, spec in KINDS.items() if spec.spends} | {"mail.send", "message.send", "browser.submit", "browser.upload"})
+
+
 @dataclasses.dataclass(frozen=True)
 class Acting:
     """What the action belongs to: the task (a Desk task, a chat reply, a scheduled run) and what started it."""
@@ -472,6 +476,8 @@ class Gate:
     def __init__(self, sentinel: Sentinel, grants=None) -> None:
         self.sentinel = sentinel
         self.grants = grants  # grants.Grants, or None: nothing is ever granted
+        # Desk tasks that waited for the owner in the browser (issue 410): they come back cold (``cold``).
+        self.cold_tasks: set[str] = set()
 
     @property
     def paused(self) -> bool:
@@ -537,7 +543,9 @@ class Gate:
             )
             return dataclasses.replace(refused, reason="A research task only reads the open web.")
         lookup = None
-        if self.grants is not None:
+        # A task that came back cold always asks before it spends or sends, whatever grants or settings say.
+        cold = bool(who.task) and who.task in self.cold_tasks and kind in COLD_ASKS
+        if self.grants is not None and not cold:
 
             def lookup(name: str, aim: str, amount: Any) -> str | None:
                 if taint and (says is None or not said_by_owner(says, who.said)):
@@ -546,9 +554,18 @@ class Gate:
                 return found.id if found is not None else None
 
         return await self.sentinel.check(
-            kind, target, detail, cost=cost, tainted=taint, at_least="ask" if ask_anyway else "allow", grant=lookup,
+            kind, target, detail, cost=cost, tainted=taint, at_least="ask" if ask_anyway or cold else "allow", grant=lookup,
             trigger=who.trigger, source=who.source, task=who.task, count=count,
         )
+
+    def cold(self, task: str) -> None:
+        """A Desk task waited for the owner in the browser, where the page was in their hands: from now on it spends and
+        sends only with their OK (``COLD_ASKS``), whatever its grants. ``thawed`` when the task ends."""
+        if task:
+            self.cold_tasks.add(task)
+
+    def thawed(self, task: str) -> None:
+        self.cold_tasks.discard(task)
 
     async def do(
         self, decision: Decision, hand: Hand, *, target: str = "", approval: str | None = None, cost: Any = None,

@@ -2311,6 +2311,7 @@ class State:
                 self.browser.hold_off(site, "person_check")
                 return f"Nobody took over in time, so {site} still checks for a person. Stop, and say in your summary that this site needs them.", line, None, None
             return "They didn't take over in time. Stop, and say in your summary what you needed.", line, None, None
+        self._come_back_cold(turn)
         try:
             backend = await self.browser.use()
             found = await self._check_on(backend)
@@ -2330,6 +2331,16 @@ class State:
             return "They have the browser again. Stop, and say in your summary what's left.", line, None, None
         finally:
             self.browser.done()
+
+    def _come_back_cold(self, turn: dict | None) -> None:
+        """A Desk task that waited for them in the browser comes back cold (issue 410, security read 3): the page was in
+        someone else's hands. Its grants from before aren't used, it spends and sends only with their OK, and the rest of
+        it counts as having read outside text."""
+        if not turn or not turn.get("task"):
+            return
+        self.grants.end_task(turn["task"])
+        self.gate.cold(turn["task"])
+        self.gate.taint(turn, "page")
 
     async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None):
         """One browser step, through the gate. ``read_before`` says the turn had read outside text before it. Every page
@@ -3603,6 +3614,7 @@ class State:
             await self._work(run, brain, title, prompt, trigger, source)
         finally:
             self.grants.end_task(run.task.id)
+            self.gate.thawed(run.task.id)
 
     async def _work(self, run, brain, title: str, prompt: str, trigger: str, source: str) -> None:
         asked = f"{title}\n\n{prompt}".strip()
