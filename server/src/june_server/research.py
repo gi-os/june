@@ -396,6 +396,12 @@ class _Run:
         return max(100, min(1500, self.budget.tokens - self.tokens - cost))
 
 
+async def started_by_owner(decision) -> str | None:
+    """A question the owner wrote, under Browse and click set to Ask me: they started the run, which is the asking. A
+    question June wrote, or one held for any other reason (outside text, a rule), still has to be asked."""
+    return "owner" if decision.rule == "setting" else None
+
+
 class Research:
     """Starts research runs as Desk tasks and hands their reports to June, fenced."""
 
@@ -462,7 +468,9 @@ class Research:
         composed = not said_by_owner(asked.question, said)  # June wrote words the owner didn't: they see it first
         hand = hands.research(lambda: self._browse(run, asked, brain, turn, still))
         try:
-            acted = await self.gate.act(KIND, AGENT, asked.question, turn, hand, ask=ask, says=asked.question, ask_anyway=composed)
+            acted = await self.gate.act(
+                KIND, AGENT, asked.question, turn, hand, ask=ask or (None if composed else started_by_owner), says=asked.question, ask_anyway=composed,
+            )
         except JunePaused:
             return fail("June was paused, so this stopped.")
         except Stopped as stop:
@@ -624,7 +632,8 @@ class Research:
         if stop := self._room_for_more(state, host):
             return stop
         decision = await self.gate.check("browser.navigate", address, "a research page", turn=state.turn)
-        if not decision.allowed:
+        if not decision.allowed and not (decision.needs_approval and decision.rule == "setting"):
+            # (Browse and click set to Ask me is the owner's general choice: they started this run, which is the asking.)
             if decision.rule == "paused":
                 raise JunePaused
             self.gate.sentinel.record("browser.navigate", address, "refused: nobody to ask", ref=decision.id)
@@ -648,7 +657,7 @@ class Research:
         state.sites.add(host_of(url))
         try:
             page = await asyncio.wait_for(
-                self.gate.do(decision, hands.read_page(state.reader, url), target=target), timeout=max(1.0, state.reading_left()),
+                self.gate.do(decision, hands.read_page(state.reader, url), target=target, approval="owner" if decision.needs_approval else None), timeout=max(1.0, state.reading_left()),
             )
         except TimeoutError:
             return Page(url, problem="The page took too long.")

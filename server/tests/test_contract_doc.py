@@ -47,6 +47,12 @@ ARRIVING_IN_OTHER_PULL_REQUESTS |= {
 
 # Documented in 0.11 (PR 139), and not in the schema yet. Take each one out when its route is in the schema.
 ARRIVING_IN_OTHER_PULL_REQUESTS |= {
+    # Connectors: accounts, read only and sign-in (PR 241).
+    ("POST", "/sources/{}/accounts"),
+    ("PATCH", "/sources/{}/accounts/{}"),
+    ("DELETE", "/sources/{}/accounts/{}"),
+    ("PATCH", "/sources/{}"),
+    ("POST", "/oauth/callback"),
     # Threads, queue and steer (PR 166).
     ("GET", "/chat/threads"),
     ("POST", "/chat/threads"),
@@ -76,30 +82,9 @@ ARRIVING_IN_OTHER_PULL_REQUESTS |= {
     ("POST", "/oauth/callback"),
     # Drafts folder (PR 212).
     ("POST", "/drafts/{}/save"),
-    # App packages: the catalog and installing (PR 214).
-    ("GET", "/apps/catalog"),
-    ("POST", "/apps/install"),
-    # App packages: settings and accounts (PR 199).
-    ("PATCH", "/apps/{}"),
-    ("POST", "/apps/{}/accounts"),
-    ("PATCH", "/apps/{}/accounts/{}"),
-    ("DELETE", "/apps/{}/accounts/{}"),
-    ("PUT", "/apps/{}/accounts/{}/key"),
-    # App packages: notes and links (PR 223).
-    ("GET", "/apps/{}/notes"),
-    ("GET", "/apps/{}/links"),
-    ("POST", "/apps/{}/links"),
-    ("DELETE", "/apps/{}/links/{}"),
     # A package proposal's files (no pull request yet).
     ("GET", "/proposals/{}/files"),
     ("GET", "/proposals/{}/files/{}"),
-    # Jobs (PR 209).
-    ("GET", "/jobs"),
-    ("GET", "/jobs/{}"),
-    ("PATCH", "/jobs/{}"),
-    ("DELETE", "/jobs/{}"),
-    ("POST", "/jobs/{}/run"),
-    ("GET", "/jobs/{}/runs"),
     # Siri, widgets and Live Activities (no pull request yet).
     ("GET", "/glance"),
     ("PUT", "/live/{}"),

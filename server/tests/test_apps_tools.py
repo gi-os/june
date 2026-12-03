@@ -62,7 +62,14 @@ def decide(client, proposal, decision="approve"):
     assert response.status_code == 200, response.text
     if decision == "approve":
         until(lambda: client.get(f"/v1/proposals/{proposal['id']}").json()["status"] in ("done", "failed"))
+    carried_on(client)
     return client.get(f"/v1/proposals/{proposal['id']}").json()
+
+
+def carried_on(client):
+    """An approval from chat wakes June for a turn of her own, which runs after the card is done and asks the model
+    too. Wait for it before the test scripts the model's next replies, or it takes the one meant for the next turn."""
+    until(lambda: not client.app.state.june._carrying)
 
 
 def asked(client, fake_model, tool, text="do it", **args):

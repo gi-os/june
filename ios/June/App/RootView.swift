@@ -114,6 +114,8 @@ struct RootView: View {
                 // A side thread, from Chat or from a card.
                 .sheet(item: Bindable(threads).open) { ThreadView(thread: $0) }
                 .environment(\.juneWide, wide)
+                // For sheets that open at half height: they need to know when the window is too short for that.
+                .environment(\.windowHeight, geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
                 // A notification tapped over a wiki page or draft waits until they close.
                 .onChange(of: store.wikiRoute == nil && store.draftRoute == nil) { _, free in
                     if free { store.openPendingNotification() }
