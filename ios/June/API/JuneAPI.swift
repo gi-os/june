@@ -63,6 +63,8 @@ protocol JuneAPI: PhoneTaskServer {
     // Map
     func map() async throws -> MapResponse
     func board(id: String) async throws -> Board
+    /// `GET /map/places`: the places on the map, with coordinates. An older server answers 404.
+    func places() async throws -> [MapPlace]
 
     // Learned
     func nights(limit: Int) async throws -> [Night]

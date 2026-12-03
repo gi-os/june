@@ -96,7 +96,7 @@ struct PushPayloadTests {
         ]
         let payload = try #require(PushPayload(userInfo: info))
         #expect(payload == PushPayload(cardId: "card_1", proposalId: "prop_email", revision: 3, link: "june://today",
-                                       category: "june.proposal"))
+                                       category: "june.proposal", title: "Order a latte"))
     }
 
     @Test func fieldsAreOptional() throws {
@@ -110,12 +110,16 @@ struct PushPayloadTests {
         #expect(PushPayload(userInfo: ["june": "not an object"]) == nil)
     }
 
+    @Test func theTitleCanBeAPlainAlertString() {
+        #expect(PushPayload(userInfo: ["aps": ["alert": "Hello"], "june": ["link": "june://today"]])?.title == "Hello")
+    }
+
     @Test func aBooleanIsNotARevision() {
         #expect(PushPayload(userInfo: ["june": ["proposal_id": "prop_1", "revision": true]])?.revision == nil)
     }
 
     @Test func aNotificationJuneSendsItselfOpensTheSameThing() {
-        let payload = PushPayload(proposalId: "prop_1", revision: 4, link: "june://today", category: "june.info")
+        let payload = PushPayload(proposalId: "prop_1", revision: 4, link: "june://today", category: "june.info", title: "Hello")
         #expect(PushPayload(userInfo: payload.userInfo) == payload)
     }
 }
@@ -202,7 +206,7 @@ struct PushActionRunnerTests {
     }
 
     private static let blank = Proposal(id: "prop_1", kind: .other, title: "", summary: "", details: [], canUndo: false)
-    private let payload = PushPayload(proposalId: "prop_1", revision: 3, link: "june://today")
+    private let payload = PushPayload(proposalId: "prop_1", revision: 3, link: "june://today", title: "Send the reply")
 
     @Test func approveSendsThePayloadsRevision() async {
         let calls = Calls()
@@ -255,6 +259,55 @@ struct PushActionRunnerTests {
         #expect(calls.all.isEmpty)
     }
 
+    @Test func aButtonActsOnlyOnAProposalThatLooksLikeTheAlert() async {
+        // The alert came from another server (the phone switched): same id, a different proposal.
+        let calls = Calls()
+        var other = proposal()
+        other.title = "Delete the backups"
+        #expect(await runner(other, calls: calls).run(.approve, payload: payload) == .changed)
+        #expect(await runner(other, calls: calls).run(.deny, payload: payload) == .changed)
+        #expect(calls.all.isEmpty)
+        // An alert with no title can't be checked, so the app opens.
+        let untitled = PushPayload(proposalId: "prop_1", revision: 3)
+        #expect(await runner(proposal(), calls: calls).run(.approve, payload: untitled) == .needsApp)
+        #expect(await runner(proposal(), calls: calls).run(.deny, payload: untitled) == .needsApp)
+        #expect(calls.all.isEmpty)
+    }
+
+    @Test func denyIsTurnedDownForAProposalThatIsNoLongerWaiting() async {
+        let calls = Calls()
+        #expect(await runner(proposal(status: .done), calls: calls).run(.deny, payload: payload) == .changed)
+        #expect(calls.all.isEmpty)
+    }
+
+    @Test func titlesAreComparedTheWayTheServerWritesThem() {
+        #expect(PushPayload.normalizedTitle("  Send   the\nreply \t") == "Send the reply")
+        // The server's one_line: a title over 80 characters becomes 79 and an ellipsis.
+        let long = String(repeating: "a", count: 120)
+        let cut = PushPayload.normalizedTitle(long)
+        #expect(cut == String(repeating: "a", count: 79) + "\u{2026}")
+        #expect(cut.unicodeScalars.count == 80)
+        #expect(PushPayload.normalizedTitle(cut) == cut)   // an alert's own title comes out as it is
+        // Exactly 80 stays; a space before the cut is dropped.
+        let eighty = String(repeating: "b", count: 80)
+        #expect(PushPayload.normalizedTitle(eighty) == eighty)
+        #expect(PushPayload.normalizedTitle(String(repeating: "c", count: 78) + " dddd") == String(repeating: "c", count: 78) + "\u{2026}")
+        // Characters Python doesn't call printable (a non-breaking space, a zero-width joiner) become spaces or are dropped like it.
+        #expect(PushPayload.normalizedTitle("Send\u{00A0}the\u{2028}reply") == "Send the reply")
+    }
+
+    @Test func aLongTitleStillMatchesItsAlert() async {
+        // The server shows the cut title in the alert; the proposal itself holds the whole one.
+        let calls = Calls()
+        var p = proposal()
+        p.title = String(repeating: "Back up the photo library and ", count: 6)
+        let alert = PushPayload(proposalId: "prop_1", revision: 3, link: "june://today", title: PushPayload.normalizedTitle(p.title))
+        #expect(alert.title?.unicodeScalars.count == 80)
+        #expect(await runner(p, calls: calls).run(.approve, payload: alert) == .done)
+        #expect(await runner(p, calls: calls).run(.deny, payload: alert) == .done)
+        #expect(calls.all.count == 2)
+    }
+
     @Test func approveWithoutAProposalOpensTheApp() async {
         let calls = Calls()
         #expect(await runner(proposal(), calls: calls).run(.approve, payload: nil) == .needsApp)
@@ -264,7 +317,7 @@ struct PushActionRunnerTests {
 
     @Test func denySendsTheRevisionToo() async {
         let calls = Calls()
-        let outcome = await runner(nil, calls: calls).run(.deny, payload: payload)
+        let outcome = await runner(proposal(), calls: calls).run(.deny, payload: payload)
         #expect(outcome == .done)
         #expect(calls.all.first?.decision == .deny)
         #expect(calls.all.first?.revision == 3)
@@ -289,10 +342,10 @@ struct PushActionRunnerTests {
         // The sample server signs approvals (contract 0.10), so its proposals carry an intent and Approve opens the app
         // for them; prop_latte costs money as well. Nothing is sent for either.
         let api = MockJuneAPI()
-        let free = PushPayload(proposalId: "prop_email", revision: 1)
+        let free = PushPayload(proposalId: "prop_email", revision: 1, title: "Send the invoice reply")
         #expect(await PushActionRunner(api: api).run(.approve, payload: free) == .needsApp)
         #expect(try await api.proposal(id: "prop_email").status == .waiting)
-        let costly = PushPayload(proposalId: "prop_latte", revision: 1)
+        let costly = PushPayload(proposalId: "prop_latte", revision: 1, title: "Order a latte")
         #expect(await PushActionRunner(api: api).run(.approve, payload: costly) == .needsApp)
         #expect(try await api.proposal(id: "prop_latte").status == .waiting)
     }

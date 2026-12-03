@@ -16,6 +16,7 @@ struct JuneApp: App {
     @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     @State private var jobs: JobsStore
     @State private var pinned: PinnedStore
+    @State private var places: PlacesStore
     @State private var threads: ThreadsStore
     @State private var gate: GateStore
     @State private var reminders: RemindersStore
@@ -51,6 +52,7 @@ struct JuneApp: App {
         PushRouter.shared.attach(app: app, notifications: push)
         _jobs = State(initialValue: JobsStore(app: app))
         _pinned = State(initialValue: PinnedStore(app: app))
+        _places = State(initialValue: PlacesStore(app: app))
         _threads = State(initialValue: ThreadsStore(app: app))
         let gateStore = GateStore(app: app)
         // Resuming and a looser setting wait on a signed approval: close Settings, then show its sheet.
@@ -82,6 +84,7 @@ struct JuneApp: App {
                 .environment(activity)
                 .environment(jobs)
                 .environment(pinned)
+                .environment(places)
                 .environment(threads)
                 .environment(gate)
                 .environment(reminders)
@@ -97,7 +100,7 @@ struct JuneApp: App {
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); threads.reset(); gate.reset(); reminders.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); places.reset(); threads.reset(); gate.reset(); reminders.reset()
                     notifications.reset(); activity.reset()
                     Task { await notifications.refresh() }
                     Task { await PhoneTasks.run() }
