@@ -285,6 +285,10 @@ struct HTTPJuneAPI: JuneAPI {
         try await send(Board.self, makeRequest("GET", "map/boards/\(id)"))
     }
 
+    func places() async throws -> [MapPlace] {
+        try await send(PlacesResponse.self, makeRequest("GET", "map/places")).places
+    }
+
     // MARK: Learned
 
     func nights(limit: Int) async throws -> [Night] {
@@ -386,9 +390,19 @@ struct HTTPJuneAPI: JuneAPI {
         return try await send(ConnectResponse.self, makeRequest("POST", "sources/\(id)/connect", body: Empty()))
     }
 
+    func connectors() async throws -> [Source] {
+        try await send([Source].self, makeRequest("GET", "setup/connectors"))
+    }
+
     func disconnectSource(id: String, forget: Bool) async throws {
         try await sendEmpty(makeRequest("DELETE", "sources/\(id)",
                                         query: forget ? [.init(name: "forget", value: "true")] : []))
+    }
+
+    func oauthCallback(_ callback: OAuthCallback) async throws {
+        struct Body: Encodable, Sendable { let state: String; let code: String?; let error: String? }
+        try await sendEmpty(makeRequest("POST", "oauth/callback",
+                                        body: Body(state: callback.state, code: callback.code, error: callback.error)))   // 204
     }
 
     func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse {
