@@ -164,7 +164,7 @@ struct ThreadView: View {
             .font(.subheadline)
             .focused($focused)
             .submitLabel(.send)
-            .onSubmit { send(chat) }
+            .onSubmit { self.send(chat) }
             .accessibilityLabel("Message June")
             .accessibilityIdentifier("threadField")
         let steer = Button {
@@ -178,16 +178,16 @@ struct ThreadView: View {
         .accessibilityHint("Sends this as a note she reads before her next step")
         .accessibilityIdentifier("steerButton")
         .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
-        let send = PebbleButton(systemName: "arrow.up", label: chat.working ? "Send and wait" : "Send") { send(chat) }
+        let sendButton = PebbleButton(systemName: "arrow.up", label: chat.working ? "Send and wait" : "Send") { self.send(chat) }
             .accessibilityIdentifier("threadSend")
         return Group {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 0) {
                     field.frame(minHeight: 44)
-                    HStack(spacing: 2) { Spacer(minLength: 0); if chat.canSteer { steer }; send }
+                    HStack(spacing: 2) { Spacer(minLength: 0); if chat.canSteer { steer }; sendButton }
                 }
             } else {
-                HStack(spacing: 2) { field; if chat.canSteer { steer }; send }
+                HStack(spacing: 2) { field; if chat.canSteer { steer }; sendButton }
             }
         }
         .padding(.leading, 16).padding(.trailing, 4)
