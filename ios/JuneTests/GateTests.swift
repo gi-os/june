@@ -237,6 +237,26 @@ struct GateStoreTests {
         #expect(store.gate?.paused == false)
     }
 
+    @Test func thePauseIsLookedAtBeforeTheRevisionAndTheSignature() async throws {
+        let (store, api, _) = makeStore()
+        await store.load()
+        let ordinary = try #require(try await api.proposals(status: .waiting).first {
+            !$0.id.hasPrefix("prop_policy_") && $0.intent != nil
+        })
+        await store.pause()
+        // Even with a wrong revision (and no signature), a paused gate answers `paused` first. The signature is checked
+        // after, so a refusal while paused never uses up its one-time nonce.
+        let request = ProposalDecisionRequest(decision: .approve, revision: (ordinary.revision ?? 1) + 7)
+        var code: String?
+        do { _ = try await api.decideProposal(id: ordinary.id, request: request) } catch JuneAPIError.server(_, let answered, _) { code = answered }
+        #expect(code == "paused")
+        // Denying still works while paused (the resume proposal is this test's own, so nothing shared is used up).
+        await store.resume()
+        let resume = try await api.resumeGate().proposal
+        let denied = try await api.decideProposal(id: try #require(resume).id, request: ProposalDecisionRequest(decision: .deny, revision: resume?.revision))
+        #expect(denied.status == .denied)
+    }
+
     @Test func aDeniedProposalChangesNothing() async throws {
         let (store, api, seen) = makeStore()
         await store.load()

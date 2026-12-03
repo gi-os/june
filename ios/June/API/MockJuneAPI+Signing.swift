@@ -143,6 +143,11 @@ extension MockJuneAPI {
             throw JuneAPIError.server(status: 404, code: "not_found", message: "Not found")
         }
         if request.decision == .approve, current.status == .waiting, let intent = current.intent {
+            // Pause and revision are checked before the signature is, so a refusal doesn't use up the signature's nonce
+            // and the same proposal can still be approved once June is resumed.
+            if MockGateState.shared.currentGate().paused, !id.hasPrefix("prop_policy_") {
+                throw JuneAPIError.server(status: 409, code: "paused", message: "June is paused")
+            }
             guard request.revision == current.revision else {
                 throw JuneAPIError.server(status: 409, code: "conflict", message: "This changed")
             }
