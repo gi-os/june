@@ -27,7 +27,9 @@ final class PlacesStore {
     init(app: AppStore) { resolveAPI = { [weak app] in app?.api } }
     init(api: any JuneAPI) { resolveAPI = { api } }
 
-    func reset() { places = []; available = nil; loading = false; errorMessage = nil; generation += 1 }
+    /// A new connection: forget the places and the switch. `handledBoardLinks` stays, so a link already followed doesn't
+    /// show the board again when the Map tab is made anew.
+    func reset() { places = []; available = nil; loading = false; errorMessage = nil; chosen = nil; generation += 1 }
 
     /// The map when the server has places, else the board. What the switch was set to wins.
     var shown: MapMode { hasMap ? (chosen ?? .map) : .board }

@@ -232,6 +232,18 @@ struct PlacesStoreTests {
         #expect(places.shown == .board)
     }
 
+    @Test func anotherServerShowsItsMapAfterABoardLink() async throws {
+        let places = try store(host: "switch.example.com", status: 200, body: body(2))
+        await places.load()
+        places.boardLinked(1)
+        #expect(places.shown == .board)
+        places.reset()   // a new connection
+        await places.load()
+        #expect(places.shown == .map)
+        places.boardLinked(1)   // the old link, seen again when the tab is made anew
+        #expect(places.shown == .map)
+    }
+
     @Test func aBoardLinkCountsOnTheAppStore() {
         let app = AppStore()
         let before = app.boardLinkCount
