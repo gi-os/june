@@ -42,6 +42,44 @@ def test_an_add_can_be_taken_back_after_its_task_was_swept_away(phone, monkeypat
     assert [(t["kind"], t["reminder"]["external_id"]) for t in tasks(phone)] == [("reminder_remove", "x-milk")]
 
 
+def test_an_undo_while_the_phone_is_adding_still_takes_the_reminder_away(phone):
+    state = june(phone)
+    use(phone, state, "add_to_reminders", items=[{"title": "Milk"}])
+    (task,) = tasks(phone)  # the phone fetches it (reading the queue claims nothing)
+    entry = newest(phone)
+    assert phone.post(f"/v1/activity/{entry['id']}/undo", json={}).status_code == 200  # Undo, while the phone is adding
+    assert tasks(phone) == []  # the add is called off, nothing is asked of the phone any more
+    report(phone, task["id"], external_id="x-milk")  # the phone added it and says so, late
+    assert [(t["kind"], t["reminder"]["external_id"]) for t in tasks(phone)] == [("reminder_remove", "x-milk")]
+    report(phone, task["id"], external_id="x-milk")  # the same report again
+    assert [(t["kind"], t["reminder"]["external_id"]) for t in tasks(phone)] == [("reminder_remove", "x-milk")]  # one removal, not two
+    assert state.phone.added("x-milk")
+
+
+def test_a_late_report_is_only_taken_away_for_the_phone_that_added_it(phone):
+    state = june(phone)
+    use(phone, state, "add_to_reminders", items=[{"title": "Milk"}])
+    (task,) = tasks(phone)
+    assert phone.post(f"/v1/activity/{newest(phone)['id']}/undo", json={}).status_code == 200
+    report(phone, task["id"], external_id="x-milk")
+    (removal,) = tasks(phone)
+    assert removal["kind"] == "reminder_remove" and removal["id"] != task["id"]
+    kept = next(t for t in state.phone._tasks if t["id"] == removal["id"])
+    assert kept["device"] == next(t for t in state.phone._tasks if t["id"] == task["id"])["device"]
+    report(phone, removal["id"])  # the phone took it away: nothing is left waiting
+    assert tasks(phone) == []
+
+
+def test_a_late_failure_after_undo_changes_nothing_and_a_late_report_without_an_id_queues_no_removal(phone):
+    state = june(phone)
+    use(phone, state, "add_to_reminders", items=[{"title": "Milk"}, {"title": "Eggs"}])
+    first, second = tasks(phone)
+    assert phone.post(f"/v1/activity/{newest(phone)['id']}/undo", json={}).status_code == 200
+    report(phone, first["id"], status="failed", error="no")  # it was undone anyway: no new entry about a failure
+    report(phone, second["id"])  # done, but it gave no id: nothing can be taken away
+    assert tasks(phone) == []
+
+
 def test_the_same_add_asked_twice_is_one_entry_in_what_june_did(phone):
     state = june(phone)
     said = use(phone, state, "add_to_reminders", items=[{"title": "Milk"}])
