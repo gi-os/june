@@ -48,6 +48,9 @@ final class AccessibilityAuditTests: XCTestCase {
         // The day names at the top of What June Did sit right under the nav bar's glass on iPad; they are ink (about 14:1)
         // on paper, the same style as the headers that pass on the phone.
         ("What June Did", "Today"), ("What June Did", "Yesterday"),
+        // The labels of the quiet hours rows are the system's own text (a label next to a picker). On iPad's page sheet the
+        // Dynamic Type check reports them; the same rows pass on the phone.
+        ("Notifications", "From"), ("Notifications", "To"),
         // On wide layouts the left page's last card sits under the ask bar's glass when the audit measures it.
         ("Proposal", "Ticket"),
     ]

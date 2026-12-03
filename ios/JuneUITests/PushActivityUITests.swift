@@ -147,7 +147,8 @@ final class PushActivityUITests: XCTestCase {
         let shown = hour.value as? String ?? ""
         let digits = String(shown.prefix { $0.isNumber })
         XCTAssertFalse(digits.isEmpty, "Unexpected hour wheel value \(shown)")
-        hour.adjust(toPickerWheelValue: shown.replacingOccurrences(of: digits, with: String(((Int(digits) ?? 10) % 12) + 1)))
+        // The wheel reads "10 o'clock" but is set by its bare number.
+        hour.adjust(toPickerWheelValue: String(((Int(digits) ?? 10) % 12) + 1))
         // Tap away to close the popover.
         let away = [app.otherElements["PopoverDismissRegion"], app.buttons["PopoverDismissRegion"]].first { $0.exists }
         (away ?? app.windows.firstMatch).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
