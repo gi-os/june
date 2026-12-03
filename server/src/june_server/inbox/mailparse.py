@@ -235,6 +235,9 @@ def _read(text: str):
     return name, angle, after, comments, seps, state == "after", written
 
 
+MOST_ADDRESS = 320  # an address is at most 64 + 1 + 255 characters
+
+
 def _tidy(address: str) -> str:
     """The spaces around an @ or a dot, outside a quoted local part, taken out (what a comment between address parts leaves).
     Linear: runs of spaces are made one, then the few places a space may go are cleared."""
@@ -269,10 +272,10 @@ def _mailbox(text: str) -> tuple[str, str] | None:
         address, shown = "".join(angle).strip(), "".join(name)
     else:
         address, shown = "".join(written).strip(), comments[0] if comments else ""
-    if len(address) > 998:
-        return None  # no address is this long (the line limit): not worth reading
-    if comments:
+    if comments or " " in address:
         address = _tidy(address)  # a comment may sit next to the @ or a dot: the spaces it leaves are folding, not part of the address
+    if len(address) > MOST_ADDRESS:
+        return None  # no mailbox is this long once the folding is out of it: not worth reading
     if not _ADDRESS.fullmatch(address):
         return None
     shown = " ".join(shown.split())

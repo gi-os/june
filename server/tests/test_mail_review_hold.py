@@ -356,3 +356,11 @@ def test_a_long_run_of_spaces_in_a_header_is_not_slow():
         started = time.perf_counter()
         sender_of(header)
         assert time.perf_counter() - started < 5  # linear: a few milliseconds; the old rescan took minutes on this much
+
+
+def test_a_folded_address_is_read_however_long_the_folding_is_but_a_long_address_is_not():
+    from june_server.inbox.mailparse import sender_of
+
+    folded = _at("robin" + " " * 1500 + "~" + " " * 1500 + "example.org")  # spaces from folding, then a short address
+    assert sender_of(_at("Robin <(c)" + folded + ">"))[1] == _at("robin~example.org")
+    assert sender_of(_at("Robin <" + "a" * 400 + "~example.org>"))[1] == ""  # no mailbox is that long
