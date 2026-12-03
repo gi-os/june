@@ -44,7 +44,7 @@ exit 9
 FAKE_GH = """#!/bin/sh
 no_jobs='{"jobs": []}'
 case " $* " in
-  *" view "*) printf '%s' "${FAKE_GH_JOBS:-$no_jobs}" ;;
+  *"/jobs"*) printf '%s' "${FAKE_GH_JOBS:-$no_jobs}" ;;
   *) printf '%s' "${FAKE_GH_OUT:-[]}" ;;
 esac
 exit "${FAKE_GH_CODE:-0}"
@@ -404,6 +404,22 @@ class ReleaseCheckTest(unittest.TestCase):
         # a cancelled server job isn't green either
         self.assertFails(self.check(**ci("completed", "cancelled", ("detect", "completed", "success"),
                                          ("server", "completed", "cancelled"))), "CI failed on this commit: CI / server")
+
+    def test_a_rerun_of_the_iphone_jobs_keeps_the_server_job_that_passed(self):
+        run_ = [{"databaseId": 9, "workflowName": "CI", "status": "completed", "conclusion": "failure"}]
+        jobs = {"jobs": [
+            {"name": "detect", "status": "completed", "conclusion": "success", "run_attempt": 1},
+            {"name": "server", "status": "completed", "conclusion": "success", "run_attempt": 1},
+            {"name": "ios-ui", "status": "completed", "conclusion": "failure", "run_attempt": 1},
+            {"name": "ios-ui", "status": "completed", "conclusion": "failure", "run_attempt": 2},
+        ]}
+        result = self.check(FAKE_GH_OUT=json.dumps(run_), FAKE_GH_JOBS=json.dumps(jobs))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("iPhone jobs (ios-ui)", result.stdout)
+        # and a server job rerun on a later attempt counts at that attempt
+        jobs["jobs"].append({"name": "server", "status": "completed", "conclusion": "failure", "run_attempt": 2})
+        self.assertFails(self.check(FAKE_GH_OUT=json.dumps(run_), FAKE_GH_JOBS=json.dumps(jobs)),
+                         "CI failed on this commit: CI / server")
 
     def test_other_workflows_are_judged_whole(self):
         runs = [{"databaseId": 8, "workflowName": "Privacy check", "status": "completed", "conclusion": "failure"}]
