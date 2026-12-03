@@ -96,6 +96,9 @@ class Record:
     review_pins: dict = field(default_factory=dict)  # what the held tools said when that card was made
     accounts: list[AccountRecord] = field(default_factory=list)
     accounts_made: int = 0  # account ids count up from this and are never used again
+    links: list = field(default_factory=list)  # links from its notes (acting.Link, as dicts)
+    denials: list = field(default_factory=list)  # when proposals from its notes were denied, the last 7 days
+    note_proposals: list = field(default_factory=lambda: ["", 0])  # [day, proposals from its notes that day]
     reach: dict = field(default_factory=dict)
     runs: list = field(default_factory=lambda: ["", 0])  # [day, background runs that day]
     last_run: str = ""
@@ -402,7 +405,7 @@ class Store:
 
     def did(self, kind: str, title: str, *, install_id: str, detail: str = "", why: str = "", on_her_own: bool = False,
             undo: str = "", until: str = "", trigger: str = "", source: str = "", note_id: str = "", grant_id: str = "",
-            public: bool = True, entry_key: str = "") -> dict:  # fmt: skip
+            extra: dict | None = None, public: bool = True, entry_key: str = "") -> dict:  # fmt: skip
         """One What June Did item (contract ``Activity``): kept in ``did.jsonl`` (with what the limits on notes count), and
         published to What June Did's own log through ``publish``. Undo there isn't wired yet; ``undo`` here says what it
         would be."""
@@ -416,6 +419,8 @@ class Store:
                 item[key] = value
         if undo:
             item["undo"] = {"label": undo, **({"until": until} if until else {})}
+        for key, value in (extra or {}).items():  # the server's own bookkeeping (a note's call), kept beside the item
+            item.setdefault(key, value)
         if entry_key:  # What June Did keeps one item per key: an approved card's own entry is keyed by its proposal
             item["key"] = entry_key
         if self.publish is not None and public:  # one the owner approved on a card is in What June Did from the card
