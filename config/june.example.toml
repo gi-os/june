@@ -1,12 +1,15 @@
 # Copy to config/june.local.toml and fill in. The local file is never committed.
 
 [server]
-# Where the June API listens (on the home server)
-host = "0.0.0.0"
+# Where the June API listens (on the home server). 127.0.0.1 is this machine only, which is all
+# a tunnel or `tailscale serve` on this machine needs. Widen it (to this machine's Tailscale
+# address, or "0.0.0.0") only when the phone must reach the port directly.
+host = "127.0.0.1"
 port = 8787
 data_dir = "data"          # wiki, archive, indexes
 # The https address the phone uses, without /v1, e.g. from `tailscale serve`.
-# Set it and the server prints a pairing link to open on the phone.
+# Set it and the server prints a pairing link to open on the phone. While it is
+# set, /docs, /redoc and /openapi.json are off.
 # public_url = "https://<home-server>.<tailnet>.ts.net"
 # Optional GitHub noreply address for commits June makes in its workspace.
 # git_commit_email = "15931917+gi-os@users.noreply.github.com"
@@ -16,10 +19,16 @@ data_dir = "data"          # wiki, archive, indexes
 # name = "YOUR NAME"
 
 [machines.gpu]
-# OpenAI-compatible endpoint of the model server on the GPU box (LM Studio or Ollama)
-base_url = "http://GPU-BOX-TAILSCALE-NAME:1234/v1"
-main_model = "gpt-oss-120b"
-fast_model = "qwen3-30b-a3b"
+# OpenAI-compatible endpoint of the model server on the GPU box. llama.cpp's llama-server (open source) is
+# the default and listens on port 9931. Lemonade (open source) is on 13305. LM Studio (closed source,
+# still supported) is on 1234. Setup and models: server/docs/models.md.
+base_url = "http://GPU-BOX-TAILSCALE-NAME:9931/v1"
+# Model names as the server lists them (llama-server: the --alias it was started with). gpt-oss-20b has an
+# open license (Apache-2.0) and is what the command in server/docs/models.md serves. A llama-server runs
+# one model, so both keys name it. A server that lists two models can have a bigger main model, such as
+# "gpt-oss-120b", and a smaller fast one.
+main_model = "gpt-oss-20b"
+fast_model = "gpt-oss-20b"
 
 [machines.mac]
 # Mac that reads Messages, Notes and Mail for the import
@@ -49,6 +58,15 @@ notes = true
 photos_metadata = true
 work_accounts = false
 
+[research]
+# A research task reads the open web in a room of its own, with none of your data (server/docs/research.md).
+# Each limit can only be made smaller than this.
+pages = 100
+sites = 30
+minutes = 30
+tokens = 400000
+search_url = "https://html.duckduckgo.com/html/?q={query}"
+
 [inbox]
 # Optional. How June reads mail and Messages (see docs/mail-and-messages.md). Defaults shown.
 # chat_db = "~/Library/Messages/chat.db"
@@ -57,10 +75,33 @@ work_accounts = false
 # poll_seconds = 300        # how often to look for new mail and messages
 # wait_hours = 20           # a reply is "waiting" after about a day
 
+[push]
+# Push notifications through Apple, when the app is closed (see server/docs/notifications.md). Create an
+# APNs key in your Apple Developer account, download its .p8 once, and fill this in. Left out, no pushes.
+# key_file = "secrets/apns.p8"     # chmod 600; a relative path is under data_dir
+# key_id = "ABC123DEFG"            # the key's 10-character id
+# team_id = "TEAM123456"           # your team's 10-character id
+# bundle_id = "com.example.june"   # the app's bundle id
+
 [actions]
 # The most that approved proposals may spend in one day, as a decimal string
 # in the currency of the costs. Leave empty for no cap.
 daily_spending_cap = ""
+# The most one purchase may cost, the same way. Leave empty for no cap.
+per_purchase_cap = ""
+# Off: June never puts a card in a checkout; she hands checkout to you in her
+# browser. On: she fills a card saved in Bitwarden after your OK, and only
+# when both caps above are set.
+pay_with_saved_card = false
+
+[cards]
+# One-time cards (server/docs/one-time-cards.md): with a card service set up, each
+# purchase you approve gets a card of its own, capped at its total, locked to one
+# shop and closed after the charge. Empty: June hands checkout to you.
+issuer = ""                              # "privacy" for Privacy.com
+api_key_file = "secrets/card-issuer.key"  # holds only the key, chmod 600; under data_dir
+base_url = ""                            # "https://sandbox.privacy.com/v1" to try it first
+close_after_minutes = 60                 # an unused card is closed after this long
 
 # A notes service you already use for meetings, read through its MCP server
 # (read only). June ships one generic connector; add one table per service.
@@ -114,3 +155,22 @@ min_gap_minutes = 120      # at least this long between two check-ins
 enabled = true
 quiet_hours = ""           # no background work between these times, like "23:00-07:00"; empty means none
 cloud_daily_tokens = 20000 # on a Claude brain, the most background work may use in a day
+
+[meetings]
+# Meetings June records (on the phone or a Mac) are turned into words on your own network, then
+# the audio is deleted. The address is an OpenAI-compatible transcription server (LM Studio,
+# llama.cpp's server, whisper.cpp's server). Recordings never go to a cloud service, so an address
+# outside your own network is refused. Empty means June can't transcribe yet.
+transcribe_url = ""        # for example "http://gpu-box:8080/v1"
+transcribe_model = "whisper-1"
+# part_size = 8388608      # bytes in each part of an upload
+# max_megabytes = 1024     # the most one recording may be
+# max_hours = 8            # the longest one recording may go on
+
+[workroom]
+# Where June's hands run: approved commands, her browser and tool programs (server/docs/workroom.md).
+# "auto": in a workroom (a small VM with no secrets) when this machine has one, else as before.
+# "never": as before. "always": only in a workroom; without one June doesn't run them at all.
+use = "auto"
+backend = ""               # "container", "lima" or "podman"; empty means the first one installed
+tools_on_server = []       # tool servers (MCP over stdio) whose program still starts on the server

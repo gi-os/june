@@ -1,4 +1,8 @@
-"""What the routes share: the in-memory state, settings, and the device check."""
+"""What the routes share: the in-memory state, settings, and the device check.
+
+A device proves itself with its bearer token, or, for a browser (the web client, contract 0.11), with its session
+cookie. A request with a token is judged by the token alone; the cookie counts only when there is none.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +13,7 @@ from starlette.requests import HTTPConnection
 from .config import Settings
 from .errors import ApiError
 from .state import State
+from .web import access as web
 
 _bearer = HTTPBearer(auto_error=False, description="Device token from POST /v1/pair")
 
@@ -28,7 +33,17 @@ def get_settings(request: Request) -> Settings:
 
 
 def token_is_known(connection: HTTPConnection, token: str | None) -> bool:
-    return bool(token) and connection.app.state.devices.knows(token)
+    """For the sockets (``/call``, ``/browser/live``): a paired ``app`` device. ``read`` and ``mcp`` tokens can't open them."""
+    devices = connection.app.state.devices
+    return bool(token) and devices.knows(token) and devices.scope_of(token) == "app"
+
+
+def calling_device(request: Request) -> dict | None:
+    """The calling device's record (``Devices.record``), or None: by its token, else by a browser's session cookie."""
+    token = bearer_token(request.headers.get("authorization"))
+    if token:
+        return request.app.state.devices.record(token)
+    return web.web_device(request)
 
 
 def bearer_token(header: str | None) -> str | None:
@@ -41,10 +56,31 @@ def require_device(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> None:
     token = credentials.credentials if credentials else None
-    if not token_is_known(request, token):
+    devices = request.app.state.devices
+    if not token and web.cookie(request):
+        _require_browser(request)
+        return
+    if not token or not devices.knows(token):
         raise ApiError(
             401,
             "unauthorized",
             "Missing or unknown device token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    scope = devices.scope_of(token)
+    if scope == "app" or (request.method == "DELETE" and request.url.path.endswith("/v1/pair")):
+        return
+    if scope == "read" and request.method in ("GET", "HEAD"):
+        return
+    # An mcp token only reaches /mcp; a read token only reads.
+    raise ApiError(403, "wrong_scope", "This device's token can't do that" if scope == "read" else "This token is for June's tools only")
+
+
+def _require_browser(request: Request) -> None:
+    """A browser's session cookie: signed in, from the web client itself unless it's a GET, and within its scope."""
+    device = web.signed_in(request)
+    if device["scope"] == "app" or (request.method == "DELETE" and request.url.path.endswith("/v1/pair")):
+        return
+    if device["scope"] == "read" and request.method in ("GET", "HEAD"):
+        return
+    raise ApiError(403, "wrong_scope", "This browser can only look")

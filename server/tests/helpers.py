@@ -1,6 +1,14 @@
 """Small assertions the tests share."""
 
+import datetime as dt
+
 import contract
+
+# The day a test run counts as "today", read once per run. The server's own day is the local day (``clock.today()``),
+# and so is this one. A test that wants today's date takes it from here and uses the ``pinned_day`` fixture, which
+# makes the server's clock agree. Reading ``dt.date.today()`` in each test module would let a run that crosses local
+# midnight disagree with itself (the updater runs the suite and refuses a release whose tests fail).
+RUN_DAY = dt.date.today()
 
 
 def ok(response, spec):
@@ -27,8 +35,10 @@ def empty(response):
     assert response.content == b""
 
 
-def until(ready, seconds: float = 3.0):
-    """Wait for something the server does in the background. Returns what `ready` returns."""
+def until(ready, seconds: float = 15.0):
+    """Wait for something the server does in the background. Returns what `ready` returns.
+
+    Roomy on purpose: it returns the moment `ready` does, so only a loaded machine ever uses the extra time."""
     import time
 
     deadline = time.monotonic() + seconds

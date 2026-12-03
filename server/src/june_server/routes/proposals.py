@@ -1,14 +1,23 @@
 """Actions: proposals you approve or deny, and the drafts June writes for you."""
 
+import datetime as dt
 import ipaddress
-from decimal import Decimal
+import logging
+from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import PlainTextResponse
 
-from ..deps import OUT, get_state
+from .. import intents, signing
+from ..deps import OUT, bearer_token, calling_device, get_state
 from ..errors import ApiError
-from ..models import Draft, DraftPatch, Proposal, ProposalDecision, ProposalEdits, ProposalStatus
+from ..models import Draft, DraftPatch, Money, Proposal, ProposalDecision, ProposalEdits, ProposalStatus
+from ..proposals import Approver
+from ..signing import Approval
 from ..state import State
+from ..web import access as web
+
+log = logging.getLogger("june.approvals")
 
 router = APIRouter(tags=["Actions and drafts"])
 
@@ -28,13 +37,101 @@ def came_privately(request: Request) -> bool:
     return address.is_loopback or any(address in network for network in TAILSCALE)
 
 
+def sentinel_of(request: Request, state: State):
+    """The one Sentinel: its policy file's caps and pause count, not only the config's."""
+    return getattr(request.app.state, "sentinel", None) or state.gate.sentinel
+
+
 def may_spend(request: Request, state: State, proposal: Proposal) -> None:
-    """Approving a cost is the one thing plain http on the home network is not good enough for."""
+    """The spending caps, as the Sentinel has them (its policy file's, or else the config's): ``403 over_limit``."""
+    if not proposal.cost:
+        return
+    try:
+        amount = Decimal(proposal.cost.amount)
+    except InvalidOperation:
+        raise ApiError(403, "over_limit", "That cost is not a valid amount") from None
+    caps = sentinel_of(request, state).summary()
+    per_purchase, per_day = caps.get("per_purchase_cap"), caps.get("daily_spending_cap")
+    if per_purchase is not None and amount > Decimal(per_purchase):
+        raise ApiError(403, "over_limit", f"That is more than the {per_purchase} limit for one purchase")
+    spent = max(Decimal(caps.get("spent_today") or 0), state.proposals.spent_today())
+    if per_day is not None and spent + amount > Decimal(per_day):
+        raise ApiError(403, "over_limit", f"That would go past today's spending cap of {per_day}")
+
+
+def first_check(request: Request, decision: str) -> dict | None:
+    """Check 1 of an approval: it came over Tailscale, https or this machine, from an ``app`` device.
+    Denying needs neither. Returns the calling device."""
+    device = calling_device(request)
+    if decision != "approve":
+        return device
     if not came_privately(request):
-        raise ApiError(403, "forbidden", "Approving a cost needs Tailscale or https")
-    cap = state.settings.actions.daily_spending_cap
-    if cap and state.proposals.spent_today() + Decimal(proposal.cost.amount) > Decimal(cap):
-        raise ApiError(403, "forbidden", f"That would go past today's spending cap of {cap}")
+        raise ApiError(403, "forbidden", "Approving needs Tailscale, https or this machine")
+    if device is not None and device.get("scope") != "app":
+        raise ApiError(403, "wrong_scope", "Only a phone or tablet paired as an app can approve")
+    return device
+
+
+def vetting(request: Request, state: State, body, device: dict | None):
+    """Checks 2 to 5 for a first approval, run by ``Proposals.decide`` once revision and expiry passed:
+    the pause, the signature, the grant and the caps."""
+    devices = request.app.state.devices
+
+    def vet(proposal: Proposal) -> Approval:
+        kind = proposal.intent.kind if proposal.intent else ""
+        if kind not in intents.WHILE_PAUSED and sentinel_of(request, state).paused:
+            raise ApiError(409, "paused", "June is paused. Resume her first.")
+        approval = signing.check(
+            proposal, body, device, devices, always_signed=state.proposals.always_signed(proposal.id),
+            passkeys=web.passkeys_for(request),
+        )
+        may_spend(request, state, proposal)
+        return approval
+
+    return vet
+
+
+def grant_maker(state: State, task_id: str | None = None):
+    """After a signed approval with a grant: the grant, in the grants store when the server has one."""
+
+    def make(proposal: Proposal, approval: Approval) -> None:
+        grants = getattr(state, "grants", None)
+        if grants is None or approval.grant == "once" or proposal.intent is None:
+            return
+        intent = proposal.intent
+        until = dt.datetime.fromisoformat(approval.grant_until) if approval.grant_until else None
+        cap = Money(amount=approval.grant_cap, currency=intent.currency or "USD") if approval.grant_cap else None
+        grants.add(
+            kind=intent.kind, target=intent.target, mode=approval.grant, cap=cap, until=until, task_id=task_id, trigger=intent.trigger or "you", source=intent.source,
+            approved_by=proposal.approved_by, proposal_id=proposal.id,
+        )
+
+    return make
+
+
+def approver(request: Request) -> Approver | None:
+    """The paired device that is calling, as far as the server knows it.
+
+    The name comes from ``Devices.name_of(token)``. The id comes from ``Devices.id_of(token)`` if the server has one;
+    otherwise from ``Devices.listing()`` (where devices have ids), when exactly one device has that name. If neither
+    can say, the id is left out.
+    """
+    token = bearer_token(request.headers.get("authorization"))
+    devices = getattr(request.app.state, "devices", None)
+    if not token and devices is not None and (browser := web.web_device(request)) is not None:
+        return Approver(device_id=browser["id"], name=browser.get("device_name") or None)  # a browser: no token
+    if not token or devices is None:
+        return None
+    name = devices.name_of(token) or None
+    device_id = None
+    if hasattr(devices, "id_of"):
+        device_id = devices.id_of(token)
+    elif name and hasattr(devices, "listing"):
+        # Apps that signed in over MCP name themselves, and never approve anything: only paired devices count.
+        paired = [device for device in devices.listing() if device.get("via") != "sign_in"]
+        same = [device["id"] for device in paired if device.get("device_name") == name and device.get("id")]
+        device_id = same[0] if len(same) == 1 else None
+    return Approver(device_id=device_id, name=name) if device_id or name else None
 
 
 @router.get("/proposals", response_model=list[Proposal], **OUT)
@@ -54,19 +151,26 @@ async def edit(proposal_id: str, body: ProposalEdits, state: State = Depends(get
     return edited
 
 
+@router.get("/proposals/{proposal_id}/content", response_class=PlainTextResponse)
+async def content(proposal_id: str, state: State = Depends(get_state)) -> PlainTextResponse:
+    """What ``intent.digest`` covers: its SHA-256 is the digest, byte for byte."""
+    return PlainTextResponse(state.proposals.content(proposal_id).encode("utf-8"), media_type="text/plain; charset=utf-8")
+
+
 @router.post("/proposals/{proposal_id}", response_model=Proposal, **OUT)
 async def decide(proposal_id: str, body: ProposalDecision, request: Request, state: State = Depends(get_state)) -> Proposal:
-    waiting = state.proposals.get(proposal_id)
-    if body.decision == "approve" and waiting.status == "waiting" and waiting.cost:
-        may_spend(request, state, waiting)
-    decided = state.proposals.decide(proposal_id, body.decision, body.revision)
+    device = first_check(request, body.decision)
+    decided = state.proposals.decide(
+        proposal_id, body.decision, body.revision, by=approver(request),
+        vet=vetting(request, state, body, device), on_approved=grant_maker(state, state.proposals.task_of(proposal_id)),
+    )
     state.signals["approvals"] += 1
     return decided
 
 
 @router.get("/drafts/{draft_id}", response_model=Draft, **OUT)
 async def draft(draft_id: str, state: State = Depends(get_state)) -> Draft:
-    return state.styled_draft(state.drafts.get(draft_id))
+    return state.styled_draft(state.drafts.open(draft_id))  # looking at it keeps it
 
 
 @router.patch("/drafts/{draft_id}", response_model=Draft, **OUT)

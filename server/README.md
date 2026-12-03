@@ -13,12 +13,12 @@ cd server
 uv run june-server
 ```
 
-It prints a six-digit pairing code and listens on `http://127.0.0.1:8787/v1`. Interactive docs are at `/docs`.
+It listens on `http://127.0.0.1:8787/v1`. Pairing is closed: in another window run `uv run june pair` (from the same folder, with or without a config) to open it for ten minutes and get a six-digit code. Interactive docs are at `/docs`.
 
 Pair once to get a token, then send it with every request:
 
 ```bash
-curl -s -X POST localhost:8787/v1/pair -H 'content-type: application/json' -d '{"code":"<code from the console>","device_name":"laptop"}'
+curl -s -X POST localhost:8787/v1/pair -H 'content-type: application/json' -d '{"code":"<code from june pair>","device_name":"laptop"}'
 ```
 
 ```bash
@@ -31,7 +31,7 @@ Options:
 |---|---|---|
 | `--config PATH` | `JUNE_CONFIG` | Config file. Default: `config/june.local.toml`, looked for in this folder and its parents. Without one, built-in defaults. |
 | `--host`, `--port` | | Where to listen. Default: from config, else `127.0.0.1:8787`. Use `--host 0.0.0.0` to reach it from a phone, on Tailscale or a home network you trust: it is plain http. |
-| `--pair-code 123456` | `JUNE_PAIR_CODE` | A fixed pairing code, for development only. Without it the code is random, works once, and a new one is printed after each pairing. |
+| `--pair-code 123456` | `JUNE_PAIR_CODE` | Keeps pairing open with this code, for development only. Without it pairing is closed until `june pair` opens a window with a random code that works once. |
 
 ## On the home machines
 
@@ -72,11 +72,15 @@ The tests check every response against the contract with their own description o
 | `src/june_server/voice.py` | June's voice: loads `SOUL.md`, checks what goes out for bot habits |
 | `src/june_server/checkins.py` | June looks at your day by herself and speaks up when it's worth it |
 | `src/june_server/worker.py` | June keeps working while nobody is using the model: tidying memory, getting ready for the day |
+| `src/june_server/agent_tools.py`, `schedule.py` | June's tools for mail and Messages, the calendar, drafts and things for later ([docs/agent-tools.md](docs/agent-tools.md)) |
+| `src/june_server/phone.py` | Things only the phone can do, queued for it: add to Reminders, tick one off ([docs/reminders-app.md](docs/reminders-app.md)) |
 | `src/june_server/devices.py` | Pairing and device tokens |
 | `src/june_server/connect/` | June as an MCP server at `/mcp`, with the Claude app's sign-in under `/oauth` ([docs/mcp.md](../docs/mcp.md)) |
+| `src/june_server/web/`, `routes/web.py` | The web client at `/web/`: a browser pairs, signs in with a passkey and approves with it ([docs/web-client.md](docs/web-client.md)) |
 | `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
 | `src/june_server/uploads.py` | Uploaded images and their thumbnails |
 | `docs/memory.md` | Design of the wiki memory (phase 1) |
+| `docs/notifications.md` | Push notifications (APNs setup, categories, privacy) and What June Did (the activity log, Undo) |
 
 ## What the skeleton does
 
@@ -84,7 +88,8 @@ The tests check every response against the contract with their own description o
 - **The wiki is real.** Its pages are markdown files in a git repository under `<data_dir>/sample/wiki/`, with a search index beside them, filled with the sample pages the first time it is used. An edit from the app is a commit signed "You", and it is still there after a restart. Search is full text: every word must be on the page, the last word may be unfinished, case and accents do not matter. The design is in [docs/memory.md](docs/memory.md). It needs the `git` command.
 - Three things are written to disk, all under `<data_dir>` (`data/` is gitignored):
   - `sample/`: the wiki and its index, as above.
-  - `devices.json`: one hash per paired device, so a phone stays paired across restarts.
+  - `devices.json`: one hash per paired device, with its id, name and last-seen time, so a phone stays paired across restarts.
+  - `pairing.json`: the open pairing window, only while there is one.
   - `uploads/`: each uploaded image as it arrived, a small note with its size and type, and its thumbnail once someone asks for it.
 - The sample pictures are painted in code the first time one is fetched. No photo files are in the repository.
 - Chat replies are three canned answers, streamed a few words at a time. One of them comes with a picture.
@@ -105,7 +110,7 @@ Chat history (`data/chat.jsonl`) and card ratings (`data/ratings.jsonl`, the pha
 
 ### Check-ins
 
-On a real server with a model, June looks at your day by herself and speaks up only when something is worth it, in the app only: a chat message and a Today card, never a push notification ([`checkins.py`](src/june_server/checkins.py)). Every `[checkins] every_minutes` (30) she gathers what's current (now, your next events today and early tomorrow, reminders due or overdue, birthdays soon, proposals waiting, Desk tasks that finished or failed since she last looked, the browser, the last 10 chat messages and what she already said today) and asks the local GPU model (the fast Claude model on a server that runs on Claude, see [docs/claude.md](docs/claude.md)), with no tools: is there one thing worth telling them right now? The answer is `NOTHING` or the words to send. The words go through the voice check like a chat reply, without links, are kept as a June chat message, and put a "From June" card on Today (`card_checkin_<n>`, with a Reply link to `june://chat`).
+On a real server with a model, June looks at your day by herself and speaks up only when something is worth it, in the app only: a chat message and a Today card, never a push notification (see [docs/notifications.md](docs/notifications.md) for what is pushed) ([`checkins.py`](src/june_server/checkins.py)). Every `[checkins] every_minutes` (30) she gathers what's current (now, your next events today and early tomorrow, reminders due or overdue, birthdays soon, proposals waiting, Desk tasks that finished or failed since she last looked, the browser, the last 10 chat messages and what she already said today) and asks the local GPU model (the fast Claude model on a server that runs on Claude, see [docs/claude.md](docs/claude.md)), with no tools: is there one thing worth telling them right now? The answer is `NOTHING` or the words to send. The words go through the voice check like a chat reply, without links, are kept as a June chat message, and put a "From June" card on Today (`card_checkin_<n>`, with a Reply link to `june://chat`).
 
 She skips a look when it's outside `start`–`end` (08:00–22:00, the server's timezone), when `most_per_day` (4 posts) or `most_looks_per_day` (48 model looks, even if nothing is posted) is reached, when the last check-in was less than `min_gap_minutes` (120) ago, or when you wrote in chat in the last 15 minutes. If the model can't be reached she logs one line and waits for the next look. The day's look count and each check-in (`data/checkins.jsonl`) are kept across restarts: today's cards come back, nothing is said twice, and older days' cards stay gone. Set `[checkins] enabled = false` to turn it off.
 
@@ -170,11 +175,17 @@ What you can do with the samples: approve the latte and watch its card move thro
 
 ## Pairing
 
-- The code is six digits, works once, and is replaced after each pairing.
-- After five wrong codes the server shows a new code and pauses pairing: a minute the first time, twice as long each time it happens again, up to an hour. A good pairing resets that.
-- With a fixed code there is no new code to show, so after five wrong codes pairing stays off until the server restarts.
-- `DELETE /v1/pair` forgets the token that calls it.
-- **Pairing link** (contract 0.3.2, [`pair_page.py`](src/june_server/pair_page.py)): with `[server] public_url` set, the server prints `<public_url>/pair#code=<code>` next to the code, and again each time the code changes. `GET /pair` (outside `/v1`, no token) is a small page that reads the code after `#` in the browser and opens the app with `june://pair`. The code never reaches the server or its logs. Without `public_url`, a server listening on a specific address prints a `june://pair` link instead. See [deploy.md](docs/deploy.md) for `tailscale serve`.
+Pairing is closed unless you open it.
+
+- **Open it:** `june pair` opens a window of ten minutes and shows a six-digit code, a link and a QR code on that terminal. `june setup` does the same as its last step. The code works once: the first phone that uses it pairs, and the window closes with it. Run `june pair` again for the next phone. Without a running server, `june pair` says so and opens nothing.
+- **How the server knows:** `june pair` writes `<data_dir>/pairing.json` (the end time and a hash of the code) and the code itself to `<data_dir>/secrets/pairing_code`, both readable by you only. The server reads `pairing.json` when a phone tries to pair, so it needs no restart. When the window closes or runs out, both files are removed.
+- **The code is never logged.** It is not printed when the server starts either, since a server in the background writes that to a log. It is shown on the terminal of `june pair` and kept in the file above only while a window is open.
+- Outside a window, `POST /v1/pair` answers `401` with `invalid_code` and a message that says pairing is closed.
+- **Wrong codes** are counted for each address: five from one address pause that address for a minute, twice as long each time it happens again, up to an hour. They are also counted overall: twenty close the window, and you open a new one. So a stranger can't keep you out. Behind `tailscale serve` or a tunnel every request comes from the same address, so there the per-address count is the overall count.
+- **Devices:** each paired phone has an id (`dev_…`), its name, when it paired and when it was last seen (written at most every five minutes). `june devices` lists them. `june devices revoke <id>` removes one, and its token stops working at once. Both read `devices.json`, so they work with or without the server running. A relative `data_dir` is the folder with `config/` in it, as for the background service. A server started by hand keeps relative data in the folder it was started from and prints it (`Data: …`); give that to `june pair` or `june devices` with `--data-dir`. `DELETE /v1/pair` still forgets the token that calls it.
+- With a fixed code (`--pair-code`, development only) the window is always open, and twenty wrong codes in all turn pairing off until the server restarts.
+- **Pairing link** (contract 0.3.2, [`pair_page.py`](src/june_server/pair_page.py)): with `[server] public_url` set, `june pair` shows `<public_url>/pair#code=<code>`. `GET /pair` (outside `/v1`, no token) is a small page that reads the code after `#` in the browser and opens the app with `june://pair`. The code never reaches the server or its logs. Without `public_url`, a server listening on a specific address gives a `june://pair` link instead. See [deploy.md](docs/deploy.md) for `tailscale serve`.
+- **Who can reach the server:** `june setup` writes `host = "127.0.0.1"` when the phone comes through `tailscale serve` or a tunnel. In Docker, the compose example publishes the port on `127.0.0.1` only (its comments say how to widen it; the setup wizard in Docker says so too if you pick the home network), drops all capabilities and sets `no-new-privileges`, and the Dockerfile's base image is pinned by digest.
 - A damaged `devices.json` stops the server at startup with one line saying so.
 
 ## Choices the contract leaves to the server

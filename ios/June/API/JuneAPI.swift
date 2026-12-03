@@ -3,7 +3,8 @@ import Foundation
 /// One async method per endpoint in docs/api.md.
 protocol JuneAPI: Sendable {
     // Pairing and status
-    func pair(code: String, deviceName: String) async throws -> String
+    /// `POST /pair`, with this phone's public keys when it has them (since 0.10).
+    func pair(code: String, deviceName: String, keys: DeviceKeys?) async throws -> PairResponse
     func status() async throws -> ServerStatus
     /// `DELETE /pair`: the server forgets this phone's token.
     func revokeDevice() async throws
@@ -67,6 +68,14 @@ protocol JuneAPI: Sendable {
     /// `POST /proposals/{id}`: records the decision for the revision you saw. The outcome comes later on the Today stream.
     func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, revision: Int?) async throws -> Proposal
 
+    // Signed approvals (v0.10)
+    /// `GET /proposals/{id}/content`: the exact bytes `intent.digest` covers.
+    func proposalContent(id: String) async throws -> Data
+    /// `POST /proposals/{id}` with the whole body: a signed approval and its grant.
+    func decideProposal(id: String, request: ProposalDecisionRequest) async throws -> Proposal
+    /// `PUT /devices/keys`: this phone's public keys, once, when it was paired without them.
+    func sendDeviceKeys(_ keys: DeviceKeys) async throws -> Device
+
     // Live cards (v0.3)
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error>
     func cardAction(cardId: String, actionId: String) async throws -> Card
@@ -96,4 +105,13 @@ protocol JuneAPI: Sendable {
     func browser() async throws -> BrowserStatus
     /// A new live connection to June's browser.
     func browserLive() throws -> any BrowserLive
+
+    // Apps (v0.9)
+    func apps() async throws -> [AppSummary]
+    func app(id: String) async throws -> AppView
+    /// `POST /apps/{id}/refresh`: runs the app again.
+    func refreshApp(id: String) async throws -> AppView
+    /// `POST /apps/{id}/actions/{action_id}`. A bad form value is `JuneAPIError.invalid` with the field's name.
+    func runAppAction(appId: String, actionId: String, values: [String: String]?) async throws -> ActionResult
+    func deleteApp(id: String) async throws
 }

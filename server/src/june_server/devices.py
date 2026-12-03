@@ -1,18 +1,44 @@
 """Pairing and device tokens.
 
-The server shows a six-digit code; the app sends it once to ``POST /v1/pair``
-and gets a token back. Only a hash of each token is kept, in
-``<data_dir>/devices.json`` (never committed), so a paired phone survives a
-server restart. ``DELETE /v1/pair`` forgets the token that calls it.
+Pairing is closed unless the owner opens it. ``june pair`` opens a window of
+ten minutes: it makes a six-digit code, shows it on the terminal, and writes a
+small file, ``<data_dir>/pairing.json``, with the end time and a hash of the
+code. The running server reads that file when a phone tries to pair, so it
+needs no restart and no message from the command. The code itself is never
+logged. It sits in ``secrets/pairing_code`` only while the window is open.
 
-Guessing is limited. After five wrong codes the server shows a new code and
-pauses pairing, for a minute at first and longer each time it happens again.
-With a fixed code (development only) there is no new code to show, so pairing
-stays off until the server restarts.
+A phone sends the code once to ``POST /v1/pair`` and gets a token back. Only a
+hash of each token is kept, in ``<data_dir>/devices.json`` (never committed),
+with an id, the device's name, when it paired and when it was last seen, so a
+paired phone survives a server restart and the owner can list and remove it
+(``june devices``). ``DELETE /v1/pair`` forgets the token that calls it.
+
+Guessing is limited. Wrong codes are counted for each address: five from one
+address pause that address, for a minute at first and longer each time it
+happens again. They are also counted overall: twenty close the window, and the
+owner opens a new one. So a stranger can't lock the owner out for long.
+With a fixed code (development only) the window is always open, and twenty
+wrong codes overall turn pairing off until the server restarts.
+
+Since contract 0.10 a device also has a scope (``app``, ``mcp`` or ``read``) and, when its app
+makes them, two public keys (``tap`` and ``auth``) that sign its approvals. A new ``app`` device
+can approve at once only if no device signs yet; otherwise it waits until one that does lets it in
+(``signing.py`` makes that ``device.add`` proposal), whether or not it sent keys. A device without keys approves
+unsigned until signed only is on; the rules are in ``signing.py``.
+
+Since contract 0.11 a browser can be a device too (``client`` ``web``). It gets no token: the server makes one and
+throws it away, so only a hash nobody can use is kept, and the browser holds a session cookie instead
+(``web/sessions.py``). Its key is a passkey (``passkey``: the credential id, the COSE public key, the sign count, the
+AAGUID). It never approves unsigned, and approves only once it has a passkey and, if a device that signs was already
+paired, once that device lets it in. A passkey whose sign count went backwards may have been copied: it is
+``stopped`` and approves nothing again.
 """
 
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
+import fcntl
 import hashlib
 import json
 import logging
@@ -20,18 +46,35 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import Callable
+import unicodedata
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
-from . import clock
 from .errors import ApiError
+from .home import PAIRING_CODE_FILE, write_private
 from .models import iso
+from .signing import Moving
 
 log = logging.getLogger("june.pairing")
 
-MAX_WRONG_CODES = 5
+WINDOW_FILE = "pairing.json"
+WINDOW_SECONDS = 10 * 60  # how long `june pair` leaves pairing open
+# How long after pairing a browser may make its passkey. Until then its cookie stands in for the code, so it is good
+# for no longer than the code was: a copy of it taken later can't make a passkey of its own (contract 0.11).
+ENROLL_SECONDS = WINDOW_SECONDS
+TOO_LATE = "This browser paired too long ago to make its passkey now. Unpair it and pair it again."
+MAX_WRONG_PER_ADDRESS = 5
+MAX_WRONG_IN_WINDOW = 20
 PAUSE_SECONDS = 60
 MAX_PAUSE_SECONDS = 60 * 60
+LOCK_WAIT = 5.0  # seconds to wait for another process that is changing devices.json
+LAST_SEEN_EVERY = 5 * 60  # `last_seen` is written at most this often per device
+MAX_ADDRESSES = 1000  # how many addresses are remembered at once
+MAX_NAME = 60  # longest device name kept
+
+CLOSED = "Pairing is closed. On the machine that runs June, run june pair, then try again."
+PAUSED = "Too many wrong codes from here. Wait a little, then try again."
 
 
 class DevicesFileError(Exception):
@@ -46,8 +89,113 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def clean_name(name: object) -> str:
+    """A device name that is safe to print on a terminal: no control characters, one line, not too long."""
+    text = "".join(" " if unicodedata.category(char)[0] in "CZ" else char for char in str(name or ""))
+    return " ".join(text.split())[:MAX_NAME]
+
+
+def data_folder(view, explicit: Path | None = None) -> Path:
+    """The data folder a command works on: ``explicit`` (``--data-dir``), else the one the settings name.
+
+    A relative ``data_dir`` means the folder with ``config/`` in it, as for the background service and
+    ``june setup``. A server started by hand from another folder keeps its data relative to that folder
+    instead; point the command at it with ``--data-dir``. The server prints its data folder when it starts.
+    """
+    return explicit.expanduser().absolute() if explicit else view.data_dir
+
+
 def _refused(message: str) -> ApiError:
     return ApiError(401, "invalid_code", message)
+
+
+# --- the pairing window, written by `june pair` and read by the server -------------------------------------------
+
+
+@dataclass(frozen=True)
+class Window:
+    code: str
+    until: float  # seconds since 1970
+
+
+def open_window(data_dir: Path, seconds: int = WINDOW_SECONDS, epoch: Callable[[], float] = time.time) -> Window:
+    """Open pairing for ``seconds`` with a new code, replacing any window that is open. No server is needed."""
+    window = Window(_new_code(), epoch() + seconds)
+    # The code file first: a window never exists without its code being readable by the owner.
+    write_private(data_dir / PAIRING_CODE_FILE, window.code + "\n")
+    write_private(data_dir / WINDOW_FILE, json.dumps({"until": window.until, "code_sha256": _digest(window.code)}))
+    return window
+
+
+def close_window(data_dir: Path) -> None:
+    """Close pairing and remove the code from disk."""
+    (data_dir / WINDOW_FILE).unlink(missing_ok=True)
+    (data_dir / PAIRING_CODE_FILE).unlink(missing_ok=True)
+
+
+def window_hash(data_dir: Path, epoch: Callable[[], float] = time.time) -> str | None:
+    """The hash of the code a phone may use now, or None when no window is open."""
+    try:
+        found = json.loads((data_dir / WINDOW_FILE).read_text())
+        until, code_hash = float(found["until"]), str(found["code_sha256"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return code_hash if epoch() < until else None
+
+
+def scope_of(record: dict) -> str:
+    """A device's scope. Tokens from before 0.10 are ``app``."""
+    return record.get("scope") or "app"
+
+
+def is_web(record: dict | None) -> bool:
+    """Whether this device is a browser (the web client, contract 0.11)."""
+    return bool(record) and record.get("client") == "web"
+
+
+def signs(record: dict | None) -> bool:
+    """Whether the server has this device's keys: for a browser, a passkey that wasn't stopped."""
+    if is_web(record):
+        passkey = record.get("passkey") or {}
+        return bool(passkey.get("public_key")) and not passkey.get("stopped")
+    return bool(record) and bool((record.get("keys") or {}).get("auth")) and bool((record.get("keys") or {}).get("tap"))
+
+
+def proof(record: dict | None) -> dict | None:
+    """What the owner is shown when a device is let in: its keys, or a browser's passkey fingerprint. Letting it in
+    holds only while this is unchanged."""
+    if not record:
+        return None
+    if is_web(record):
+        passkey = record.get("passkey") or {}
+        return {"passkey": passkey["fingerprint"]} if passkey.get("fingerprint") else None
+    return dict(record["keys"]) if record.get("keys") else None
+
+
+def _public(record: dict) -> dict:
+    """What the rest of the server sees of a device: never its token's hash."""
+    return {
+        "id": record["id"],
+        "device_name": clean_name(record.get("device_name")),
+        "paired_at": record.get("paired_at") or "",
+        "last_seen": record.get("last_seen") or "",
+        "scope": scope_of(record),
+        "keys": dict(record["keys"]) if record.get("keys") else None,
+        "let_in": bool(record.get("let_in", True)),  # a device paired before this field existed was let in
+        "waiting_on": record.get("waiting_on"),
+        "client": record.get("client"),  # None: an iPhone (or a program); "web": a browser
+        "passkey": dict(record["passkey"]) if record.get("passkey") else None,
+        "sessions_after": record.get("sessions_after"),
+    }
+
+
+class _Address:
+    """What the server remembers about one address that sent wrong codes."""
+
+    def __init__(self) -> None:
+        self.wrong = 0
+        self.strikes = 0  # times in a row the limit was reached
+        self.paused_until = 0.0
 
 
 class Devices:
@@ -56,37 +204,92 @@ class Devices:
         data_dir: Path,
         fixed_code: str | None = None,
         now: Callable[[], float] = time.monotonic,
+        epoch: Callable[[], float] = time.time,
     ) -> None:
+        self._dir = data_dir
         self._path = data_dir / "devices.json"
         self._fixed = fixed_code
-        self._code = fixed_code or _new_code()
-        self._now = now
-        self._lock = threading.Lock()  # one pairing at a time: a code works once
-        self._wrong = 0
-        self._strikes = 0  # times in a row the limit was reached
-        self._paused_until = 0.0
+        self._now = now  # for pauses
+        self._epoch = epoch  # for the window, which another process writes, and for last_seen
+        self._lock = threading.RLock()  # one pairing at a time: a code works once
+        self._addresses: dict[str, _Address] = {}
+        self._window_wrong = 0
+        self._window_seen: str | None = None  # the window the overall count belongs to
         self._off = False  # fixed code only: no pairing until restart
         self._devices: dict[str, dict] = {}
-        # Called with the new code whenever it changes, so the pairing link can be printed again.
-        self.on_new_code: Callable[[str], None] | None = None
+        # Called with a token when it is revoked, so what is kept for that device (its push token) goes too.
+        self.on_revoke: Callable[[str], None] | None = None
+        self._stamp: tuple[int, int] | None = None  # how devices.json looked when it was read
         if self._path.is_file():
             try:
-                self._devices = json.loads(self._path.read_text())
-                if not isinstance(self._devices, dict):
-                    raise ValueError("not an object")
+                self._devices = self._read()
             except ValueError:
                 raise DevicesFileError(
                     f"{self._path} is damaged. Fix it, or delete it and pair your devices again."
                 ) from None
-
-    @property
-    def code(self) -> str:
-        """The code to type into the app."""
-        return self._code
+            self._stamp = self._stat()
+        # Who may still approve unsigned: the devices this server had when it moved to 0.10, marked once.
+        self.moving = Moving(data_dir, [record["id"] for record in self._devices.values()])
 
     @property
     def fixed(self) -> bool:
+        """Whether a fixed code (development only) is in use. Then pairing is always open."""
         return self._fixed is not None
+
+    # -- the file --
+
+    def _stat(self) -> tuple[int, int] | None:
+        try:
+            info = self._path.stat()
+        except OSError:
+            return None
+        return (info.st_mtime_ns, info.st_size)
+
+    def _read(self) -> dict[str, dict]:
+        found = json.loads(self._path.read_text())
+        if not isinstance(found, dict):
+            raise ValueError("not an object")
+        for digest, record in found.items():
+            if not isinstance(record, dict):
+                raise ValueError("not an object")
+            record.setdefault("id", f"dev_{digest[:8]}")  # an id for a phone paired before ids existed
+        return found
+
+    @contextlib.contextmanager
+    def _changing(self) -> Iterator[None]:
+        """Hold the lock for changing ``devices.json``, in this process and in others (``june devices revoke``),
+        and start from what is on disk, so one process never saves over another's change."""
+        with self._lock:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            handle = os.open(self._dir / "devices.lock", os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                deadline = time.monotonic() + LOCK_WAIT
+                while True:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("devices.json is in use by another process") from None
+                        time.sleep(0.05)
+                try:
+                    self._reload(force=True)
+                    yield
+                finally:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+            finally:
+                os.close(handle)
+
+    def _reload(self, force: bool = False) -> None:
+        """Pick up a change made by ``june devices revoke`` while the server runs."""
+        stamp = self._stat()
+        if stamp == self._stamp and not force:
+            return
+        try:
+            self._devices = self._read() if stamp else {}
+        except (OSError, ValueError):
+            return  # keep what is known; the file is probably being replaced
+        self._stamp = stamp
 
     def _save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,59 +297,434 @@ class Devices:
         scratch.write_text(json.dumps(self._devices, indent=2))
         os.chmod(scratch, 0o600)
         scratch.replace(self._path)
+        self._stamp = self._stat()
 
-    def _announce(self) -> None:
-        if self.on_new_code:
-            self.on_new_code(self._code)
+    # -- the window --
 
-    def _too_many_wrong_codes(self) -> None:
-        self._wrong = 0
-        if self._fixed:
-            self._off = True
-            log.warning("Five wrong pairing codes. Pairing is off until the server restarts.")
-            return
-        self._strikes += 1
-        pause = min(PAUSE_SECONDS * 2 ** (self._strikes - 1), MAX_PAUSE_SECONDS)
-        self._paused_until = self._now() + pause
-        self._code = _new_code()
-        log.warning("Five wrong pairing codes. Pairing is paused for %d s. New code: %s", pause, self._code)
-        self._announce()
+    def _open_hash(self) -> str | None:
+        """The hash of the code that works now, or None when pairing is closed."""
+        if self._fixed is not None:
+            return _digest(self._fixed)
+        found = window_hash(self._dir, self._epoch)
+        if found is None:
+            self.tidy()
+        return found
 
-    def pair(self, code: str, device_name: str) -> str:
-        """Trade the pairing code for a new device token."""
-        with self._lock:
+    def tidy(self) -> None:
+        """Remove a window that has run out, and with it the code file."""
+        try:
+            found = json.loads((self._dir / WINDOW_FILE).read_text())
+            expired = self._epoch() >= float(found["until"])
+        except (OSError, ValueError, KeyError, TypeError):
+            expired = not (self._dir / WINDOW_FILE).exists()
+        if expired:
+            close_window(self._dir)
+
+    # -- wrong codes --
+
+    def _address(self, key: str) -> _Address:
+        if key not in self._addresses and len(self._addresses) >= MAX_ADDRESSES:
+            now = self._now()
+            for old in [k for k, v in self._addresses.items() if v.paused_until <= now and v.strikes == 0]:
+                del self._addresses[old]
+            while len(self._addresses) >= MAX_ADDRESSES:
+                del self._addresses[next(iter(self._addresses))]  # the oldest
+        return self._addresses.setdefault(key, _Address())
+
+    def _wrong_code(self, address: _Address, window: str) -> None:
+        address.wrong += 1
+        if address.wrong >= MAX_WRONG_PER_ADDRESS:
+            address.wrong = 0
+            address.strikes += 1
+            pause = min(PAUSE_SECONDS * 2 ** (address.strikes - 1), MAX_PAUSE_SECONDS)
+            address.paused_until = self._now() + pause
+            log.warning("Five wrong pairing codes from one address. It is paused for %d s.", pause)
+        if window != self._window_seen:
+            self._window_seen, self._window_wrong = window, 0
+        self._window_wrong += 1
+        if self._window_wrong >= MAX_WRONG_IN_WINDOW:
+            self._window_wrong = 0
+            if self._fixed is not None:
+                self._off = True
+                log.warning("Too many wrong pairing codes. Pairing is off until the server restarts.")
+            else:
+                close_window(self._dir)
+                log.warning("Too many wrong pairing codes. Pairing is closed. Run june pair to open it again.")
+
+    # -- pairing --
+
+    def pair(
+        self, code: str, device_name: str, address: str = "", *, scope: str = "app", keys: dict | None = None,
+        client: str = "ios",
+    ) -> str:
+        """Trade the pairing code for a new device token. ``address`` is where the request came from.
+
+        ``keys`` are the device's two public keys. An ``app`` device can approve at once only when no device that
+        signs is paired yet; otherwise it waits to be let in (``let_in``), with keys or without. A browser
+        (``client`` ``web``) has no keys: the caller throws its token away and gives it a session instead."""
+        with self._changing():
+            window = self._open_hash()
+            if window is None:
+                raise _refused(CLOSED)
             if self._off:
                 raise _refused("Pairing is off after too many wrong codes. Restart the server.")
-            if self._now() < self._paused_until:
-                raise _refused("Too many wrong codes. Wait a little, then use the new code the server shows.")
-            if not secrets.compare_digest(code.encode(), self._code.encode()):
-                self._wrong += 1
-                if self._wrong >= MAX_WRONG_CODES:
-                    self._too_many_wrong_codes()
+            source = self._address(address or "unknown")
+            if self._now() < source.paused_until:
+                raise _refused(PAUSED)
+            if not secrets.compare_digest(_digest(code), window):
+                self._wrong_code(source, window)
                 raise _refused("That pairing code is not right")
             token = secrets.token_urlsafe(32)
-            self._devices[_digest(token)] = {
-                "device_name": device_name,
-                "paired_at": iso(clock.now()),
+            stamp = iso(self._moment())
+            record = {
+                "id": f"dev_{secrets.token_hex(4)}",
+                "device_name": clean_name(device_name) or "Phone",
+                "paired_at": stamp,
+                "last_seen": stamp,
+                "scope": scope,
             }
-            self._save()
-            self._wrong = 0
-            self._strikes = 0
-            if not self._fixed:
-                self._code = _new_code()
-                log.info("Paired. New pairing code for the next device: %s", self._code)
-                self._announce()
+            if keys and client != "web":
+                record["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
+            if client == "web":
+                record["client"] = "web"
+            # The pairing code is the proof while no device signs. Once one does, a new app device waits for it to
+            # let it in, keys or not: leaving the keys out mustn't skip that step.
+            record["let_in"] = scope == "app" and not self._signers()
+            if scope == "app":
+                # The first one decides whether signed only starts on. Written first: if it can't be, nothing is paired.
+                self.moving.app_paired(record["id"], signs=bool(record.get("keys")))
+            self._devices[_digest(token)] = record
+            try:
+                self._save()
+            except OSError:
+                self._devices.pop(_digest(token), None)
+                if scope == "app":
+                    self.moving.pairing_failed(record["id"])
+                raise
+            self._addresses.pop(address or "unknown", None)
+            self._window_wrong = 0
+            if self._fixed is None:
+                close_window(self._dir)  # one code pairs one device; the owner opens pairing again for the next
+            log.info("A device paired.%s", "" if self._fixed else " Pairing is closed again.")
             return token
+
+    # -- devices --
+
+    def _moment(self) -> dt.datetime:
+        return dt.datetime.fromtimestamp(self._epoch()).astimezone()
 
     def revoke(self, token: str) -> None:
         """Forget a token. It stops working at once."""
-        with self._lock:
+        with self._changing():
             if self._devices.pop(_digest(token), None) is not None:
                 self._save()
+                if self.on_revoke:
+                    self.on_revoke(token)
+
+    def while_known(self, token: str, work: Callable[[], None]) -> bool:
+        """Run ``work`` only if this device is still paired, with revoking held off meanwhile (here and in other
+        processes). A request that was allowed before the device was unpaired can't finish after it: either it runs
+        before the revoke (which then undoes it, through ``on_revoke``) or it doesn't run. False means the device
+        isn't paired any more."""
+        with self._changing():
+            if _digest(token) not in self._devices:
+                return False
+            work()
+            return True
+
+    def digest_of(self, device_id: str) -> str | None:
+        """A device's key in devices.json (the hash of its token) from its ``dev_…`` id, or None."""
+        with self._lock:
+            self._reload()
+            return next((digest for digest, record in self._devices.items() if record.get("id") == device_id), None)
+
+    def paired(self, owner: str) -> bool:
+        """Whether a device, by the hash of its token (as devices.json keeps it), is still paired. Looks at the file,
+        so a phone removed with ``june devices revoke`` while the server runs counts as gone."""
+        with self._lock:
+            self._reload()
+            return owner in self._devices
 
     def knows(self, token: str) -> bool:
-        return _digest(token) in self._devices
+        digest = _digest(token)
+        self._reload()
+        record = self._devices.get(digest)
+        if record is None:
+            return False
+        self._seen(digest, record)
+        return True
+
+    def _seen(self, digest: str, record: dict) -> None:
+        """Note that this device was used, at most every few minutes."""
+        try:
+            last = dt.datetime.fromisoformat(str(record.get("last_seen"))).timestamp()
+        except ValueError:
+            last = 0.0
+        if self._epoch() - last < LAST_SEEN_EVERY:
+            return
+        try:
+            with self._changing():
+                current = self._devices.get(digest)
+                if current is None:
+                    return  # removed meanwhile, here or by `june devices revoke`: do not bring it back
+                current["last_seen"] = iso(self._moment())
+                self._save()
+        except OSError:
+            log.warning("Could not save when a device was last seen.")  # best effort: never fail the request
+
+    def key_of(self, token: str) -> str | None:
+        """A paired device's key: the same SHA-256 of its token that devices.json keeps. The token itself is never kept."""
+        key = _digest(token)
+        return key if key in self._devices else None
+
+    def has_key(self, key: str) -> bool:
+        return key in self._devices
 
     def name_of(self, token: str) -> str | None:
         """The name a token's device was paired with."""
         return (self._devices.get(_digest(token)) or {}).get("device_name")
+
+    # -- scopes and keys (contract 0.10) --
+
+    def record(self, token: str | None) -> dict | None:
+        """A copy of the token's device: id, name, scope, keys and whether it was let in. None if unknown."""
+        if not token:
+            return None
+        with self._lock:
+            self._reload()
+            found = self._devices.get(_digest(token))
+            return _public(found) if found is not None else None
+
+    def id_of(self, token: str) -> str | None:
+        return (self.record(token) or {}).get("id")
+
+    def scope_of(self, token: str) -> str | None:
+        found = self.record(token)
+        return found["scope"] if found else None
+
+    def takes_mcp(self, token: str) -> bool:
+        """Whether this token may use ``/mcp``: an ``mcp`` token, or an ``app`` token without keys while signed only
+        is off (a coding tool paired the old way). A phone that signs, and a ``read`` token, can't."""
+        found = self.record(token)
+        if found is None:
+            return False
+        if found["scope"] == "mcp":
+            return True
+        return found["scope"] == "app" and not found.get("keys") and not is_web(found) and not self.moving.signed_only
+
+    def by_id(self, device_id: str) -> dict | None:
+        with self._lock:
+            self._reload()
+            found = next((record for record in self._devices.values() if record["id"] == device_id), None)
+            return _public(found) if found is not None else None
+
+    def records(self) -> list[dict]:
+        """Every paired device, oldest first, as ``record`` gives it."""
+        with self._lock:
+            self._reload()
+            found = [_public(record) for record in self._devices.values()]
+        return sorted(found, key=lambda item: item["paired_at"])
+
+    def _signers(self) -> list[dict]:
+        return [record for record in self._devices.values() if scope_of(record) == "app" and signs(record) and record.get("let_in", True)]
+
+    def signers(self) -> list[dict]:
+        """The ``app`` devices that sign and were let in: the ones that can let a new device in."""
+        with self._lock:
+            self._reload()
+            return [_public(record) for record in self._signers()]
+
+    def set_keys(self, token: str, keys: dict) -> dict:
+        """Keys for a device that has none (``PUT /devices/keys``). Taken at once when no device signs yet;
+        otherwise the device waits to be let in. Keys are never replaced: pairing again is the way."""
+        with self._changing():
+            found = self._devices.get(_digest(token))
+            if found is None:
+                raise ApiError(401, "unauthorized", "Missing or unknown device token")
+            if is_web(found):
+                raise ApiError(409, "conflict", "A browser's passkey is its key.")
+            if found.get("keys"):
+                raise ApiError(409, "conflict", "This device already has keys. To change them, pair it again.")
+            others_sign = bool(self._signers())  # before its own keys are set, or it would count itself
+            found["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
+            found["let_in"] = scope_of(found) == "app" and not others_sign
+            self._save()
+            return _public(found)
+
+    def let_in(self, device_id: str, keys: dict | None = None) -> bool:
+        """A new device may approve now: one of yours that signs said so. ``keys`` are what was shown when it was
+        approved (``proof``: its keys, a browser's passkey fingerprint, or None). False if the device is gone or
+        that isn't so any more."""
+        with self._changing():
+            for record in self._devices.values():
+                if record["id"] == device_id:
+                    if proof(record) != (keys or None):
+                        return False
+                    record["let_in"] = True
+                    record.pop("waiting_on", None)
+                    self._save()
+                    return True
+        return False
+
+    def wait_on(self, device_id: str, proposal_id: str) -> None:
+        """Note the ``device.add`` proposal a device waits on, for ``GET /devices``."""
+        with self._changing():
+            for record in self._devices.values():
+                if record["id"] == device_id:
+                    record["waiting_on"] = proposal_id
+                    self._save()
+                    return
+
+    def can_approve(self, record: dict | None) -> bool:
+        """Whether a device can approve now: an ``app`` device that was let in, and either signs or, without keys,
+        while signed only is off. A browser never approves unsigned: it needs its passkey."""
+        if not record or scope_of(record) != "app" or not record.get("let_in", True):
+            return False
+        if is_web(record):
+            return signs(record)
+        return signs(record) or self.moving.may_approve_unsigned(record["id"])
+
+    def unsigned_approvers(self) -> int:
+        """How many ``app`` devices can approve without a signature now (the gate's ``unsigned_approvers``).
+        A browser never counts: it approves only with its passkey."""
+        return sum(1 for record in self.records() if self.can_approve(record) and not signs(record) and not is_web(record))
+
+    # -- browsers (contract 0.11, Web client) --
+
+    def _by_id(self, device_id: str) -> dict | None:
+        return next((record for record in self._devices.values() if record["id"] == device_id), None)
+
+    def may_enroll(self, record: dict) -> bool:
+        """Whether a browser may still make its passkey: no more than ``ENROLL_SECONDS`` after it paired."""
+        try:
+            paired = dt.datetime.fromisoformat(str(record.get("paired_at"))).timestamp()
+        except ValueError:
+            return False
+        return self._epoch() - paired <= ENROLL_SECONDS
+
+    def set_passkey(self, device_id: str, passkey: dict) -> dict:
+        """A browser's one passkey. Like keys sent with ``PUT /devices/keys``: it may approve at once only when no other
+        device signs; otherwise it waits to be let in. A second passkey, or one another browser has, is ``409``, and
+        so is one made more than ``ENROLL_SECONDS`` after pairing."""
+        with self._changing():
+            found = self._by_id(device_id)
+            if found is None or not is_web(found):
+                raise ApiError(401, "unauthorized", "Sign in again")
+            if found.get("passkey"):
+                raise ApiError(409, "conflict", "This browser already has a passkey.")
+            if not self.may_enroll(found):
+                raise ApiError(409, "conflict", TOO_LATE)
+            if any((record.get("passkey") or {}).get("credential_id") == passkey["credential_id"] for record in self._devices.values()):
+                raise ApiError(409, "conflict", "That passkey is already in use. Sign in with it instead.")
+            others_sign = bool(self._signers())  # before its own passkey is set, or it would count itself
+            if scope_of(found) == "app":
+                # The first app device on a setup turns signed only on once it can sign (as a phone with keys does).
+                self.moving.passkey_made(device_id)
+            found["passkey"] = dict(passkey)
+            found["let_in"] = scope_of(found) == "app" and not others_sign
+            found.pop("waiting_on", None)
+            self._save()
+            return _public(found)
+
+    def by_passkey(self, credential_id: str) -> dict | None:
+        """The browser this passkey belongs to, if any."""
+        with self._lock:
+            self._reload()
+            found = next(
+                (record for record in self._devices.values()
+                 if is_web(record) and (record.get("passkey") or {}).get("credential_id") == credential_id),
+                None,
+            )
+            return _public(found) if found is not None else None
+
+    def passkey_used(self, device_id: str, count: int) -> bool:
+        """Keep a passkey's new sign count. False, and nothing kept, if it isn't above the one kept (unless both are 0,
+        as synced passkeys send): checked again here, under the lock, so two answers at once can't both pass."""
+        with self._changing():
+            found = self._by_id(device_id)
+            passkey = (found or {}).get("passkey")
+            if not passkey or passkey.get("stopped"):
+                return False
+            stored = int(passkey.get("sign_count") or 0)
+            if (stored != 0 or count != 0) and count <= stored:
+                return False
+            if count != stored:
+                passkey["sign_count"] = count
+                self._save()
+            return True
+
+    def stop_passkey(self, device_id: str) -> dict | None:
+        """This browser's passkey may have been copied: it approves nothing again, and doesn't sign in. Pairing again
+        is the way back. Returns the device, or None if it's gone."""
+        with self._changing():
+            found = self._by_id(device_id)
+            if found is None or not found.get("passkey"):
+                return None
+            found["passkey"]["stopped"] = True
+            # Its sign-ins end with the same write: none comes back after a restart, even if the sessions file
+            # couldn't be saved.
+            found["sessions_after"] = self._epoch()
+            self._save()
+            return _public(found)
+
+    def seen_id(self, device_id: str) -> None:
+        """Note that a browser was used (it has no token to look it up by)."""
+        with self._lock:
+            digest = next((key for key, record in self._devices.items() if record["id"] == device_id), None)
+            record = self._devices.get(digest) if digest else None
+        if digest and record is not None:
+            self._seen(digest, record)
+
+    def listing(self) -> list[dict]:
+        """The paired devices, oldest first: id, name, paired_at and last_seen. Never a token or its hash.
+        Apps that signed in over MCP are devices too (contract 0.10): they also have ``scope`` ``mcp``,
+        ``via`` ``sign_in`` and ``returns_to``, the origin their sign-in returns to."""
+        with self._lock:
+            self._reload()
+            found = [
+                {
+                    "id": record["id"],
+                    "device_name": clean_name(record.get("device_name")),
+                    "paired_at": record.get("paired_at") or "",
+                    "last_seen": record.get("last_seen") or "",
+                }
+                for record in self._devices.values()
+            ]
+        found += self._sign_ins()
+        return sorted(found, key=lambda item: item["paired_at"])
+
+    def revoke_id(self, device_id: str) -> dict | None:
+        """Remove the device with this id. Its token stops working at once. None if there is no such device.
+        For an app that signed in, that ends its connection: its access and refresh tokens."""
+        with self._changing():
+            for digest, record in self._devices.items():
+                if record["id"] == device_id:
+                    del self._devices[digest]
+                    self._save()
+                    return {**record, "device_name": clean_name(record.get("device_name"))}
+        app = next((item for item in self._sign_ins() if item["id"] == device_id), None)
+        return app if app is not None and self._connections().revoke(device_id) else None
+
+    # -- apps that signed in over MCP: kept by the connect store, listed and removed here --
+
+    def _connections(self):
+        from .connect.store import Connections  # late: the connect package imports the whole server
+
+        return Connections(self._dir / "connect", now=self._epoch)
+
+    def _sign_ins(self) -> list[dict]:
+        if not (self._dir / "connect" / "access.json").is_file():
+            return []
+        stamp = lambda seconds: iso(dt.datetime.fromtimestamp(seconds)) if seconds else ""  # noqa: E731
+        return [
+            {
+                "id": link["id"],
+                "device_name": clean_name(link.get("name")) or "An app",
+                "paired_at": stamp(link.get("created")),
+                "last_seen": stamp(link.get("last_used")),
+                "scope": "mcp",
+                "via": "sign_in",
+                "returns_to": ", ".join(link.get("returns_to") or []),  # every origin it registered, most often one
+            }
+            for link in self._connections().connections()
+        ]

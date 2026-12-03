@@ -1,18 +1,38 @@
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 from fastapi.testclient import TestClient
 
+from helpers import RUN_DAY
+from june_server import clock
 from june_server.app import create_app
 from june_server.config import ServerSettings, Settings
+from june_server.memory import store as memory_store
 
 PAIR_CODE = "123456"
 
 
 @pytest.fixture(autouse=True)
 def no_installed_june(tmp_path_factory, monkeypatch):
-    """A machine that has June installed (~/.june) must not change what a test finds."""
+    """A machine that has June installed (~/.june), or a workroom back end (Lima, Podman), must not change what a
+    test finds. A test that wants a workroom builds ``rooms.Rooms`` with the fake back end itself."""
     monkeypatch.setenv("JUNE_HOME", str(tmp_path_factory.mktemp("june-home") / "none"))
+    monkeypatch.setenv("JUNE_WORKROOM", "never")
+
+
+@pytest.fixture
+def pinned_day(monkeypatch):
+    """The server's clock starts at noon on ``helpers.RUN_DAY`` and runs on from there, so "today" is that day for the
+    test and for the server it calls, whatever the real time of day: a run that crosses local midnight stays on one
+    day. Use it, with ``from helpers import RUN_DAY``, in a test that compares a date it computed with the server's."""
+    real = clock.now
+    started = real()
+    noon = dt.datetime.combine(RUN_DAY, dt.time(12)).astimezone()
+    monkeypatch.setattr(clock, "now", lambda: noon + (real() - started))
+    monkeypatch.setattr(memory_store, "_now", lambda: clock.now())  # the wiki dates a new fact with its own clock
+    return RUN_DAY
 
 
 @pytest.fixture
