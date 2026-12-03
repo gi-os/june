@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import datetime as dt
 import json
 import logging
@@ -59,7 +60,7 @@ from . import clock
 from .brain import WATCHES, ModelError
 from .models import Action, Card, Message, ToolLine
 from .probe import look_at
-from .threads import MAIN
+from .threads import MAIN, late_answer_id
 
 log = logging.getLogger("june.brain")
 
@@ -69,8 +70,7 @@ POLICY_CARD = "card_policy_stuck"
 POLICY_FILE = "sentinel.json"  # the Sentinel's own name for it
 # What the server writes in the chat starts like a check-in's id: that's what the app takes in when it refreshes
 # the chat without a full reload (AppStore.refreshChatCheckIns). Message ids are otherwise opaque.
-SAID_PREFIX = "msg_checkin_brain_"
-LATE_PREFIX = "msg_checkin_late_"
+SAID_PREFIX = "msg_checkin_brain_"  # and a late answer's, threads.LATE_PREFIX
 EVERY = 60.0  # seconds between looks at the model server
 FIRST_LOOK = 20.0  # seconds after the server starts
 LOOK_SECONDS = 5.0  # how long one look waits for an answer
@@ -106,6 +106,12 @@ class Asked:
     streamed: bool
     first: float | None = None  # seconds to the first piece (the whole answer, for a request that isn't streamed)
     done: bool = False
+    turn: object | None = None  # the chat turn that sent it (``watching``), if one did
+
+
+# The chat turn a request to the model belongs to. Threads answer at the same time (contract 0.11), so a turn
+# watches only its own requests: another thread's first word says nothing about this one's.
+_turn: contextvars.ContextVar[object | None] = contextvars.ContextVar("june_chat_turn", default=None)
 
 
 def said(moment: dt.datetime, now: dt.datetime | None = None) -> str:
@@ -270,7 +276,7 @@ class BrainWatch:
 
     def asked(self, model: str, streamed: bool) -> Asked:
         with self._lock:
-            ask = Asked(model, time.monotonic(), self.loaded if self.loaded not in (None, model) else None, streamed)
+            ask = Asked(model, time.monotonic(), self.loaded if self.loaded not in (None, model) else None, streamed, turn=_turn.get())
             self._recent.append(ask)
         return ask
 
@@ -346,13 +352,13 @@ class BrainWatch:
     def _show_card(self) -> None:
         self.state.today.put(self._card())
 
-    def _say(self, text: str, prefix: str = SAID_PREFIX) -> Message:
+    def _say(self, text: str, prefix: str = SAID_PREFIX, thread: str = MAIN) -> Message:
         """A line in the chat in June's name, written by the server: no model wrote it, so ``model`` is empty."""
         message = Message(
             id=f"{prefix}{uuid4().hex}", role="june", text=text, created_at=clock.now(), where="local",
             memory=[], tools=[], skills=[], model="",
         )
-        self.state.keep(message)
+        self.state.keep(message, thread)
         return message
 
     def notify(self, key: str, title: str, body: str | None) -> None:
@@ -446,9 +452,9 @@ class BrainWatch:
             return self._down_words()
         return self.state.model_down(brain, problem)
 
-    def _latest(self, since: float) -> Asked | None:
+    def _latest(self, since: float, turn: object) -> Asked | None:
         with self._lock:
-            return next((ask for ask in reversed(self._recent) if ask.started >= since), None)
+            return next((ask for ask in reversed(self._recent) if ask.started >= since and ask.turn is turn), None)
 
     def why_waiting(self, ask: Asked) -> str:
         if ask.other is not None:
@@ -476,15 +482,17 @@ class BrainWatch:
             finally:
                 queue.put_nowait(end)
 
-        began = time.monotonic()
-        job = asyncio.get_running_loop().create_task(pump())
+        began, mine = time.monotonic(), object()
+        context = contextvars.copy_context()
+        context.run(_turn.set, mine)  # the requests the turn sends are its own (``asked``)
+        job = asyncio.get_running_loop().create_task(pump(), context=context)
         waiting, told, looked = True, False, False
         try:
             while True:
                 try:
                     item = await (asyncio.wait_for(queue.get(), 0.25) if waiting else queue.get())
                 except TimeoutError:
-                    ask = self._latest(began)
+                    ask = self._latest(began, mine)
                     if ask is None:
                         continue  # not at the model yet (memory, skills)
                     if ask.first is not None:
@@ -605,33 +613,49 @@ class BrainWatch:
         self._save()
         quoted = f' ("{self._quoted(message)}")' if self._quoted(message) else ""
         done = " some of it may be done." if acted else ""
-        self._say(f"i couldn't finish answering your {said(message.created_at)} message{quoted}.{done} ask again if you still need it")
+        self._say(f"i couldn't finish answering your {said(message.created_at)} message{quoted}.{done} ask again if you still need it", thread=message.thread or MAIN)
 
     async def _answer(self, due: list[Message]) -> None:
+        """Each missed message is answered in its thread's turn, after the turn running there (threads.py): a
+        message you send meanwhile waits behind it, and a steer note reaches it."""
         brain = self.state.local_brain
         for message in due:
-            if brain is None or self.state.today.closing:
+            if brain is None or self.state.today.closing or self.state.chat.closing:
                 return
-            reply, acted = None, False
-            thread = message.thread or MAIN  # answered where it was asked, after the turn there that's running
-            try:
-                async for kind, value in self.state.think(self._late_prompt(message), brain, thread=thread):
-                    if kind == "done":
-                        reply = value
-                    elif kind in ("tool", "proposal"):
-                        acted = True
-            except ModelError as problem:
-                log.warning("Couldn't answer a missed message: %s", problem)
-                self._tries[message.id] = tries = self._tries.get(message.id, 0) + 1
-                if acted or tries >= MOST_TRIES:  # after a tool, trying again could do it twice
-                    self._give_up(message, acted)
+            stopped: list[bool] = []
+
+            async def turn(notes, message=message) -> None:
+                if not await self._answer_late(message, brain, notes):
+                    stopped.append(True)
+
+            await self.state.chat.run(message.thread or MAIN, turn)
+            if stopped:
                 return  # the rest stay on the list for the next look
-            if reply is not None:
-                quoted = self._quoted(message)
-                header = f'late reply to your {said(message.created_at)} message: "{quoted}"' if quoted else f"late reply to your {said(message.created_at)} message"
-                self.state.keep(reply.model_copy(update={"id": LATE_PREFIX + uuid4().hex, "text": f"{header}\n\n{reply.text}"}), thread)
-            self.missed = [i for i in self.missed if i != message.id]
-            self._save()
+
+    async def _answer_late(self, message: Message, brain, notes) -> bool:
+        """One missed message answered. False when the model failed it again."""
+        reply, acted = None, False
+        thread = message.thread or MAIN  # answered where it was asked
+        try:
+            async for kind, value in self.state.think(self._late_prompt(message), brain, thread=thread, notes=notes):
+                if kind == "done":
+                    reply = value
+                elif kind in ("tool", "proposal"):
+                    acted = True
+        except ModelError as problem:
+            log.warning("Couldn't answer a missed message: %s", problem)
+            self._tries[message.id] = tries = self._tries.get(message.id, 0) + 1
+            if acted or tries >= MOST_TRIES:  # after a tool, trying again could do it twice
+                self._give_up(message, acted)
+            return False
+        if reply is not None:
+            quoted = self._quoted(message)
+            header = f'late reply to your {said(message.created_at)} message: "{quoted}"' if quoted else f"late reply to your {said(message.created_at)} message"
+            # Named after your message, so following its reply gives this answer (threads.Chat.follow).
+            self.state.keep(reply.model_copy(update={"id": late_answer_id(message.id), "text": f"{header}\n\n{reply.text}"}), thread)
+        self.missed = [i for i in self.missed if i != message.id]
+        self._save()
+        return True
 
     # --- what's kept ---
 

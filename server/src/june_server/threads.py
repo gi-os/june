@@ -72,9 +72,15 @@ TITLE_WORDS = 60  # characters of what a thread started from in its title
 POLL_SECONDS = 1.0  # how often a quiet stream checks whether the server is stopping
 KEEP_ALIVE_SECONDS = 15.0
 LOST = "June stopped before she answered this. Send it again."
+LATE_PREFIX = "msg_checkin_late_"  # June's answer to a message the model box missed (brain_watch.py)
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # what June says by herself, answering nothing (as in state.py)
 
 Event = tuple[str, dict]
+
+
+def late_answer_id(message_id: str) -> str:
+    """The id of June's late answer to a message of yours: named after it, so its reply finds it, a restart too."""
+    return LATE_PREFIX + message_id.removeprefix("msg_")
 
 
 def _write_atomically(path: Path, text: str) -> None:
@@ -671,6 +677,8 @@ class Chat:
         and the one event that ends it."""
         reply = self.replies.get(message_id)
         ending = reply.events[-1] if reply is not None and reply.events and reply.events[-1][0] in ("done", "error") else None
+        if ending is not None and ending[0] == "error" and (late := self._late_answer(reply.thread, message_id)) is not None:
+            return None, [("done", dump(self.linked([late])[0]))]  # the model box was gone, and it's answered now
         if reply is not None and (ending or not reply.ended):
             lane = self.lane(reply.thread)
             if any(job.id == message_id for job in lane.waiting):
@@ -683,9 +691,9 @@ class Chat:
         history = self.history(thread_id)
         if history[index].role != "you":
             raise not_found("Message")
-        answer_id = self.answered.get(message_id)
+        answer_ids = {self.answered.get(message_id), late_answer_id(message_id)} - {None}
         later = history[index + 1 :]
-        answer = next((m for m in later if m.id == answer_id), None) if answer_id else None
+        answer = next((m for m in later if m.id in answer_ids), None)
         if answer is None:
             # After a restart: the next reply of June's in that thread, before your next message.
             for message in later:
@@ -697,6 +705,10 @@ class Chat:
         if answer is None:
             return None, [("error", {"code": "unavailable", "message": LOST})]
         return None, [("done", dump(self.linked([answer])[0]))]
+
+    def _late_answer(self, thread_id: str, message_id: str) -> Message | None:
+        late = late_answer_id(message_id)
+        return next((m for m in reversed(self.history(thread_id)) if m.id == late), None)
 
     def run(self, thread_id: str, work: Callable[[Callable[[], list[str]]], Awaitable[None]]) -> asyncio.Future:
         """A turn in a thread that answers no message of yours (June going on after an OK). It waits for the turns
