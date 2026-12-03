@@ -70,6 +70,7 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "browser_sign_in": ("browser.signin",),
     "browser_pay": ("browser.checkout",),
     "browser_ask_for_help": ("owner.ask",),
+    "what_i_can_do": ("memory.read",),  # her own setup: a read, so a policy file that can't be read stops it too
     # agent_tools.py: what the server already holds, and things for later.
     "search_messages": ("mail.read", "messages.read"),
     "read_message": ("mail.read", "messages.read"),
@@ -78,6 +79,11 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "remind_me": ("job.create",),
     "schedule_task": ("job.create",),
     "scheduled": ("memory.read", "job.cancel"),
+    # app_tools.py: the small apps June makes (apps.py). Making, changing and removing one always ask.
+    "list_apps": ("app.read",),
+    "make_app": ("app.write",),  # June makes or changes one of her own apps: one kind, as in the contract's Autonomy table
+    "change_app": ("app.write",),
+    "remove_app": ("app.remove",),
     "add_to_reminders": ("reminders.add",),
     "complete_reminder": ("reminders.done",),
     "suggest_pinned": ("pinned.write",),  # June offers a line for their profile or instructions: a card, never a change
@@ -271,6 +277,16 @@ def save_skill(skills, name: str, description: str, instructions: str, *, first:
     return Hand("save a skill", _sync(go))
 
 
+def app(what: str, work: Callable[[], Any], outcome: Callable[[Any], str] | None = None) -> Hand:
+    """Making, changing or removing an app, or offering one (``apps.py``). ``work`` starts the sandbox and writes
+    files, so it runs on a thread."""
+
+    async def go() -> Any:
+        return await asyncio.to_thread(work)
+
+    return Hand(what, go, outcome)
+
+
 def pinned_write(pinned, field: str, text: str, proposal_id: str, was: str) -> Hand:
     """An approved change to the owner's profile or instructions (``pinned.py``), from the text ``was`` that the owner
     saw it change. Returns the change's id."""
@@ -373,9 +389,19 @@ def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     return Hand(name, lambda: tools.run(name, arguments, turn))
 
 
-def push(apns, token: str, environment: str, payload: dict, **how) -> Hand:
-    """One push to one of the owner's phones, through Apple (``push.Apns.send``). Returns a ``push.Delivery``."""
-    return Hand("push", lambda: apns.send(token, environment, payload, **how), lambda sent: "ok" if sent.ok else "failed")
+def app_call(runtime, record, manifest, account: str, tool, arguments: dict) -> Hand:
+    """One of an app's tools, in its room (``app_packages/runtime.py``). Returns (what came back, whether it failed)."""
+    return Hand(
+        "use an app's tool", lambda: runtime.call_tool(record, manifest, account, tool, arguments), lambda sent: "failed" if sent[1] else "ok"
+    )
+
+
+def push(apns, token: str, environment: str, payload: dict | Callable[[], dict], **how) -> Hand:
+    """One push to one of the owner's phones, through Apple (``push.Apns.send``). Returns a ``push.Delivery``.
+
+    ``payload`` may be a function: it is called when the push is really sent, after the gate has decided, so what it
+    says is what the settings say at that moment (the owner may have turned on private pushes meanwhile)."""
+    return Hand("push", lambda: apns.send(token, environment, payload() if callable(payload) else payload, **how), lambda sent: "ok" if sent.ok else "failed")
 
 
 def tick_off(state, item_id: str, card=None) -> Hand:

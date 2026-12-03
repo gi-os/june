@@ -8,17 +8,21 @@ struct HTTPJuneAPI: JuneAPI {
     /// Called when the server answers `unauthorized` to a request that carried this token.
     let onUnauthorized: (@Sendable () -> Void)?
 
+    /// Like `URLSession.shared`, but a redirect can't take a request to plain http across a network.
+    static let defaultSession = URLSession(configuration: .default, delegate: SecureRedirects.shared, delegateQueue: nil)
+
     /// Chat and task streams can stay silent a long time while a local model loads or thinks.
     static let streamTimeout: TimeInterval = 300
 
-    init(serverAddress: String, token: String?, session: URLSession = .shared,
+    init(serverAddress: String, token: String?, session: URLSession = Self.defaultSession,
          onUnauthorized: (@Sendable () -> Void)? = nil) throws {
         let text = Self.normalizedAddress(serverAddress)
         guard !text.isEmpty, let root = URL(string: text), let host = root.host(), !host.isEmpty else {
             throw JuneAPIError.notConfigured
         }
-        // Plain http only inside Tailscale or the home network, where traffic doesn't cross the internet.
-        if root.scheme == "http", !Self.allowsPlainHTTP(host: host) { throw JuneAPIError.insecureAddress }
+        // Plain http only over Tailscale or to this phone itself, never across a network.
+        if root.scheme?.lowercased() == "http", !ServerAddress.allowsPlainHTTP(host: host) { throw JuneAPIError.insecureAddress }
+        if root.scheme?.lowercased() != "http", root.scheme?.lowercased() != "https" { throw JuneAPIError.notConfigured }
         guard let url = URL(string: text + "/v1") else { throw JuneAPIError.notConfigured }
         self.baseURL = url
         self.token = token
@@ -26,12 +30,16 @@ struct HTTPJuneAPI: JuneAPI {
         self.onUnauthorized = onUnauthorized
     }
 
-    /// One spelling per server: trimmed, scheme added (http if none), scheme and host lowercased,
+    /// One spelling per server: trimmed, scheme added (https, or http for Tailscale and this phone, if none), scheme and host lowercased,
     /// no trailing slash or /v1. The path keeps its case, since servers and proxies treat it as case-sensitive.
     static func normalizedAddress(_ address: String) -> String {
         var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
-        if !text.contains("://") { text = "http://" + text }
+        if !text.contains("://") {
+            // No scheme typed: plain http only where it is allowed (Tailscale, this phone), https everywhere else.
+            let host = URLComponents(string: "http://" + text)?.host
+            text = (host.map(ServerAddress.allowsPlainHTTP(host:)) ?? false ? "http://" : "https://") + text
+        }
         guard var comps = URLComponents(string: text) else { return text }
         comps.scheme = comps.scheme?.lowercased()
         comps.host = comps.host?.lowercased()
@@ -45,19 +53,8 @@ struct HTTPJuneAPI: JuneAPI {
         return comps.string ?? text
     }
 
-    /// Tailscale names and addresses, .local names, single-label names and private IPv4 ranges.
-    /// Matches the cleartext exceptions in Info.plist (NSAllowsLocalNetworking plus ts.net).
-    static func allowsPlainHTTP(host: String) -> Bool {
-        let h = host.lowercased()
-        if h == "localhost" || !h.contains(".") || h.hasSuffix(".ts.net") || h.hasSuffix(".local") { return true }
-        let parts = h.split(separator: ".").compactMap { Int($0) }
-        guard parts.count == 4 else { return false }
-        switch (parts[0], parts[1]) {
-        case (10, _), (127, _), (192, 168), (172, 16...31): return true
-        case (100, 64...127): return true   // Tailscale addresses
-        default: return false
-        }
-    }
+    /// See `ServerAddress.allowsPlainHTTP(host:)`.
+    static func allowsPlainHTTP(host: String) -> Bool { ServerAddress.allowsPlainHTTP(host: host) }
 
     // MARK: Plumbing
 
@@ -528,6 +525,16 @@ struct HTTPJuneAPI: JuneAPI {
         req.timeoutInterval = Self.streamTimeout
         let (data, response) = try await session.upload(for: req, fromFile: fileURL)
         try check(response, data: data)   // 202
+    }
+
+    // MARK: On the phone (v0.9)
+
+    func phoneTasks() async throws -> [PhoneTask] {
+        try await send(LossyList<PhoneTask>.self, makeRequest("GET", "phone/tasks")).elements
+    }
+
+    func reportPhoneTask(id: String, report: PhoneTaskReport) async throws {
+        try await sendEmpty(makeRequest("POST", "phone/tasks/\(id)", body: report))
     }
 
     // MARK: Money

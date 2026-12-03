@@ -10,6 +10,7 @@ struct AppPageView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var notice: Notice?
     @State private var confirmingDelete = false
 
@@ -108,8 +109,9 @@ struct AppPageView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(view.why ?? "June made this for you.").font(.subheadline).foregroundStyle(Color.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                ViewThatFits(in: .horizontal) {
+                if typeSize <= .xLarge {
                     HStack(spacing: 10) { offerButtons(view) }
+                } else {
                     VStack(spacing: 10) { offerButtons(view) }
                 }
             }

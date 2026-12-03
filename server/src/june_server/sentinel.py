@@ -119,6 +119,7 @@ KINDS: dict[str, Kind] = {
     # Something that will run later, unattended: a reminder, a scheduled Desk task (whose own steps still pass
     # the gate when it runs). Allowed, as June does it today; agent_tools.py refuses it after outside text.
     "job.create": Kind("allow", limit=(60, HOUR)),  # above the schedule's own cap of 20 waiting (schedule.MOST_BY_JUNE)
+    "job.change": Kind("allow", limit=(60, HOUR)),  # pause, resume or move a job; jobs.py asks anyway when the job acts
     "job.cancel": Kind("allow", limit=(60, HOUR)),
     "draft.write": Kind("allow", limit=(60, HOUR)),  # a draft only the owner can send
     # Their Reminders app, through the phone: add to it, tick one off. A reminder that is theirs, in their own app, and
@@ -151,6 +152,17 @@ KINDS: dict[str, Kind] = {
     "mail.send": Kind("ask", floor="ask", limit=(20, HOUR)),
     "message.send": Kind("ask", floor="ask", limit=(20, HOUR)),
     "calendar.write": Kind("ask", limit=(30, HOUR)),
+    # The small apps June makes (apps.py). They run in a sandbox with no network, but what they show is the owner's
+    # own numbers, and code that ran once is code that stays: making, changing and removing one asks, always.
+    "app.read": Kind("allow", reads=True),  # the list of apps, and the code of one
+    "app.write": Kind("ask", floor="ask", limit=(20, HOUR)),  # June makes or changes one of her own apps (not an installed app's tool: that is app.change in 0.11)
+    "app.remove": Kind("ask", floor="ask", limit=(10, HOUR)),
+    # An app June offers on her own (app_suggestions.py): one that ships with the server, shown but not kept until
+    # the owner approves it. Not while June is paused, and not more than a few a day.
+    "app.suggest": Kind("allow", limit=(5, DAY)),
+    # Running an app for the owner (opening it, refreshing it, pressing its button): its code runs in the sandbox with no
+    # network and no files of its own, and what it shows is for their screen only. It never reaches a model.
+    "app.run": Kind("allow", reads=True),
     # Other servers and secrets.
     "mcp.call": Kind("ask", escalate=True, limit=(300, HOUR)),  # allowed by the owner, it still asks after outside text
     # A tool the owner set to run at once in the config. Once the turn has read outside text, what June sends it
@@ -158,6 +170,15 @@ KINDS: dict[str, Kind] = {
     "mcp.trusted": Kind("allow", escalate=True, limit=(300, HOUR)),
     "mcp.connect": Kind("ask", floor="ask"),
     "secret.read": Kind("ask", floor="ask", limit=(20, HOUR)),
+    # App packages (contract 0.11, docs/app-packages.md). An app's tools follow its mode and grants, never Just do it.
+    # An installed app also uses the 0.9 apps' kinds above: app.read for a tool that reads, app.run for opening it and
+    # its background runs, app.remove for removing it. app_packages refuses an app tool read and a background run
+    # itself while June is paused, applies the exit rule to reads, and counts 96 runs a day per app. Each key is kept
+    # once (tests/test_app_packages.py checks the dict has no key twice).
+    "app.change": Kind("ask", limit=(60, HOUR)),  # an app tool that changes something
+    "app.spend": Kind("ask", floor="ask", spends=True, limit=(10, DAY)),
+    "app.install": Kind("ask", floor="ask", limit=(10, DAY)),  # an install, an update that reaches further, outside code
+    "app.link": Kind("ask", floor="ask", limit=(20, DAY)),  # an app's notes may lead June to a tool
     # June may never change her own rules or settings.
     "config.write": Kind("deny", floor="deny"),
     "sentinel.write": Kind("deny", floor="deny"),

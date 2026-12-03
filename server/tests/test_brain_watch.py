@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import contract
+from helpers import live
 from june_server import brain_watch, home, probe, selftest
 from june_server.brain import LocalModel
 from june_server.brain_watch import CARD_ID, BrainWatch, said
@@ -26,8 +28,9 @@ class Box:
     """A model server that keeps one model loaded at a time, like the one at home.
 
     ``down`` drops every connection. A request for a model other than the loaded one waits ``swap`` seconds before
-    its first piece. ``hold`` keeps every answer from starting until it is set. Each reply says ``re: `` and the last
-    line of the last thing you said, so a test can tell which message was answered."""
+    its first piece. ``hold`` keeps every answer from starting until it is set (``held`` picks which, by the last line
+    of what you said). Each reply says ``re: `` and the last line of the last thing you said, so a test can tell which
+    message was answered."""
 
     def __init__(self) -> None:
         self.down = False
@@ -37,6 +40,7 @@ class Box:
         self.swap = 0.0
         self.hold = threading.Event()
         self.hold.set()
+        self.held = lambda said: True
         self.calls: list[dict] = []
         box = self
 
@@ -55,12 +59,14 @@ class Box:
                     self.close_connection = True
                     return
                 box.calls.append(body)
-                box.hold.wait(30)
+                said = next((m["content"] for m in reversed(body["messages"]) if m["role"] == "user"), "")
+                last = (said.strip().splitlines() or [""])[-1] if isinstance(said, str) else ""
+                if box.held(last):
+                    box.hold.wait(30)
                 if body["model"] != box.loaded:
                     time.sleep(box.swap)
                     box.loaded = body["model"]
-                said = next((m["content"] for m in reversed(body["messages"]) if m["role"] == "user"), "")
-                reply = "re: " + (said.strip().splitlines() or [""])[-1] if isinstance(said, str) else "ok"
+                reply = "re: " + last if isinstance(said, str) else "ok"
                 if box.replies and body.get("tools"):
                     reply = box.replies.pop(0)
                 if not body.get("stream"):
@@ -151,6 +157,23 @@ def until(check, seconds: float = 15.0):
     raise AssertionError("waited too long")
 
 
+def in_thread(june, thread: str, start: str) -> list[str]:
+    inside = june.client.get("/v1/chat/messages", params={"thread": thread}).json()
+    return [m["text"] for m in inside if m["role"] == "june" and m["text"].startswith(start)]
+
+
+def side_thread(june, text: str) -> str:
+    """A side thread from a message of yours in main."""
+    send(june.client, text=text)
+    asked = next(m for m in chat(june) if m["text"] == text)
+    return june.client.post("/v1/chat/threads", json={"from": {"kind": "message", "id": asked["id"]}}).json()["id"]
+
+
+def reply_to(june, message_id: str) -> list[tuple[str, dict]]:
+    with june.client.stream("GET", f"/v1/chat/messages/{message_id}/reply") as response:
+        return list(live(response, contract.CHAT_EVENTS))
+
+
 def gone_for_a_while(june, box) -> None:
     box.down = True
     assert look(june) is False  # first seen gone
@@ -207,7 +230,10 @@ def test_a_message_while_it_is_gone_is_told_why_at_once_and_answered_late_when_i
     assert look(june) is True
     late = until(lambda: lines(june, "late reply to your "))
     assert all(m["id"].startswith("msg_checkin_") for m in chat(june) if m["role"] == "june")
-    assert late == [f'late reply to your {said(dt.datetime.now().astimezone())} message: "is the printer on?"\n\nre: is the printer on?']
+    # The time in the header is the message's own. Wording "now" again here can land in the next minute (or the next day).
+    asked = dt.datetime.fromisoformat(next(m["created_at"] for m in chat(june) if m["role"] == "you" and m["text"] == "is the printer on?"))
+    header = f'late reply to your {said(asked, asked)} message: "is the printer on?"'
+    assert late in ([f"{header}\n\nre: is the printer on?"], [f'{header.replace(" message:", " yesterday message:")}\n\nre: is the printer on?'])
     back = lines(june, "the model box is back. it was gone from ")
     assert len(back) == 1 and back[0].endswith("answering the 1 message i missed")
     assert CARD_ID not in [c["id"] for c in june.client.get("/v1/today").json()["cards"]]
@@ -216,6 +242,62 @@ def test_a_message_while_it_is_gone_is_told_why_at_once_and_answered_late_when_i
     look(june)
     time.sleep(0.3)
     assert len(lines(june, "late reply to your ")) == 1 and june.watch.missed == []  # answered once
+
+
+def test_a_message_in_a_side_thread_while_it_is_gone_is_answered_late_in_that_thread(june, box):
+    thread = side_thread(june, "the printer again")
+    gone_for_a_while(june, box)
+    events = send(june.client, text="is it on now?", thread=thread)
+    assert events[-1][0] == "error" and events[-1][1]["message"].endswith("June will answer this when it's back.")
+
+    box.down = False
+    assert look(june) is True
+    late = until(lambda: in_thread(june, thread, "late reply to your "))
+    assert len(late) == 1 and "is it on now?" in late[0]
+    assert lines(june, "late reply to your ") == []  # answered where it was asked, not in main
+    assert june.watch.missed == []
+
+    # Its reply is the late answer now, not the error it ended with; after a restart too.
+    asked = next(m["id"] for m in june.client.get("/v1/chat/messages", params={"thread": thread}).json() if m["text"] == "is it on now?")
+    assert [(name, data["text"]) for name, data in reply_to(june, asked)] == [("done", late[0])]
+    june.client.portal.call(june.state.chat.replies.clear)
+    june.client.portal.call(june.state.chat.answered.clear)
+    assert [(name, data["text"]) for name, data in reply_to(june, asked)] == [("done", late[0])]
+
+
+def test_a_late_answer_takes_its_turn_in_the_thread(june, box):
+    gone_for_a_while(june, box)
+    send(june.client, text="is the printer on?")
+    box.down = False
+    box.held = lambda said: said == "is the printer on?"  # the warm-up goes through; the late answer waits
+    box.hold.clear()
+    look(june)
+    until(lambda: june.state.chat.lane("main").working)
+
+    # While June answers it late, a message waits its turn and a note reaches her, as with any reply.
+    noted = june.client.post("/v1/chat/steer", json={"text": "the one upstairs"})
+    assert noted.status_code == 200, noted.text
+    with june.client.stream("POST", "/v1/chat/messages", json={"text": "and the scanner?"}) as response:
+        assert next(live(response, contract.CHAT_EVENTS))[0] == "queued"
+    box.hold.set()
+    until(lambda: lines(june, "re: and the scanner?"))
+    texts = [m["text"] for m in chat(june)]
+    late = next(i for i, text in enumerate(texts) if text.startswith("late reply to your "))
+    assert texts.index("and the scanner?") > late and "the one upstairs" in texts
+
+
+def test_a_late_answer_given_up_in_a_side_thread_says_so_there(june, box):
+    thread = side_thread(june, "my notes")
+    gone_for_a_while(june, box)
+    send(june.client, text="tidy them", thread=thread)
+    # Back, but the late answer asks for a tool and the box goes away again before the next step.
+    box.down = False
+    box.replies = [{"tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}]}]
+    box.drop_after = len(box.calls) + 2  # the warm-up, then the late answer's first step
+    look(june)
+    gave_up = until(lambda: in_thread(june, thread, "i couldn't finish answering your "))
+    assert gave_up[0].endswith('message ("tidy them"). some of it may be done. ask again if you still need it')
+    assert lines(june, "i couldn't finish answering your ") == [] and june.watch.missed == []
 
 
 def test_a_long_outage_answers_only_the_last_few_oldest_first(june, box, monkeypatch):
@@ -293,6 +375,32 @@ def test_a_box_that_goes_away_while_you_wait_ends_the_turn_with_a_reason(june, b
     assert ("tool", {"summary": "waiting for the model box"}) in events
     assert events[-1][0] == "error" and events[-1][1]["message"].endswith("June will answer this when it's back.")
     assert len(june.watch.missed) == 1
+    box.hold.set()  # let the request that was cut off end while the server still runs
+    time.sleep(0.5)
+
+
+def test_a_reply_in_another_thread_never_hides_a_box_that_went_away(june, box):
+    thread = side_thread(june, "the printer again")
+    june.watch.first_word_wait, june.watch.look_again_after = 0.2, 3.0
+    box.held = lambda said: said == "hello?"
+    box.hold.clear()  # main's request is taken, and no answer starts
+    asked = len(box.calls)
+    ended: dict = {}
+
+    def in_main() -> None:
+        began = time.monotonic()
+        ended["events"] = send(june.client, text="hello?")
+        ended["took"] = time.monotonic() - began
+
+    waiting = threading.Thread(target=in_main, daemon=True)
+    waiting.start()
+    until(lambda: len(box.calls) > asked)
+    # The side thread answers meanwhile. Its first word says nothing about main's request.
+    assert send(june.client, text="a quick one", thread=thread)[-1][0] == "done"
+    box.down = True
+    waiting.join(15)
+    assert not waiting.is_alive() and ended["took"] < 10
+    assert ended["events"][-1][0] == "error" and ended["events"][-1][1]["message"].endswith("June will answer this when it's back.")
     box.hold.set()  # let the request that was cut off end while the server still runs
     time.sleep(0.5)
 
