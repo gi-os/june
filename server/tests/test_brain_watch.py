@@ -218,6 +218,26 @@ def test_a_message_while_it_is_gone_is_told_why_at_once_and_answered_late_when_i
     assert len(lines(june, "late reply to your ")) == 1 and june.watch.missed == []  # answered once
 
 
+def test_a_message_in_a_side_thread_while_it_is_gone_is_answered_late_in_that_thread(june, box):
+    send(june.client, text="the printer again")
+    asked = next(m for m in chat(june) if m["text"] == "the printer again")
+    thread = june.client.post("/v1/chat/threads", json={"from": {"kind": "message", "id": asked["id"]}}).json()["id"]
+    gone_for_a_while(june, box)
+    events = send(june.client, text="is it on now?", thread=thread)
+    assert events[-1][0] == "error" and events[-1][1]["message"].endswith("June will answer this when it's back.")
+
+    box.down = False
+    assert look(june) is True
+
+    def late_there() -> list[str]:
+        inside = june.client.get("/v1/chat/messages", params={"thread": thread}).json()
+        return [m["text"] for m in inside if m["text"].startswith("late reply to your ")]
+
+    late = until(late_there)
+    assert len(late) == 1 and "is it on now?" in late[0]
+    assert lines(june, "late reply to your ") == []  # answered where it was asked, not in main
+    assert june.watch.missed == []
+
 def test_a_long_outage_answers_only_the_last_few_oldest_first(june, box, monkeypatch):
     monkeypatch.setattr(brain_watch, "MOST_LATE", 3)
     gone_for_a_while(june, box)

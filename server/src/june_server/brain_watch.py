@@ -59,6 +59,7 @@ from . import clock
 from .brain import WATCHES, ModelError
 from .models import Action, Card, Message, ToolLine
 from .probe import look_at
+from .threads import MAIN
 
 log = logging.getLogger("june.brain")
 
@@ -578,7 +579,8 @@ class BrainWatch:
         """The missed messages to answer now (the last ``MOST_LATE``, none too old), and how many are left out.
         The ones left out are forgotten."""
         now = clock.now()
-        yours = {m.id: m for m in self.state.messages if m.role == "you"}
+        everywhere = [*self.state.messages, *(m for kept in self.state.chat.messages.values() for m in kept)]  # main and side threads
+        yours = {m.id: m for m in everywhere if m.role == "you"}
         found = [yours[i] for i in self.missed if i in yours and now - yours[i].created_at <= LATE_WINDOW]
         due = found[-MOST_LATE:]
         left = len(self.missed) - len(due)
@@ -611,8 +613,9 @@ class BrainWatch:
             if brain is None or self.state.today.closing:
                 return
             reply, acted = None, False
+            thread = message.thread or MAIN  # answered where it was asked, after the turn there that's running
             try:
-                async for kind, value in self.state.think(self._late_prompt(message), brain):
+                async for kind, value in self.state.think(self._late_prompt(message), brain, thread=thread):
                     if kind == "done":
                         reply = value
                     elif kind in ("tool", "proposal"):
@@ -626,7 +629,7 @@ class BrainWatch:
             if reply is not None:
                 quoted = self._quoted(message)
                 header = f'late reply to your {said(message.created_at)} message: "{quoted}"' if quoted else f"late reply to your {said(message.created_at)} message"
-                self.state.keep(reply.model_copy(update={"id": LATE_PREFIX + uuid4().hex, "text": f"{header}\n\n{reply.text}"}))
+                self.state.keep(reply.model_copy(update={"id": LATE_PREFIX + uuid4().hex, "text": f"{header}\n\n{reply.text}"}), thread)
             self.missed = [i for i in self.missed if i != message.id]
             self._save()
 
