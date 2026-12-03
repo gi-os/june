@@ -32,6 +32,26 @@ ARRIVING_IN_OTHER_PULL_REQUESTS = {
 }
 
 
+# Documented in 0.10 (PR 124), and not in the schema yet. Take each one out when its route is in the schema.
+ARRIVING_IN_OTHER_PULL_REQUESTS |= {
+    # Grants (PR 150): served, and left out of the schema until this text is on main. Drop include_in_schema=False.
+    ("GET", "/grants"),
+    ("DELETE", "/grants/{}"),
+    # Autonomy settings (PR 189).
+    ("GET", "/settings/autonomy"),
+    ("PATCH", "/settings/autonomy"),
+    # The gate's own routes: pause, resume and the log (no pull request yet).
+    ("GET", "/gate"),
+    ("POST", "/gate/pause"),
+    ("POST", "/gate/resume"),
+    ("GET", "/gate/audit"),
+    # Outside apps over MCP: narrowing what one may do (no pull request yet).
+    ("PATCH", "/devices/{}"),
+    # Private notifications: the app fetches the words (no pull request yet).
+    ("GET", "/notifications/{}"),
+}
+
+
 def test_every_documented_endpoint_is_served(anon):
     documented = contract.documented_endpoints()
     assert len(documented) >= 48, "could not read the endpoint tables in docs/api.md"
