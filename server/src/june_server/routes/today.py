@@ -41,6 +41,8 @@ async def today_stream(state: State = Depends(get_state)) -> StreamingResponse:
 
 @router.post("/cards/{card_id}/actions/{action_id}", response_model=Card, **OUT)
 async def card_action(card_id: str, action_id: str, state: State = Depends(get_state)) -> Card:
+    if state.real and card_id not in state.today.cards:
+        return await state.press_card(card_id, action_id)  # a card built from your data: Done on a reminder
     return state.today.press(card_id, action_id)
 
 

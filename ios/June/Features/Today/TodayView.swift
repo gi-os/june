@@ -6,27 +6,26 @@ struct TodayView: View {
     @Environment(\.juneWide) private var wide
     @State private var ask = ""
     @State private var showCall = false
+    @State private var headerHeight: CGFloat = 0
 
     var body: some View {
         ZStack {
             PaintingBackground(name: "Sunrise", focus: UnitPoint(x: 0.44, y: 0.5))
-            LinearGradient(stops: [.init(color: Color(hex: 0x121620, opacity: 0.78), location: 0),
-                                   .init(color: Color(hex: 0x121620, opacity: 0.72), location: 0.72),
-                                   .init(color: .clear, location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-                .frame(height: 420)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            // Dark behind the name and the greeting, and no further: the cards have their own paper.
+            EdgeScrim(color: Color(hex: 0x121620), outer: 0.78, inner: 0.72, height: headerHeight, fade: 48)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    header
-                    greeting
-                    cards.padding(.top, 30)
+                    VStack(alignment: .leading, spacing: 0) {
+                        header
+                        greeting
+                    }
+                    .padding(.top, 6)
+                    .padding(.bottom, 10)
+                    .readHeight($headerHeight)
+                    cards.padding(.top, 20)
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 6)
             }
             .scrollIndicators(.hidden)
             .scrollEdgeEffectHidden(true, for: .bottom)
@@ -51,7 +50,7 @@ struct TodayView: View {
         .onDisappear { live.stop() }
         .task {
             // Launch arguments for screenshots: `-JuneProposal <id>`.
-            if let id = UserDefaults.standard.string(forKey: "JuneProposal") {
+            if let id = LaunchFlags.string("JuneProposal") {
                 try? await Task.sleep(for: .milliseconds(800))
                 store.proposalRoute = id
             }

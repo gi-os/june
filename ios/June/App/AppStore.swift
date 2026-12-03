@@ -33,6 +33,11 @@ enum JuneTab: String, CaseIterable, Identifiable {
 }
 
 struct WikiRoute: Identifiable, Hashable { let id: String }
+/// The Apps screen: the list, or one app that a link opened.
+struct AppsRoute: Identifiable, Hashable {
+    var app: String?
+    var id: String { app ?? "" }
+}
 struct DraftRoute: Identifiable, Hashable { let id: String; var text: String }
 
 /// What the right page of the spread shows (and what a phone shows as a sheet).
@@ -41,6 +46,7 @@ enum DetailRoute: Equatable {
     case draft(DraftRoute)
     case money
     case browser
+    case apps(AppsRoute)
     case wiki(String)
     case task(String)
 }
@@ -50,7 +56,7 @@ enum DetailRoute: Equatable {
 final class AppStore {
     // Navigation
     /// Start tab. `-JuneTab chat` as a launch argument opens another tab (for screenshots and UI tests).
-    var tab: JuneTab = JuneTab(rawValue: UserDefaults.standard.string(forKey: "JuneTab") ?? "") ?? .today
+    var tab: JuneTab = JuneTab(rawValue: LaunchFlags.string("JuneTab") ?? "") ?? .today
     var showSettings = false
     /// The first-run welcome, over the sample data a fresh install starts with. Closing it any way marks it seen.
     /// `-JuneWelcomed YES` skips it (tests, screenshots) and `-JuneWelcomed NO` shows it again.
@@ -60,18 +66,21 @@ final class AppStore {
     /// The wiki page showing in a sheet. `-JuneWiki pg_mac_mini` opens one on launch.
     var wikiRoute: WikiRoute?
     /// Page to open shortly after launch (RootView opens it once the window is up).
-    let launchWikiID = UserDefaults.standard.string(forKey: "JuneWiki")
+    let launchWikiID = LaunchFlags.string("JuneWiki")
     /// A draft showing in a sheet.
     var draftRoute: DraftRoute?
     /// The meeting showing in a sheet, opened from Days or a meeting link.
     var meetingRoute: String?
     /// `-JuneMeeting <id>` opens a meeting when Days first appears.
-    var launchMeetingID = UserDefaults.standard.string(forKey: "JuneMeeting")
+    var launchMeetingID = LaunchFlags.string("JuneMeeting")
     var showDeskNotice = false
     /// The money screen showing as a sheet or on the right page.
-    var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
+    var moneyRoute = LaunchFlags.bool("JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
+    /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
+    var appsRoute: AppsRoute?
+    let launchAppID = LaunchFlags.string("JuneApp")
     /// The Desk task showing on the right page.
     var deskTaskID: String?
     /// True while the window is wide enough for the two-page spread. RootView keeps this up to date;
@@ -80,7 +89,7 @@ final class AppStore {
     /// The day Days shows; nil means today.
     var selectedDay: String?
     /// `-JuneSearch mac` opens the Map with these results showing. The Map takes it once.
-    var launchSearch: String? = UserDefaults.standard.string(forKey: "JuneSearch")
+    var launchSearch: String? = LaunchFlags.string("JuneSearch")
 
     // Settings (persisted)
     var useSampleData: Bool {
@@ -103,6 +112,16 @@ final class AppStore {
     private var appliedToken: String?
     private(set) var isPaired = false
     var pairingNote: String?
+    private var confirmingConsent = false
+    /// Why "Always for this" didn't go (no passcode, or Face ID failed). The consent sheet shows it. Nil when the person
+    /// cancelled themselves.
+    var consentAuthMessage: String?
+    /// What is wrong with the address in the field, if anything. Nil for an empty field.
+    var serverAddressProblem: ServerAddress.Problem? {
+        let text = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, case .failure(let problem) = ServerAddress.check(text) else { return nil }
+        return problem
+    }
     var isPairing = false
 
     // Data
@@ -146,6 +165,7 @@ final class AppStore {
         if let draft = draftRoute { return .draft(draft) }
         if moneyRoute { return .money }
         if browserRoute { return .browser }
+        if let route = appsRoute { return .apps(route) }
         if let page = wikiRoute { return .wiki(page.id) }
         if tab == .desk, let id = deskTaskID { return .task(id) }
         return nil
@@ -157,6 +177,7 @@ final class AppStore {
         if draftRoute != nil { draftRoute = nil; return }
         if moneyRoute { moneyRoute = false; return }
         if browserRoute { browserRoute = false; return }
+        if appsRoute != nil { appsRoute = nil; return }
         if wikiRoute != nil { wikiRoute = nil; return }
         deskTaskID = nil
     }
@@ -191,10 +212,10 @@ final class AppStore {
     init(defaults: UserDefaults = .standard, sampleAPI: MockJuneAPI = MockJuneAPI()) {
         self.defaults = defaults
         self.sampleAPI = sampleAPI
-        let sample = defaults.object(forKey: Keys.sample) as? Bool ?? true
+        let sample = defaults.savedObject(forKey: Keys.sample) as? Bool ?? true
         useSampleData = sample
-        serverURL = defaults.string(forKey: Keys.server) ?? ""
-        showWelcome = sample && !defaults.bool(forKey: Keys.welcomed)
+        serverURL = defaults.savedObject(forKey: Keys.server) as? String ?? ""
+        showWelcome = sample && !defaults.savedBool(forKey: Keys.welcomed)
         if launchSearch != nil { tab = .map }
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
@@ -320,25 +341,32 @@ final class AppStore {
     /// What happened to the last link (paired, or it could not be read). Settings shows it at the top.
     var pairingLinkMessage: String?
 
-    /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
+    /// Handles a link opened from outside the app. A link `DeepLink` doesn't know is dropped without a word.
+    /// A pairing link opens Settings, which asks before pairing; nothing else it can open changes anything.
     func open(_ url: URL) {
-        guard url.scheme?.lowercased() == "june" else { return }
-        if url.host()?.lowercased() == "meetings" {
-            openLink(url.absoluteString)
+        guard let link = DeepLink.parse(url, from: .outside) else {
+            // A pairing link that can't be read says so. Every other link that isn't known is dropped.
+            if url.scheme?.lowercased() == "june", url.host()?.lowercased() == "pair" {
+                pairingNote = nil
+                showWelcome = false
+                pairingLink = nil
+                pairingLinkMessage = "Could not read this pairing link."
+                setupDismissed = true
+                showSettings = true
+            }
             return
         }
-        if url.host()?.lowercased() == "browser" { openBrowser(); return }
-        pairingNote = nil
-        showWelcome = false
-        if let link = PairingLink(url: url) {
-            pairingLink = link
+        switch link {
+        case .pair(let pairing):
+            pairingNote = nil
+            showWelcome = false
+            pairingLink = pairing
             pairingLinkMessage = nil
-        } else {
-            pairingLink = nil
-            pairingLinkMessage = "Could not read this pairing link."
+            setupDismissed = true   // Setup would cover Settings; it comes back with the next load if it's still needed.
+            showSettings = true
+        default:
+            follow(link)
         }
-        setupDismissed = true   // Setup would cover Settings; it comes back with the next load if it's still needed.
-        showSettings = true
     }
 
     /// Pairs with the link's server and only then switches to it. Called once the person confirms.
@@ -387,6 +415,7 @@ final class AppStore {
     /// Doesn't touch `loadTask`: `reload()` already replaced it with the load for the new connection.
     func resetForNewConnection() {
         proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; deskTaskID = nil; meetingRoute = nil
+        appsRoute = nil
         showDeskNotice = false
         ratings = [:]; undone = []; undoing = []
         openBoardID = nil
@@ -396,7 +425,7 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -414,7 +443,10 @@ final class AppStore {
         guard current() else { return }
         setup = loadedSetup
         Task { await sendKeysIfNeeded() }   // a phone paired without keys sends them once (contract 0.10)
-        do { let v = try await chatHistory(from: api); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
+        do {
+            let v = try await chatHistory(from: api); guard current() else { return }
+            messages = v; chatSeenUpTo = v.last?.createdAt ?? .distantPast
+        } catch { if current() { fail(error) } }
         do { let v = try await api.map().boards; guard current() else { return }; boards = v } catch { if current() { fail(error) } }
         do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
         do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
@@ -500,7 +532,20 @@ final class AppStore {
     /// On the spread the right page holds one thing at a time, so the newest pick wins: call this before setting a route.
     private func clearDetailRoutes() {
         guard isWide else { return }
-        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; wikiRoute = nil; deskTaskID = nil
+        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
+    }
+
+    /// Shows the apps June made, or one of them: a sheet on the phone, the right page on the spread.
+    func openApps(_ id: String? = nil) {
+        if showSettings { applyServerAddress() }
+        clearDetailRoutes()
+        showSettings = false
+        appsRoute = AppsRoute(app: id)
+    }
+
+    /// App ids are plain words like `app_budget`; a link with anything else in it opens the list.
+    static func isAppID(_ text: String) -> Bool {
+        !text.isEmpty && text.count <= 64 && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
     }
 
     /// Shows June's browser: a sheet on the phone, the right page on the spread. Settings closes first.
@@ -520,21 +565,25 @@ final class AppStore {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
         switch scheme {
         case "june":
-            guard let screen = url.host()?.lowercased() else { return }
-            if screen == "browser" { openBrowser(); return }
-            let rest = url.pathComponents.filter { $0 != "/" }.first
-            if screen == "meetings" {
-                if let rest { meetingRoute = rest }
-                return
-            }
-            guard let tab = JuneTab(rawValue: screen) else { return }
-            self.tab = tab
-            if tab == .days, let day = rest, DayKey.date(day) != nil { selectedDay = day }
-            if tab == .map, let board = rest { openBoardID = board }
-        case "http", "https":
+            if let link = DeepLink.parse(url, from: .server) { follow(link) }
+        case "https":
             UIApplication.shared.open(url)
         default:
-            break
+            break   // plain http and anything else is not opened
+        }
+    }
+
+    /// Goes where a checked link points. Pairing is handled by `open(_:)`, which asks first.
+    private func follow(_ link: DeepLink) {
+        switch link {
+        case .pair: break
+        case .browser: openBrowser()
+        case .apps(let id): openApps(id)
+        case .meeting(let id): meetingRoute = id
+        case .screen(let tab, let detail):
+            self.tab = tab
+            if tab == .days, let detail { selectedDay = detail }
+            if tab == .map, let detail { openBoardID = detail }
         }
     }
 
@@ -599,8 +648,10 @@ final class AppStore {
     /// The message Chat scrolls to once a check-in's Reply has found it. Sending clears it.
     var chatFocusID: String?
 
+    private static let chatPage = 50
+
     private func chatHistory(from api: any JuneAPI, before: String? = nil) async throws -> [Message] {
-        try await api.chatMessages(before: before, limit: 50)
+        try await api.chatMessages(before: before, limit: Self.chatPage)
     }
 
     /// Learned again, each time it opens: Claude (through its connection) or June's own work can teach her while
@@ -614,26 +665,76 @@ final class AppStore {
         nights = loaded
     }
 
-    func refreshChatCheckIns() async {
-        guard let api else { return }
+    /// The ids of what June says by herself, not as the reply to a message sent from here (the server's
+    /// `STANDALONE`): a check-in, what she says after you answer a card or hand the browser back, and the
+    /// schedule's notes (a reminder that came, a task that started).
+    static let ownMessagePrefixes = ["msg_checkin_", "msg_say_", "msg_sched_"]
+
+    /// When the newest message in the server's chat was, as of the last load or refresh (nil before the chat has
+    /// loaded). A refresh reads back to it, so what June said by herself stays found under a long talk held
+    /// elsewhere meanwhile.
+    @ObservationIgnored var chatSeenUpTo: Date?
+    /// How many pages a refresh reads back at most.
+    static let mostRefreshPages = 20
+
+    /// Brings in what June said by herself since the chat was loaded. Returns whether anything new came.
+    @discardableResult
+    func refreshChat() async -> Bool {
+        guard let api else { return false }
         let version = apiVersion
         await loadTask?.value
         func current() -> Bool { !Task.isCancelled && version == apiVersion }
-        guard current() else { return }
+        guard current() else { return false }
+        let seen = chatSeenUpTo
+        var added = false, newest: Date?, before: String?, cursors: Set<String> = []
         do {
-            let history = try await chatHistory(from: api)
-            guard current() else { return }
-            // Chat sends keep their own local IDs; don't import duplicate copies of those turns.
-            for message in history where message.role == .june && message.id.hasPrefix("msg_checkin_") {
-                insertCheckIn(message)
+            for _ in 0..<Self.mostRefreshPages {
+                let history = try await chatHistory(from: api, before: before)
+                guard current() else { return added }
+                newest = newest ?? history.last?.createdAt
+                // Chat sends keep their own local IDs; don't import duplicate copies of those turns.
+                for message in history where message.role == .june && Self.ownMessagePrefixes.contains(where: message.id.hasPrefix) {
+                    added = insertOwn(message) || added
+                }
+                // Older pages only back to what was seen already, by server ids (never a local one).
+                guard let seen, history.count >= Self.chatPage, let oldest = history.first, oldest.createdAt > seen,
+                      cursors.insert(oldest.id).inserted else { break }
+                before = oldest.id
             }
+            if let newest, newest > (chatSeenUpTo ?? .distantPast) { chatSeenUpTo = newest }
         } catch { if current() { fail(error) } }
+        return added
     }
 
-    private func insertCheckIn(_ checkIn: Message) {
-        guard !messages.contains(where: { $0.id == checkIn.id }) else { return }
-        let index = messages.firstIndex { $0.createdAt > checkIn.createdAt } ?? messages.endIndex
-        messages.insert(checkIn, at: index)
+    @discardableResult
+    private func insertOwn(_ message: Message) -> Bool {
+        guard !messages.contains(where: { $0.id == message.id }) else { return false }
+        let index = messages.firstIndex { $0.createdAt > message.createdAt } ?? messages.endIndex
+        messages.insert(message, at: index)
+        return true
+    }
+
+    /// How long to wait before each look, after a card from chat is answered or the browser is handed back.
+    static var listenSteps: [Duration] = [1, 2, 3, 5, 8, 13, 21, 34, 55].map { .seconds($0) }
+    @ObservationIgnored private var listening: Task<Void, Never>?
+
+    /// June says how it went by herself a few seconds after you answer a card or hand the browser back, and
+    /// the server doesn't push chat messages: look a few times, a little longer apart each time, until she has.
+    func listenForJune() {
+        listening?.cancel()
+        let version = apiVersion
+        listening = Task {
+            for step in Self.listenSteps {
+                do { try await Task.sleep(for: step) } catch { return }
+                guard version == apiVersion else { return }
+                if await refreshChat() { return }
+            }
+        }
+    }
+
+    /// A card changed to done, failed or denied. If the chat showed it, June will say something about it.
+    func cardAnswered(_ id: String) {
+        if messages.contains(where: { $0.proposals?.contains { $0.id == id } == true }) { listenForJune() }
     }
 
     private func loadCheckIn(_ id: String, cardDate: Date?) {
@@ -654,7 +755,7 @@ final class AppStore {
                     guard current() else { return }
                     if messages.contains(where: { $0.id == id }) { break }
                     if let checkIn = history.first(where: { $0.id == id && $0.role == .june }) {
-                        insertCheckIn(checkIn)
+                        insertOwn(checkIn)
                         break
                     }
                     guard let oldest = history.first, oldest.createdAt >= earliest,
@@ -742,7 +843,7 @@ final class AppStore {
                 case .tool(let summary): update { $0.tools.append(.init(summary: summary)) }
                 case .skill(let name, let kind): update { $0.skills.append(.init(name: name, event: kind)) }
                 case .proposal(let proposal): update { $0.proposals = ($0.proposals ?? []) + [proposal] }
-                case .consent(let consent): pendingConsent = consent
+                case .consent(let consent): consentAuthMessage = nil; pendingConsent = consent
                 case .done(let final):
                     if let i = messages.firstIndex(where: { $0.id == pending }) { messages[i] = final }
                 case .error(_, let message):
@@ -767,9 +868,20 @@ final class AppStore {
 
     /// Answers the cloud question from the chat stream; the stream carries on with the answer.
     func answerConsent(allow: Bool, remember: Bool = false) {
-        guard let consent = pendingConsent, let api else { return }
-        pendingConsent = nil
+        guard let consent = pendingConsent, let api, !confirmingConsent else { return }
+        consentAuthMessage = nil
         Task {
+            // "Always for this" is a standing rule, so it asks for Face ID first. A one-time answer is a tap in chat.
+            if allow, remember {
+                confirmingConsent = true
+                let result = await DeviceAuth.confirm("Always send this to the cloud")
+                confirmingConsent = false
+                guard result == .confirmed else {
+                    consentAuthMessage = result.message
+                    return   // the question stays up
+                }
+            }
+            pendingConsent = nil
             do { try await api.answerConsent(id: consent.id, allow: allow, remember: remember) }
             catch { fail(error) }
         }
