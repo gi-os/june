@@ -2864,7 +2864,9 @@ class State:
                 if self._tightened(answering, was):
                     return False, "Your privacy settings changed, so this didn't run."
                 ok, said = await run(proposal.id)
-                self._carry_on(asked, fetched=said[:MOST_CARRY_ON], brain=answering, was=was, who=who)
+                # What came back as a direct read would hand it on: the runtime already cut it (20,000 characters, and
+                # it says so), and it is fenced whole, so a second cut here would drop its end and say nothing.
+                self._carry_on(asked, fetched=said, brain=answering, was=was, who=who)
                 return ok, "Done." if ok else said
 
             self.proposals.add(
