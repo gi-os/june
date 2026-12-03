@@ -321,7 +321,7 @@ class Checker:
     def green(self):
         code, out = run(
             "gh", "run", "list", "--branch", "main", "--commit", self.head(), "--limit", "50",
-            "--json", "databaseId,workflowName,status,conclusion",
+            "--json", "databaseId,attempt,workflowName,status,conclusion",
         )
         if code != 0:
             return self.report(WARN, "could not read CI results with gh; check the Actions page for this commit yourself")
@@ -336,6 +336,11 @@ class Checker:
             if r["status"] == "completed" and r["conclusion"] in GREEN:
                 continue
             jobs = self.jobs(r) if r["workflowName"] == "CI" else []
+            newest = max((job.get("run_attempt", 1) for job in jobs), default=0)
+            if jobs and r["status"] != "completed" and r.get("attempt", newest) > newest:
+                # a rerun that hasn't listed its jobs yet: the older attempt's results don't count
+                waiting.add(r["workflowName"])
+                continue
             if not jobs:
                 # judge the whole run
                 (waiting if r["status"] != "completed" else broken).add(r["workflowName"])

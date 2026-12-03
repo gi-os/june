@@ -421,6 +421,15 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertFails(self.check(FAKE_GH_OUT=json.dumps(run_), FAKE_GH_JOBS=json.dumps(jobs)),
                          "CI failed on this commit: CI / server")
 
+    def test_a_queued_rerun_doesnt_count_the_last_attempt(self):
+        run_ = [{"databaseId": 10, "attempt": 2, "workflowName": "CI", "status": "queued", "conclusion": ""}]
+        jobs = {"jobs": [
+            {"name": "detect", "status": "completed", "conclusion": "success", "run_attempt": 1},
+            {"name": "server", "status": "completed", "conclusion": "success", "run_attempt": 1},
+        ]}
+        self.assertFails(self.check(FAKE_GH_OUT=json.dumps(run_), FAKE_GH_JOBS=json.dumps(jobs)),
+                         "still running on this commit: CI")
+
     def test_other_workflows_are_judged_whole(self):
         runs = [{"databaseId": 8, "workflowName": "Privacy check", "status": "completed", "conclusion": "failure"}]
         self.assertFails(self.check(FAKE_GH_OUT=json.dumps(runs)), "CI failed on this commit: Privacy check")
