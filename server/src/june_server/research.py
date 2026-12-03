@@ -142,6 +142,19 @@ def tokens_in(value: Any) -> int:
     return len(text) // 4 + 1
 
 
+def said_tokens(message: dict) -> int:
+    """About how many tokens one message or answer is, each part once. A Claude reply carries its own blocks (``RAW``:
+    its text, tool calls and thinking) beside the same text and calls made plain: what goes back to Claude is the
+    blocks, so they are what counts."""
+    if RAW in message:
+        return tokens_in(message[RAW])
+    return tokens_in({key: value for key, value in message.items() if key in ("role", "content", "tool_calls", "tool_call_id")})
+
+
+def prompt_tokens(messages: list[dict]) -> int:
+    return sum(said_tokens(message) for message in messages)
+
+
 # --- the question ---------------------------------------------------------------------------------
 
 _SENTENCES = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -490,7 +503,7 @@ class Research:
             state.check()
             if state.out_of_time():
                 break
-            cost = tokens_in(messages)
+            cost = prompt_tokens(messages)
             if state.tokens + cost > state.budget.tokens * 0.85:  # the rest is kept for the write-up
                 state.stopped = "Stopped at the token limit, and wrote up what it had."
                 break
@@ -501,7 +514,7 @@ class Research:
             except TimeoutError:
                 state.stopped = "Stopped at the time limit, and wrote up what it had."
                 break
-            state.tokens += cost + tokens_in(answer)  # its thinking too, where the model sends it back
+            state.tokens += cost + said_tokens(answer)  # its thinking too, where the model sends it back
             calls = answer.get("tool_calls") or []
             if not calls:
                 draft = str(answer.get("content") or "")
@@ -527,7 +540,7 @@ class Research:
             return None
         note = (state.stopped or "That's all the reading this run may do.") + " Write the report now from the pages you read, citing them as [n]."
         messages = [*messages, {"role": "user", "content": note}]
-        cost = tokens_in(messages)
+        cost = prompt_tokens(messages)
         if state.tokens + cost + 100 > state.budget.tokens or self.gate.paused or state.left() <= 1:
             return None
         state.check()
@@ -538,7 +551,7 @@ class Research:
         except (TimeoutError, Exception) as problem:  # the reading is still worth something: the pages it read come back
             log.info("research write-up failed: %s", type(problem).__name__)
             return None
-        state.tokens += cost + tokens_in(answer)
+        state.tokens += cost + said_tokens(answer)
         return str(answer.get("content") or "")
 
     async def _tool(self, state: _Run, call: dict) -> str:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 from urllib.parse import quote
 
@@ -492,6 +493,55 @@ def test_a_page_is_read_in_a_room_of_its_own_through_the_gate_with_no_cookies(tm
     assert [(entry["target"], entry["detail"], entry["verdict"]) for entry in fetched] == [
         ("pages.example:80/a", "a research task", "allow"), ("pages.example:80/b", "a research task", "allow"),
     ]
+
+
+MUTE = "import time; time.sleep(61.25)"  # a marker no other program uses
+
+
+class Mute(Fake):
+    """A room whose runner starts and never says hello."""
+
+    def start_command(self) -> list[str]:
+        return [sys.executable, "-c", MUTE]
+
+
+def mute_rooms() -> list[str]:
+    import subprocess
+
+    listed = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True).stdout
+    return [line for line in listed.splitlines() if MUTE in line]
+
+
+def test_a_read_that_times_out_while_its_room_starts_leaves_nothing_running(tmp_path):
+    settings = Settings(server=ServerSettings(data_dir=tmp_path / "data"), sample_delay=0)
+    rooms = Rooms(settings, Gate(Sentinel(settings.server.data_dir)), backend=Mute(tmp_path / "rooms"), mode="auto")
+    reader = RoomReader(rooms, "research-0009", {"agent": "research", "task": "task_0009"})
+
+    async def scenario():
+        try:
+            reading = asyncio.ensure_future(reader.read("https://pages.example/a"))
+            for _ in range(100):  # until the room's program is running
+                if mute_rooms():
+                    break
+                await asyncio.sleep(0.05)
+            spawned = bool(mute_rooms())
+            reading.cancel()  # the run's time for reading ran out while the room was starting
+            await asyncio.gather(reading, return_exceptions=True)
+            await reader.close()
+            return spawned
+        finally:
+            await rooms.stop()
+
+    assert asyncio.run(asyncio.wait_for(scenario(), 60))  # it did start
+    assert mute_rooms() == []  # and nothing of it is left
+
+
+def test_a_claude_reply_is_counted_once():
+    blocks = [{"type": "thinking", "thinking": "t" * 400}, {"type": "text", "text": "x" * 400}]
+    answer = {"role": "assistant", "content": "x" * 400, "tool_calls": [], research_module.RAW: blocks}
+    assert research_module.said_tokens(answer) == research_module.tokens_in(blocks)  # the text once, thinking included
+    plain = {"role": "assistant", "content": "x" * 400}
+    assert research_module.prompt_tokens([plain, answer]) == research_module.said_tokens(plain) + research_module.tokens_in(blocks)
 
 
 def test_what_a_room_says_is_checked_before_it_is_used():
