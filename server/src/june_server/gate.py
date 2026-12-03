@@ -70,6 +70,7 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "browser_sign_in": ("browser.signin",),
     "browser_pay": ("browser.checkout",),
     "browser_ask_for_help": ("owner.ask",),
+    "what_i_can_do": ("memory.read",),  # her own setup: a read, so a policy file that can't be read stops it too
     # agent_tools.py: what the server already holds, and things for later.
     "search_messages": ("mail.read", "messages.read"),
     "read_message": ("mail.read", "messages.read"),
@@ -386,6 +387,13 @@ def reminder_ticked(tools, item: dict) -> Hand:
 def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     """One of the agent tools (mail, calendar, drafts, things for later). Returns (what to tell the model, line)."""
     return Hand(name, lambda: tools.run(name, arguments, turn))
+
+
+def app_call(runtime, record, manifest, account: str, tool, arguments: dict) -> Hand:
+    """One of an app's tools, in its room (``app_packages/runtime.py``). Returns (what came back, whether it failed)."""
+    return Hand(
+        "use an app's tool", lambda: runtime.call_tool(record, manifest, account, tool, arguments), lambda sent: "failed" if sent[1] else "ok"
+    )
 
 
 def push(apns, token: str, environment: str, payload: dict | Callable[[], dict], **how) -> Hand:

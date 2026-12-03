@@ -863,6 +863,19 @@ def test_claude_cant_use_a_connector_kept_home_even_when_it_asks_for_it(real_set
         client.__exit__(None, None, None)
 
 
+def test_what_i_can_do_doesnt_list_a_connector_kept_home_for_claude(real_settings, acme, fake_claude):
+    client = claude_server(real_settings, acme)
+    try:
+        sign_in(client, acme)
+        keep_home(client, ACME)
+        fake_claude.replies += [tool_call("what_i_can_do"), "ok"]
+        send(client, text="what can you do for me?")
+        handed = json.dumps(fake_claude.calls[-1].body["messages"])
+        assert "mcp__con_acme__" not in handed and "search_pages" not in handed  # its tools are not named to Claude either
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_a_change_you_approved_doesnt_run_if_you_then_keep_the_connector_home(real_settings, acme, fake_claude):
     client = claude_server(real_settings, acme)
     try:
@@ -950,10 +963,12 @@ def test_an_approved_change_doesnt_run_on_another_sign_in(june, acme, fake_model
     card = proposal_of(send(june, text="add a trip page", agent="local"))
     june.delete(f"/v1/sources/{ACME}")  # signed out, and in again (it could be another account)
     sign_in(june, acme)
+    fake_model.replies.append("that one didn't go through")  # what June says when she carries on after the failed card
     decide(june, card, "approve")
     until(lambda: june.get(f"/v1/proposals/{card['id']}").json()["status"] == "failed")
     assert acme.calls == []
     assert "signed in again" in june.get(f"/v1/proposals/{card['id']}").json()["result"]
+    until(lambda: not june.app.state.june._carrying)  # her carry-on turn is over, so it can't take the replies queued next
     # A new ask on the new sign-in works as usual.
     fake_model.replies += [call(tool("create_page"), title="Trip"), "asked"]
     again = proposal_of(send(june, text="add a trip page", agent="local"))
@@ -1456,3 +1471,29 @@ def test_a_sign_in_has_an_id_that_a_refresh_does_not_change(tmp_path):
     assert tokens.sign_in_id() not in (None, first)
     tokens.clear()
     assert tokens.sign_in_id() is None
+
+
+def test_what_june_did_offers_no_undo_for_a_connection_that_is_gone(june, acme):
+    sign_in(june, acme)
+    item = undo_of(june)
+    assert item["undo"]["label"] == "Disconnect"
+    assert june.delete(f"/v1/sources/{ACME}").status_code == 204
+    assert "undo" not in undo_of(june)  # a fresh page: it can't be taken back, so there is no button to press
+    fails(june.post(f"/v1/activity/{item['id']}/undo", json={}), 409, "conflict")  # and a stale tap still does nothing
+    sign_in(june, acme)  # another sign-in
+    old, new = [i for i in what_june_did(june) if i["title"] == "Connected Acme"][::-1]
+    assert "undo" not in old and new["undo"]["label"] == "Disconnect"  # only the one that is on now
+
+
+def test_a_sign_in_again_after_the_service_turned_it_down_has_an_undo_of_its_own(june, acme):
+    sign_in(june, acme)
+    first = undo_of(june)
+    acme.sign_out_everyone()  # revoked at the service
+    june.portal.call(lambda: june.app.state.june.connectors.items[ACME].link().tools())
+    sign_in(june, acme)  # approved before, so there is no new card to approve
+    again = undo_of(june, "Signed in to Acme again")
+    assert (again["kind"], again["undo"]["label"]) == ("connected", "Disconnect")
+    assert "undo" not in undo_of(june)  # the first connection's entry: that sign-in is gone
+    assert ok(june.post(f"/v1/activity/{again['id']}/undo", json={}), contract.ACTIVITY)["undone_at"]
+    assert source(june)["status"] == "off"
+    assert first["id"] != again["id"]

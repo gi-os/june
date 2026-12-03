@@ -110,10 +110,18 @@ struct TodayView: View {
     }
 }
 
+private extension View {
+    /// Names a button for the UI tests. Buttons without a name keep being found by their label.
+    @ViewBuilder func optionalIdentifier(_ id: String?) -> some View {
+        if let id { accessibilityIdentifier(id) } else { self }
+    }
+}
+
 struct TodayCardView: View {
     @Environment(AppStore.self) private var store
     @Environment(LiveCardsStore.self) private var live
     @Environment(ActionsStore.self) private var actions
+    @Environment(ThreadsStore.self) private var threads
     let card: Card
     var openMoney: () -> Void = {}
     @State private var viewing: ImageRef?
@@ -158,6 +166,8 @@ struct TodayCardView: View {
                 }
                 .padding(.top, 6)
 
+                if let stream = card.stream { StreamNote(stream: stream, sources: card.sources).padding(.top, 8) }
+
                 if let view = card.view {
                     CardViewContent(card: card, view: view, busy: live.busy.contains(card.id), run: run, openMoney: openMoney)
                         .padding(.top, 10)
@@ -166,14 +176,19 @@ struct TodayCardView: View {
                 HStack(alignment: .top, spacing: 4) {
                     FlowLayout(spacing: 8) {
                         ForEach(buttonActions) { action in
-                            Button(action.label) { run(action) }
-                                .buttonStyle(PillButtonStyle(fill: action.kind == .approve ? .ink : .paper,
-                                                             foreground: action.kind == .approve ? .cream : .ink,
-                                                             height: 44))
-                                .disabled(live.busy.contains(card.id))
+                            Button { run(action) } label: {
+                                // Done on a reminder is the card's main action.
+                                if isDone(action) { Label(action.label, systemImage: "checkmark") } else { Text(action.label) }
+                            }
+                            .buttonStyle(PillButtonStyle(fill: action.kind == .approve || isDone(action) ? .ink : .paper,
+                                                         foreground: action.kind == .approve || isDone(action) ? .cream : .ink,
+                                                         height: 44))
+                            .optionalIdentifier(isDone(action) ? "cardDone_\(card.id)" : nil)
+                            .disabled(live.busy.contains(card.id))
                         }
                     }
                     Spacer(minLength: 0)
+                    askButton
                     ratingButton(.up, current: rating)
                     ratingButton(.down, current: rating)
                 }
@@ -221,13 +236,38 @@ struct TodayCardView: View {
         }
     }
 
+    private func isDone(_ action: Action) -> Bool { card.kind == .reminder && action.kind == .server }
+
     /// Media controls draw inside the media view; every other usable action is a button here.
     /// Once the proposal is decided, its review button goes away.
     private var buttonActions: [Action] {
         var list = card.usableActions
+        if let stream = card.stream { list = StreamNote.actions(list, stream: stream) }
         if case .media = card.view { list = list.filter { $0.kind != .server } }
         if let status = proposal?.status, status != .waiting { list = list.filter { $0.kind != .approve } }
         return list
+    }
+
+    /// "Ask about this card" opens a side thread that starts from the card (contract 0.11). A card that has one opens it.
+    @ViewBuilder private var askButton: some View {
+        if threads.available == true {
+            let known = card.threadId ?? threads.existing(.card, card.id)
+            Button {
+                Task {
+                    if let known, let thread = threads.threads.first(where: { $0.id == known }) { threads.show(thread) }
+                    else { await threads.start(.card, id: card.id, title: card.title) }
+                }
+            } label: {
+                Image(systemName: known == nil ? "text.bubble" : "text.bubble.fill")
+                    .font(.system(size: 17))
+                    .foregroundStyle(Color.ink2)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(known == nil ? "Ask about this card" : "Open the thread about this card")
+            .accessibilityIdentifier("askAbout-\(card.id)")
+        }
     }
 
     private func ratingButton(_ value: Rating, current: Rating?) -> some View {
@@ -247,5 +287,48 @@ struct TodayCardView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(up ? "Useful" : "Not useful")
         .accessibilityAddTraits(on ? [.isSelected] : [])
+    }
+}
+
+/// What a stream card rests on, or that June couldn't check it, and whether you kept it (contract 0.11, The stream).
+struct StreamNote: View {
+    let stream: StreamInfo
+    let sources: [SourceRef]
+
+    var body: some View {
+        let text = Self.text(stream, sources: sources)
+        HStack(spacing: 6) {
+            Image(systemName: stream.isChecked ? "checkmark.circle" : "exclamationmark.circle").accessibilityHidden(true)
+            Text(text)
+        }
+        .font(.caption)
+        .foregroundStyle(stream.isChecked ? Color.ink3 : Color.ochreText)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("streamNote")
+    }
+
+    /// "Couldn't check this", or "Based on Mail and Calendar". A kept card says so, and a note from an app names the app.
+    static func text(_ stream: StreamInfo, sources: [SourceRef]) -> String {
+        var parts: [String] = []
+        if let app = stream.app { parts.append("From \(app.title)") }
+        if !stream.isChecked {
+            parts.append("Couldn't check this")
+        } else if !sources.isEmpty {
+            let names = sources.prefix(3).map(\.title)
+            let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+            parts.append("Based on \(list)")
+        }
+        if stream.isKept { parts.append("Kept") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The buttons to draw. A card June couldn't check offers only Keep and Not now, and nothing acts on it. A kept card drops Keep.
+    static func actions(_ list: [Action], stream: StreamInfo) -> [Action] {
+        var out = list
+        if !stream.isChecked { out = out.filter { $0.id == StreamAction.keep || $0.id == StreamAction.notNow } }
+        if stream.isKept { out = out.filter { $0.id != StreamAction.keep } }
+        // Keep and Not now come last, in that order, whatever the server sent first.
+        let choices = [StreamAction.keep, StreamAction.notNow]
+        return out.filter { !choices.contains($0.id) } + choices.compactMap { id in out.first { $0.id == id } }
     }
 }
