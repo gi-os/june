@@ -728,8 +728,6 @@ class State:
         offered it on a card in the chat (added to ``cards``), or asked in a Desk task. Nothing is filed until they say yes,
         and what they say yes to is what is filed: an edit of the draft, a save by hand or taking the draft away withdraws the
         card (``Drafts.offer_save``)."""
-        if self.drafts.saving(draft.id) is not None:
-            return draft, "A card for saving it is already waiting for them in this chat. Don't ask again."
         card_id = f"prop_keep_{secrets.token_hex(6)}"
         to = draft.to or []  # what the card shows
 

@@ -252,12 +252,13 @@ def test_a_card_that_is_turned_down_files_nothing(home, box):
     assert box.filed == [] and june(home).drafts.all()[-1].saved is None and not saves(home)
 
 
-def test_asking_again_while_a_card_waits_does_not_make_a_second_card(home, box):
+def test_asking_again_withdraws_the_card_before_it_so_one_card_waits(home, box):
     _, _, _, first = draft_and_save(home, dict(OUTSIDE))
-    said, _, _, second = line_of(home, june(home), "draft", dict(OUTSIDE), id=the_draft(home), text=FIRST, save_to_mail=True)
-    assert second is None and "already waiting" in said
+    _, _, _, second = line_of(home, june(home), "draft", dict(OUTSIDE), id=the_draft(home), text=SECOND, save_to_mail=True)
     waiting = [p for p in june(home).proposals.all("waiting") if p.title == "Save a draft in your Drafts folder"]
-    assert [p.id for p in waiting] == [first.id]
+    assert [p.id for p in waiting] == [second.id]
+    assert home.get(f"/v1/proposals/{first.id}").json()["status"] == "expired"  # the words it showed are not the draft's now
+    assert {d.label: d.value for d in second.details}["Draft"] == SECOND
 
 
 def test_a_draft_changed_while_the_card_waits_is_not_saved_with_other_words_than_the_card_showed(home, box):
@@ -280,7 +281,7 @@ def test_taking_the_draft_away_withdraws_the_card_and_a_draft_with_a_card_is_not
     _, _, _, card = draft_and_save(home, dict(OUTSIDE))
     draft_id = the_draft(home)
     for number in range(80):
-        june(home).drafts.create("email", [DANA], f"Later {number}", "x")
+        june(home).drafts.create("email", ["Dana Reyes"], f"Later {number}", "x")
     assert june(home).drafts.get(draft_id) is not None  # a card is waiting for it
     ok(undo(home, entry(home, "Drafted an email")), contract.ACTIVITY)  # Remove, on the entry that made it
     assert home.get(f"/v1/proposals/{card.id}").json()["status"] == "expired" and box.filed == []
