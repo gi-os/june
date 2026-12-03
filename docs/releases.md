@@ -52,7 +52,7 @@ It reads the repository and prints one line per check. It never tags, never push
 | `tools/check-fixtures` passes | The sample responses still match the contract. |
 | `tools/privacy-check` is clean since the last release | The repository is public. |
 | The injection suite passes (`server/tests/injection`; some cases are marked as known gaps and don't fail the run) | The agent can't be talked into things by what it reads. |
-| CI is green on this commit | Needs the `gh` command; without it the line is a warning and you look at the Actions page yourself. |
+| CI is green on this commit: every workflow, and every job of CI except the iPhone ones (`ios`, `ios-ui`), which only warn | A release is what the home server installs, and it doesn't install the app; the iPhone jobs wait for GitHub's few macOS machines. Needs the `gh` command; without it the line is a warning and you look at the Actions page yourself. |
 
 Options: `--offline` compares with your last `git fetch` instead of asking GitHub, and `--privacy-since REV` sets where the privacy scan starts.
 
