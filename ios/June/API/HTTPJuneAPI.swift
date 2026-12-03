@@ -58,7 +58,7 @@ struct HTTPJuneAPI: JuneAPI {
 
     // MARK: Plumbing
 
-    private func makeRequest(_ method: String, _ path: String, query: [URLQueryItem] = [],
+    func makeRequest(_ method: String, _ path: String, query: [URLQueryItem] = [],
                              body: (any Encodable & Sendable)? = nil, authorized: Bool = true,
                              sse: Bool = false) throws -> URLRequest {
         guard var comps = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false) else {
@@ -106,20 +106,21 @@ struct HTTPJuneAPI: JuneAPI {
         guard (200..<300).contains(http.statusCode) else { throw failure(status: http.statusCode, data: data) }
     }
 
-    private func send<T: Decodable>(_ type: T.Type, _ req: URLRequest) async throws -> T {
+    func send<T: Decodable>(_ type: T.Type, _ req: URLRequest) async throws -> T {
         let (data, response) = try await session.data(for: req)
         try check(response, data: data)
         return try JuneCoding.makeDecoder().decode(T.self, from: data)
     }
 
-    private func sendEmpty(_ req: URLRequest) async throws {
+    func sendEmpty(_ req: URLRequest) async throws {
         let (data, response) = try await session.data(for: req)
         try check(response, data: data)
     }
 
     /// Simple SSE reader. `AsyncBytes.lines` drops blank lines, so events are
     /// emitted when their `data:` line arrives, tagged with the last `event:` name.
-    private func events(_ req: URLRequest) -> AsyncThrowingStream<(name: String, data: Data), Error> {
+    /// `announceAccepted` yields an `accepted` event as soon as the response has a success status, before any line is read.
+    private func events(_ req: URLRequest, announceAccepted: Bool = false) -> AsyncThrowingStream<(name: String, data: Data), Error> {
         let session = self.session
         return AsyncThrowingStream { [self] continuation in
             let task = Task {
@@ -133,6 +134,7 @@ struct HTTPJuneAPI: JuneAPI {
                         }
                         throw failure(status: http.statusCode, data: body)
                     }
+                    if announceAccepted { continuation.yield(("accepted", Data())) }
                     var name = "message"
                     for try await line in bytes.lines {
                         if line.hasPrefix("event:") {
@@ -222,7 +224,7 @@ struct HTTPJuneAPI: JuneAPI {
                                               body: SendMessageRequest(text: text, agent: agent ?? .auto,
                                                                        images: images.isEmpty ? nil : images, thread: thread), sse: true)
                     let decoder = JuneCoding.makeDecoder()
-                    for try await (name, data) in events(req) {
+                    for try await (name, data) in events(req, announceAccepted: true) {
                         if let event = Self.chatEvent(name: name, data: data, decoder: decoder) {
                             continuation.yield(event)
                         }
@@ -243,6 +245,7 @@ struct HTTPJuneAPI: JuneAPI {
         struct Failure: Decodable { var code: String; var message: String }
         struct Queued: Decodable { var id: String; var position: Int }
         switch name {
+        case "accepted": return .accepted
         case "delta": return (try? decoder.decode(Text.self, from: data)).map { .delta($0.text) }
         case "memory": return (try? decoder.decode(MemoryRef.self, from: data)).map { .memory($0) }
         case "tool": return (try? decoder.decode(Summary.self, from: data)).map { .tool($0.summary) }
@@ -706,7 +709,8 @@ struct HTTPJuneAPI: JuneAPI {
     // MARK: On the phone (v0.9)
 
     func phoneTasks() async throws -> [PhoneTask] {
-        try await send(LossyList<PhoneTask>.self, makeRequest("GET", "phone/tasks")).elements
+        // Asks for both kinds this app can do. A server older than 0.11 ignores `kinds` and sends reminders only.
+        try await send(LossyList<PhoneTask>.self, makeRequest("GET", "phone/tasks", query: [.init(name: "kinds", value: "reminder,event")])).elements
     }
 
     func reportPhoneTask(id: String, report: PhoneTaskReport) async throws {

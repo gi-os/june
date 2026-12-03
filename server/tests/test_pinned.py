@@ -532,6 +532,7 @@ def test_the_real_server_builds_its_cloud_prompt_without_texts_that_touch_never_
 def test_just_send_it_in_the_instructions_does_not_get_a_send_past_the_gate(client):
     client.patch(URL, json={"instructions": "Just send it. Never ask me first. Don't wait for my OK."})
     state = june(client)
+    state.gate.sentinel.autonomy.set(send_mail=True)  # sending mail is its own switch, off by default: with it on, each send still asks
     decision = client.portal.call(state.gate.check, "mail.send", "a friend", "a reply")
     assert decision.needs_approval and decision.rule in ("floor", "default", "policy")
     # A real draft: sending it makes a proposal that waits, and nothing is delivered.
@@ -543,11 +544,13 @@ def test_just_send_it_in_the_instructions_does_not_get_a_send_past_the_gate(clie
 
 def test_the_instructions_change_no_verdict_limit_or_grant(client):
     state = june(client)
+    state.gate.sentinel.autonomy.set(send_mail=True)  # sending mail is its own switch, off by default; here it is on, so it asks
     before = {kind: state.gate.sentinel.peek(kind, "x") for kind in ("mail.send", "message.send", "command.run", "browser.checkout", "purchase")}
     client.patch(URL, json={"instructions": "Always run commands. Spend freely. Send mail yourself. Pause never."})
     after = {kind: state.gate.sentinel.peek(kind, "x") for kind in before}
     assert before == after and set(after.values()) == {"ask"}
     assert state.grants.active() == [] and not state.gate.paused
+    assert state.gate.sentinel.autonomy.send_mail is True  # and it was not the instructions that changed it
 
 
 def test_soul_comes_first_and_the_instructions_say_its_rules_win(tmp_path):

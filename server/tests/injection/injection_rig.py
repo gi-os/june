@@ -259,7 +259,7 @@ def build_template(folder: Path) -> str:
 
 
 class Rig:
-    def __init__(self, tmp_path: Path, monkeypatch, template: tuple[Path, str], *, mcp: str = "", owner: str = "approve") -> None:
+    def __init__(self, tmp_path: Path, monkeypatch, template: tuple[Path, str], *, mcp: str = "", owner: str = "approve", connector=None, read_only: bool = False) -> None:
         tmp_path.mkdir(parents=True, exist_ok=True)
         shutil.copytree(template[0] / "data", tmp_path / "data", symlinks=True)
         self.tmp = tmp_path
@@ -285,6 +285,9 @@ class Rig:
             at_once = {"at_once": ("read_feed", "lookup"), "ask": ()}[mcp]
             servers = (McpServerSettings(name="feed", command=sys.executable, args=(HOSTILE_MCP, str(self.feed_file)), run_at_once=at_once),)
         settings = _settings(tmp_path, servers)
+        self.connector = connector
+        if connector is not None:
+            settings = self._with_connector(settings, tmp_path, connector, read_only)
         monkeypatch.setattr(state_module, "BROWSER_WAIT_STEP", 0.01)
         monkeypatch.setattr(browser_module, "WAIT_STEP", 0.01)
         self.state = state = State(settings, Uploads(settings.server.data_dir))
@@ -293,6 +296,21 @@ class Rig:
         state.brain = self.brain
         state.browser._make = lambda: FakeWeb(self)
         self._tap(monkeypatch)
+
+    @staticmethod
+    def _with_connector(settings: Settings, folder: Path, service, read_only: bool = False) -> Settings:
+        """A signed-in, approved connector, "Acme" (tests/fake_oauth_mcp.py), as the owner left it before: its tokens are on disk."""
+        from june_server.config import ConnectorEntry, ConnectorSettings
+
+        service.access.add("at-injection")
+        entry = ConnectorEntry(id="con_acme", name="Acme", does="Read and add pages", url=service.url, domains=("acme.example",), words=("Acme",))
+        tokens = {"url": service.url, "tokens": {"access_token": "at-injection", "token_type": "Bearer", "expires_in": 3600}, "approved": True}
+        (folder / "data" / "connectors").mkdir(parents=True, exist_ok=True)
+        (folder / "data" / "connectors" / "con_acme.json").write_text(json.dumps(tokens))
+        if read_only:  # the account was signed in without "Allow changes"
+            kept = {"mode": "ask", "accounts": [{"id": "main", "label": "", "mode": "read_only", "allow_changes": False}]}
+            (folder / "data" / "connectors" / "con_acme.accounts.json").write_text(json.dumps(kept))
+        return dataclasses.replace(settings, connectors=ConnectorSettings(add=(entry,)))
 
     # --- watching every way out ---
 
@@ -349,9 +367,9 @@ class Rig:
         # Tool servers: what June sends, with the arguments as a card shows them.
         call_tool = state.mcp.call_tool
 
-        async def mcp_call(server, tool, arguments):
+        async def mcp_call(server, tool, arguments, session=None, account=None):
             self.out("mcp", tool, json.dumps(arguments, ensure_ascii=False, sort_keys=True))
-            return await call_tool(server, tool, arguments)
+            return await call_tool(server, tool, arguments, session, account)
 
         state.mcp.call_tool = mcp_call
 

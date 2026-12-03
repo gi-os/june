@@ -76,7 +76,7 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "read_message": ("mail.read", "messages.read"),
     "calendar": ("calendar.read",),
     "draft": ("draft.write",),
-    "remind_me": ("job.create",),
+    "remind_me": ("reminder.write",),  # the Reminders group in Autonomy; schedule_task is Plan work for later (job.create)
     "schedule_task": ("job.create",),
     "scheduled": ("memory.read", "job.cancel"),
     # app_tools.py: the small apps June makes (apps.py). Making, changing and removing one always ask.
@@ -99,7 +99,7 @@ def agent_kind(name: str, args: dict) -> tuple[str, str]:
         cancel = str(args.get("cancel") or "").strip()
         return ("job.cancel", cancel) if cancel else ("memory.read", name)
     if name in ("remind_me", "schedule_task"):
-        return "job.create", str(args.get("title") or args.get("text") or "")[:80]
+        return ("reminder.write" if name == "remind_me" else "job.create"), str(args.get("title") or args.get("text") or "")[:80]
     if name == "add_to_reminders":
         items = args.get("items")
         first = items[0] if isinstance(items, list) and items else ""
@@ -365,6 +365,16 @@ def fill_card(backend, card: dict, origin: str) -> Hand:
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
 
 
+def draft_to_mail(writer, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace=None) -> Hand:
+    """Put an email draft in the owner's Drafts folder (``inbox/drafts_folder.py``). Returns the ``Copy`` that was made."""
+    return Hand("save a draft", lambda: asyncio.to_thread(writer.file_draft, draft_id, to, subject, text, account=account, replace=replace), lambda copy: "ok")
+
+
+def draft_taken_back(writer, copy) -> Hand:
+    """Take a copy June made out of the Drafts folder. Returns ``removed``, ``gone`` or ``changed`` (see ``ImapDrafts.remove_copy``)."""
+    return Hand("remove a draft", lambda: asyncio.to_thread(writer.remove_copy, copy), lambda said: "ok" if said == "removed" else said)
+
+
 def reminders_added(gate, tools, reminders: list[dict]) -> Hand:
     """Add these (already worked out, and shown) to their Reminders app, through the phone. An approval can wait: when it
     runs, each title is checked again, so a rule made meanwhile for any one of them holds the whole batch."""
@@ -396,6 +406,12 @@ def app_call(runtime, record, manifest, account: str, tool, arguments: dict) -> 
     )
 
 
+def app_view(packages, install_id: str, action: str | None = None, values: dict | None = None, *, strict: bool = False) -> Hand:
+    """An installed package's view, in its room (``app_packages/packages.py``, ``look``). Returns its blocks. ``strict``
+    (an action) raises when the run fails, where a plain look keeps the last good view."""
+    return Hand("run an app's view", lambda: packages.look(install_id, action, values, strict=strict))
+
+
 def push(apns, token: str, environment: str, payload: dict | Callable[[], dict], **how) -> Hand:
     """One push to one of the owner's phones, through Apple (``push.Apns.send``). Returns a ``push.Delivery``.
 
@@ -409,9 +425,21 @@ def tick_off(state, item_id: str, card=None) -> Hand:
     return Hand("tick off a reminder", _sync(state.reminder_done, item_id, card))
 
 
-def mcp_call(hub, server: str, tool: str, arguments: dict) -> Hand:
-    """A tool on another tool server, by its own names. Returns (what came back, whether it failed)."""
-    return Hand("call a tool server", lambda: hub.call_tool(server, tool, arguments), lambda sent: "failed" if sent[1] else "ok")
+def sign_in(work) -> Hand:
+    """Starting a connector's sign-in, or checking that the service still lets June in (``Connectors.connect``)."""
+    return Hand("sign in to a service", work)
+
+
+def connect(connector) -> Hand:
+    """Say yes to a service June signed in to (``connectors.Connector.approve``): after this its tools are hers to use."""
+    return Hand("connect a service", connector.approve)
+
+
+def mcp_call(hub, server: str, tool: str, arguments: dict, session: int | None = None, account: str | None = None) -> Hand:
+    """A tool on another tool server, by its own names. Returns (what came back, whether it failed). ``session`` is a
+    connector's sign-in the OK was for: after you sign in again (perhaps as someone else), it doesn't run. ``account`` is
+    the connector's account it is for."""
+    return Hand("call a tool server", lambda: hub.call_tool(server, tool, arguments, session, account), lambda sent: "failed" if sent[1] else "ok")
 
 
 def research(browse: Callable[[], Awaitable[Any]]) -> Hand:

@@ -57,9 +57,9 @@ What is read is treated as untrusted, like a web page: it is given to the model 
 
 ## What stays at home
 
-Only the local model on the GPU box learns from your mail and messages, and no cloud model reads them in the background. In chat, June's tools can open a thread for the model that is answering. At home that is the local model. A cloud model (Claude) gets a source only when it is not in `never_send`, so with the defaults Claude can read mail but never Messages. Add `mail` to `never_send` to keep mail home too.
+Only the local model on the GPU box learns from your mail and messages, and no cloud model reads them in the background. In chat, June's tools can open a thread for the model that is answering. At home that is the local model. A cloud model (Claude) gets a source only when it is not in `never_send`. A new setup keeps both mail and Messages home. A server that was set up before mail joined the default list, or that already has saved privacy settings, keeps its own list: there Claude can read mail but never Messages until you add `mail` to `never_send` (Settings, Privacy).
 
-- `messages` is in `never_send` by default. Mail is too once you add it: Settings, Privacy.
+- `mail` and `messages` are both in `never_send` on a new setup. An older server keeps the list it had, which has `messages` only; add `mail` in Settings, Privacy.
 - Facts carry their source kind, so a cloud path can leave out whatever is in `never_send`. Claude reading June through MCP already does: it doesn't see facts from a source that is in `never_send` (or a page's "no longer true" lines, which don't say where they came from), and a search can't find a page through one.
 
 ## Forget

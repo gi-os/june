@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.9"
+VERSION = "0.11"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -85,7 +85,7 @@ def clock(value, path):
 
 ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "expired", "unavailable",
                # Contract 0.10 (PR 124), served ahead of the doc.
-               "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused")
+               "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused", "switched_off")
 
 
 def code(value, path):
@@ -97,7 +97,7 @@ def size(value, path):
     assert value > 0, f"{path}: expected a size in pixels, got {value!r}"
 
 
-_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|activity|settings/notifications|apps|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+|apps/app_[0-9a-f]{8})$")
+_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|activity|settings/notifications|apps|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+|apps/app_[0-9a-f]{8}|connect/[a-z0-9_]+)$")
 
 
 def action(value, path):
@@ -544,6 +544,14 @@ TASK_EVENTS = {
 
 # --- setup ------------------------------------------------------------------
 
+CONNECTOR_ACCOUNT = {
+    "id": ident,
+    "label": text,
+    "mode": OneOf("read_only", "ask"),
+    "status": OneOf("on", "connecting", "needs_sign_in", "error"),
+    "detail": Opt(text),
+    "token_can_write": Opt(boolean),
+}
 SOURCE = {
     "id": ident,
     "name": text,
@@ -551,8 +559,13 @@ SOURCE = {
     "status": OneOf("off", "connecting", "on", "error"),
     "detail": Opt(text),
     "items": Opt(integer),
-    "kind": Opt(OneOf("meetings")),
+    "kind": Opt(OneOf("meetings", "connector")),
     "space": Opt(OneOf("work")),
+    "suggested": Opt(boolean),
+    "why": Opt(text),
+    "does": Opt(text),
+    "mode": Opt(OneOf("read_only", "ask")),
+    "accounts": Opt([CONNECTOR_ACCOUNT]),
 }
 SETUP = {
     "stage": OneOf("connect", "reading", "review", "done"),
@@ -584,6 +597,8 @@ DRAFT = {
     "text": text,
     "updated_at": iso_time,
     "style_note": Opt(text),
+    "saved": Opt({"folder": text, "at": iso_time}),  # 0.11: a copy is in the Drafts folder
+    "can_send": Opt(boolean),  # 0.11: whether Send works for this draft now
 }
 PRIVACY = {
     "cloud": OneOf("never", "ask", "allowed"),
@@ -672,11 +687,8 @@ def documented_endpoints() -> set[tuple[str, str]]:
     return found
 
 
-# Routes from contract 0.10 (PR 124, docs/contract-0.10) that the server serves before that version of
-# docs/api.md lands. Remove each once the doc lists it.
-AHEAD_OF_DOC = {
-    ("GET", "/devices"), ("PUT", "/devices/keys"), ("DELETE", "/devices/{}"), ("GET", "/proposals/{}/content"),
-}
+# Routes the server serves before docs/api.md lists them. Remove each once the doc lists it.
+AHEAD_OF_DOC: set[tuple[str, str]] = set()
 
 
 def documented_sockets() -> set[str]:
@@ -772,13 +784,47 @@ def blocks(value, path):
         block(item, f"{path}[{index}]")
 
 
-APP_STATUS = OneOf("ready", "suggested")
+# 0.11 adds the last four, and the package fields below (App packages).
+APP_STATUS = OneOf("ready", "suggested", "needs_sign_in", "paused", "withdrawn", "needs_workroom")
+APP_FROM = OneOf("june", "catalog", "outside")
+APP_PARTS = [OneOf("view", "tools", "background", "skill")]
+MODE = OneOf("read_only", "ask")
+
+
+def grant(value, path):
+    """A Grant (0.10): its own routes check its shape; here only that it is one."""
+    assert isinstance(value, dict) and isinstance(value.get("id"), str) and isinstance(value.get("kind"), str), f"{path}: not a grant {value!r}"
+
+
+APP_ACCOUNT = {
+    "id": ident, "kind": ident, "label": text, "mode": MODE, "status": OneOf("on", "connecting", "needs_sign_in", "error"),
+    "detail": Opt(text), "token_can_write": Opt(boolean),
+}
+APP_TOOL = {
+    "name": ident, "does": text, "class": OneOf("read", "change"), "spends": Opt({"payee": text}), "sends_as_you": Opt(boolean),
+    "undo": Opt(ident), "held": Opt(boolean),
+}
+NOTE_LINK = {
+    "id": prefixed("lnk_"), "from": prefixed("app_"), "account": Opt(ident), "to": text, "label": text,
+    "carries_data_out": Opt(boolean), "spends": Opt(boolean), "paused": Opt(boolean), "made_at": iso_time, "proposal_id": prefixed("prop_"),
+}
+APP_ABOUT = {
+    "package_id": text, "publisher": text, "version": text, "from": APP_FROM, "reviewed": Opt(date), "digest": prefixed("sha256:"),
+    "does": text, "parts": APP_PARTS, "license": Opt(text), "source_url": Opt(https), "mode": MODE, "paused": boolean,
+    "paused_by": Opt(OneOf("you", "june")), "paused_why": Opt(text), "notes_muted": boolean,
+    "reads": [{"kind": OneOf("money", "calendar", "reminders", "parcels", "places"), "why": Opt(text)}],
+    "hosts": [{"host": text, "why": text}],
+    "account_kinds": [{"kind": ident, "label": text, "many": Opt(boolean), "sign_in": OneOf("oauth", "key")}],
+    "accounts": [APP_ACCOUNT], "tools": [APP_TOOL], "schedule": Opt(text), "links": [NOTE_LINK], "grants": [grant],
+    "settings": Opt([_FIELD]),
+}
 APP_SUMMARY = {
     "id": prefixed("app_"), "title": text, "pebble": PEBBLE, "status": APP_STATUS, "summary": Opt(text), "why": Opt(text),
     "proposal_id": Opt(prefixed("prop_")), "updated_at": iso_time,
+    "parts": Opt(APP_PARTS), "publisher": Opt(text), "version": Opt(text), "from": Opt(APP_FROM),
 }
 APP_VIEW = {
     "id": prefixed("app_"), "title": text, "pebble": PEBBLE, "status": APP_STATUS, "updated_at": iso_time, "blocks": blocks,
-    "problem": Opt(text), "why": Opt(text), "proposal_id": Opt(prefixed("prop_")),
+    "problem": Opt(text), "why": Opt(text), "proposal_id": Opt(prefixed("prop_")), "about": Opt(APP_ABOUT),
 }
 ACTION_RESULT = {"view": APP_VIEW, "message": Opt(text), "proposal": Opt(PROPOSAL)}

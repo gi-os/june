@@ -32,6 +32,7 @@ EXECUTORS = {
     "call_tool",  # a call to another tool server
     "write_file",  # commands.write_file
     "_go",  # a Hand, carried out
+    "file_draft", "remove_copy",  # the owner's Drafts folder: a copy of a draft put in, and taken out (inbox/drafts_folder.py)
 }
 # Common words count only on these owners: the command runner, the skill store, and State.remember.
 EXECUTOR_METHODS = {
@@ -396,7 +397,7 @@ def test_a_tool_that_runs_at_once_asks_after_a_page(browsing):
     june.mcp = FakeHub()
     sent: list = []
 
-    async def call_tool(server, tool, arguments):
+    async def call_tool(server, tool, arguments, session=None, account=None):
         sent.append(arguments)
         return "found", False
 
@@ -646,10 +647,19 @@ class FakeHub:
     def needs_ok(self, name):
         return False
 
-    async def call_tool(self, server, tool, arguments):
+    def connector(self, server):
+        return False
+
+    def session(self, server):
+        return None
+
+    def shown(self, server):
+        return server
+
+    async def call_tool(self, server, tool, arguments, session=None, account=None):
         return self.answer, False
 
-    async def definitions(self):
+    async def definitions(self, skip=()):
         return []
 
     async def stop(self):

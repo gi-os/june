@@ -23,12 +23,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import clock
+from .connector_catalog import CONNECTOR_ID
 from .errors import ApiError, not_found
 from .models import Privacy, PrivacyPatch, Remembered, Space
 
-# What you can forbid from ever leaving home: the source ids, and money.
+# What you can forbid from ever leaving home: the source ids, and money. A connector's id (con_notion) can go
+# in there too: ``PrivacyStore.categories`` adds the ones this server knows.
 CATEGORIES = ("mail", "calendar", "contacts", "photos", "health", "location", "reminders", "messages", "notes", "money")
-DEFAULT_NEVER_SEND = ["messages", "health", "money", "location"]
+# What a new setup keeps home. Mail joined the list in 0.11: a server that had saved privacy settings, or was set up
+# before it (it already has paired devices), keeps what it had (``LEGACY_NEVER_SEND``), and only a new setup gets this.
+DEFAULT_NEVER_SEND = ["mail", "messages", "health", "money", "location"]
+LEGACY_NEVER_SEND = ["messages", "health", "money", "location"]
 CLOUD_AGENT = "claude"
 
 log = logging.getLogger("june.privacy")
@@ -52,6 +57,10 @@ _TOUCHES = {
 }
 
 
+def _is_connector(category) -> bool:
+    return isinstance(category, str) and bool(CONNECTOR_ID.fullmatch(category))
+
+
 @dataclass
 class Route:
     where: str  # "local", "cloud", or "ask" (cloud, if you say yes)
@@ -61,11 +70,21 @@ class Route:
 
 class PrivacyStore:
     def __init__(
-        self, consent_seconds: float, on_claude: bool = False, path: Path | None = None, spaces_file: Path | None = None
+        self,
+        consent_seconds: float,
+        on_claude: bool = False,
+        path: Path | None = None,
+        spaces_file: Path | None = None,
+        connector_ids: tuple[str, ...] = (),
+        set_up_before: bool = False,
     ) -> None:
+        """``set_up_before``: the server was already in use before mail joined the default never-send list, so with no
+        saved settings it starts from the older default. The choice is saved at once, so it stays what it was."""
         # A server that runs on Claude has no model at home: the cloud is always allowed, and
         # never_send is what keeps things home. There is nothing to ask and nowhere else to go.
         self.on_claude = on_claude
+        self.connector_ids = tuple(connector_ids)  # the connectors this server knows: more than the fixed list can go in never_send
+        self.connector_named: Callable[[str], list[str]] = lambda text: []  # the connector ids a message names
         self.settings = Privacy(cloud="allowed" if on_claude else "ask", never_send=list(DEFAULT_NEVER_SEND), remembered=[])
         self.consent_seconds = consent_seconds
         self._spaces_file = spaces_file  # the spaces' rules, kept across restarts
@@ -78,7 +97,12 @@ class PrivacyStore:
         self._home_remembered: list[dict] = []
         self._lock = threading.RLock()  # requests overlap in threads: a change and its save go in one piece
         if path is not None:
+            fresh = not path.exists()
+            if fresh and set_up_before:
+                self.settings.never_send = list(LEGACY_NEVER_SEND)
             self._load()
+            if fresh:
+                self._keep()  # a new setup's defaults are saved from the first run: a later change to them never moves it
 
     # --- keeping them ---
 
@@ -86,8 +110,9 @@ class PrivacyStore:
         try:
             saved = json.loads(self._path.read_text(encoding="utf-8"))
             never = saved["never_send"]
-            if isinstance(never, list) and all(category in CATEGORIES for category in never):
-                self.settings.never_send = [category for category in CATEGORIES if category in never]
+            if isinstance(never, list) and all(category in CATEGORIES or _is_connector(category) for category in never):
+                # A connector that isn't in the config any more stays in the list: if it comes back, it is still kept home.
+                self.settings.never_send = self._ordered(never)
             if saved.get("cloud") in ("never", "ask", "allowed"):
                 self._home_cloud = saved["cloud"]
             remembered = [Remembered.model_validate(entry) for entry in saved.get("remembered", [])]
@@ -114,6 +139,15 @@ class PrivacyStore:
                 log.warning("Couldn't keep the privacy settings: %s", problem.strerror)
 
     # --- settings ---
+
+    def categories(self) -> tuple[str, ...]:
+        """What can go in never_send: the fixed list, and the connectors this server knows."""
+        return (*CATEGORIES, *self.connector_ids)
+
+    def _ordered(self, never: list[str]) -> list[str]:
+        """The fixed list's order, then the connectors', then any that the config no longer has."""
+        known = self.categories()
+        return [*(category for category in known if category in never), *(category for category in never if category not in known)]
 
     def add_work_space(self, sources: list[str]) -> None:
         """A work meeting service keeps its own rules: no cloud and nothing kept, unless you change them."""
@@ -152,7 +186,8 @@ class PrivacyStore:
                 if not any(space.id == change.id for space in self.settings.spaces or []):
                     raise ApiError(422, "invalid_request", f"spaces: unknown space {change.id}")
             if patch.never_send is not None:
-                unknown = [category for category in patch.never_send if category not in CATEGORIES]
+                # Only what is already in the list may stay without being known (a connector the config dropped).
+                unknown = [c for c in patch.never_send if c not in self.categories() and c not in self.settings.never_send]
                 if unknown:
                     raise ApiError(422, "invalid_request", f"never_send: unknown category {unknown[0]}")
             for change in patch.spaces or []:
@@ -162,7 +197,7 @@ class PrivacyStore:
                 if change.keep_action_items is not None:
                     space.keep_action_items = change.keep_action_items
             if patch.never_send is not None:
-                self.settings.never_send = [category for category in CATEGORIES if category in patch.never_send]
+                self.settings.never_send = self._ordered(patch.never_send)
             if patch.cloud is not None and not self.on_claude and patch.cloud != self.settings.cloud:
                 self.settings.cloud = patch.cloud
                 self.settings.remembered = []  # a new rule replaces every "don't ask again"
@@ -185,7 +220,11 @@ class PrivacyStore:
 
     def touches(self, text: str) -> list[str]:
         """The never-send categories a message is about."""
-        return [category for category in self.settings.never_send if _TOUCHES[category].search(text)]
+        named = set(self.connector_named(text))
+        return [
+            category for category in self.settings.never_send
+            if (category in _TOUCHES and _TOUCHES[category].search(text)) or category in named
+        ]
 
     def kept_spaces(self) -> list[str]:
         """The spaces whose content stays home from a cloud model. A space has a ``cloud`` rule of its own for

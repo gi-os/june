@@ -57,6 +57,17 @@ def test_run_plays_a_catalog_apps_samples(tmp_path):
     assert notes[0]["about"] == ["category:groceries"]
 
 
+def test_the_run_command_plays_a_bundled_example_with_catalog(tmp_path):
+    """``june app run`` takes ``--catalog`` like ``june app check``: a bundled example has the catalog's reserved id
+    and publisher, which an outside package can't use."""
+    countdown = str(CHECKOUT / "apps" / "june.countdown")
+    code, text = said_by(["run", countdown, "view", "--catalog", "--run-here"])
+    assert code == 0, text
+    assert '"blocks"' in text and '"type": "list"' in text
+    code, text = said_by(["run", countdown, "view", "--run-here"])
+    assert code != 0 and '"blocks"' not in text  # as an outside package it is refused
+
+
 def test_run_holds_a_background_part_to_the_real_proxy_rules(tmp_path):
     folder = write_app(tmp_path / "library")
     (folder / "sample").mkdir()
@@ -112,3 +123,54 @@ def test_a_newer_outside_package_handed_in_is_an_update_that_asks(tmp_path):
     install_id, made = play(scenario)
     assert len(made) == 1 and made[0].intent.target == install_id and made[0].title == "Update Library to 1.0.1"
     assert rig.packages.store.get(install_id).version == "1.0.0"
+
+
+BRANCH_MANIFEST = """
+format = 1
+
+[app]
+id = "example.branch-hours"
+name = "Branch Hours"
+version = "1.0.0"
+publisher = "Example Labs"
+does = "Opening hours at your branch"
+pebble = "sage"
+
+[[settings]]
+id = "branch"
+label = "Branch"
+kind = "choice"
+choices = ["Downtown", "Riverside"]
+required = true
+
+[background]
+file = "background.py"
+every = "6h"
+"""
+BRANCH_BACKGROUND = ('import json, sys\nrequest = json.load(sys.stdin)\nbranch = (request.get("settings") or {})["branch"]\n'
+                     'print(json.dumps({"notes": [], "items": [], "cache": {"branch": branch}}))\n')
+
+
+def test_run_gives_a_required_setting_from_the_samples_and_says_when_it_is_missing(tmp_path, monkeypatch):
+    import tempfile
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))  # where the runs make their scratch folders
+    folder = tmp_path / "branch-hours"
+    (folder / "sample").mkdir(parents=True)
+    (folder / "app.toml").write_text(BRANCH_MANIFEST.lstrip())
+    (folder / "background.py").write_text(BRANCH_BACKGROUND)
+    code, text = said_by(["run", str(folder), "background", "--run-here"])
+    assert code != 0 and "put a value for branch in sample/settings.json" in text
+    (folder / "sample" / "settings.json").write_text('{"branch": "Uptown"}')
+    code, text = said_by(["run", str(folder), "background", "--run-here"])
+    assert code != 0 and "sample/settings.json: Pick one of its choices" in text
+    (folder / "sample" / "settings.json").write_text("[]")
+    code, text = said_by(["run", str(folder), "background", "--run-here"])
+    assert code != 0 and "sample/settings.json: settings are names and values" in text
+    assert list(scratch.iterdir()) == []  # a sample that doesn't check leaves nothing behind
+    (folder / "sample" / "settings.json").write_text('{"branch": "Riverside"}')
+    code, text = said_by(["run", str(folder), "background", "--run-here"])
+    assert code == 0 and '"branch": "Riverside"' in text, text
+    assert list(scratch.iterdir()) == []  # a run that worked leaves nothing behind either

@@ -94,6 +94,11 @@ App rooms get their own, which reads inside https:
   what is new. A lower version is refused.
 - **Remove** is `app.remove`. The owner's own delete is the approval. Its rooms stop, its keys are deleted, its grants
   end, and the folder waits in `.removed/` for 7 days.
+- **Through the 0.9 routes.** `GET /apps` lists installed packages beside the apps June made, most recently updated
+  first, each with `parts`, `publisher`, `version` and `from`. `GET /apps/{id}`, `refresh` and `actions` run a
+  package's view as `app.run` (like a 0.9 app, also while June is paused) and answer with `about`. A paused package,
+  one without a view, or one that needs a workroom this server lacks shows its last good view without running; a
+  paused one's actions are `409`. `DELETE /apps/{id}` is the remove above.
 
 ## Modes, pauses and accounts
 
@@ -123,12 +128,11 @@ App rooms get their own, which reads inside https:
   is `<install id>/<tool>@<account id>`. No autonomy group covers them, and only a grant lifts an `ask`.
   `app.change` is tier `tap` with an `undo`, `auth` without; `app.spend` is `auth` with its money argument as the
   cost.
-- **The exit rule.** After outside text, a read whose arguments hold words (3 letters or more) or numbers (2 digits
-  or more) that are neither in the owner's own words in this task nor in what this app and account returned earlier
-  asks first, tier `auth`. Booleans, short numbers and the schema's own `enum` values pass. After 20 reads per app in
-  one task, each one asks. Anything that looks like a secret in the arguments is refused.
-- What a tool returns is outside text: it taints the turn, is fenced as from that app, and its words count as the
-  app's own answers for the exit rule.
+- **The exit rule.** After outside text, every read asks first, tier `auth`, showing its arguments. A free pass for
+  arguments made only of the owner's own words or this app's earlier answers (`from_owner_or_app`) is off: its word
+  test read only some scripts and skipped short words and single digits. Anything that looks like a secret in the
+  arguments is refused.
+- What a tool returns is outside text: it taints the turn and is fenced as from that app.
 - `app.run` gates each background run: a pause stops it. At most 96 runs a day per app.
 
 ## Gate kinds
@@ -184,7 +188,7 @@ server/src/june_server/app_catalog/
 |---|---|
 | `june app new <dir> [--view] [--tools] [--background]` | A package from a template that passes `check`, with `sample/` and an `AGENTS.md` guide for a coding agent (left out of the digest) |
 | `june app check <dir> [--catalog] [--no-run]` | Everything an install checks, plus: secrets in its files (the kind, never the line), addresses in its code that aren't listed hosts, read tools whose names say they change things, and a run of the view and background part on the samples. Prints the install card. 0 only when clean |
-| `june app run <dir> [view\|background\|tool NAME] [--args JSON] [--action ID --values JSON]` | One part on the samples, with the real app proxy: hosts, methods, `requests`, budgets and stand-ins, playing answers from `sample/http.jsonl` over TLS |
+| `june app run <dir> [view\|background\|tool NAME] [--catalog] [--args JSON] [--action ID --values JSON]` | One part on the samples (`--catalog` for a catalog app, as the bundled examples are), with the real app proxy: hosts, methods, `requests`, budgets and stand-ins, playing answers from `sample/http.jsonl` over TLS |
 | `june app install <dir>` | Leaves the package in `<data_dir>/packages/.inbox/`; the running June makes its install card within seconds. Always an outside app |
 | `june app logs <install id> [--part P]` | Each run and call, with the proxy's lines and the app's own error output |
 | `june app import-truffle <file or folder> [--out DIR]` | See below |
@@ -267,12 +271,9 @@ gate.
 - A package's own Python dependencies (`pyproject.toml` with `uv.lock`) aren't installed in its room. Its code may use
   the standard library and what the workroom image has. The image has no `mcp` package yet, so a local tools part
   runs on a back end only once the image gains it.
-- Data kinds: only the names are handed in. `State.app_data` (the 0.9 apps') builds `money`, but isn't handed to
-  `Packages` yet.
+- Data kinds other than `money` are handed in empty. `money` comes from `State.app_data`, the same numbers a 0.9 app
+  and `GET /money` see.
 - The install card's switches (links, settings) as editable proposal details; settings are set with `PATCH` after
   install for now.
 - Re-listing tools every ten minutes to hold changed descriptions: descriptions are pinned at install and checked
   again at each update.
-- `GET /apps`, `GET /apps/{id}` and `DELETE /apps/{id}` for packages: those routes are the 0.9 apps' (`routes/apps.py`)
-  and don't know packages yet. A package's view is at `GET /apps/{id}/about`, and `Packages.summary`, `view` and
-  `remove` are what those routes should call for ids under `packages/`.

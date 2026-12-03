@@ -52,7 +52,7 @@ import sys
 import threading
 import time
 from collections import defaultdict, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from fnmatch import fnmatchcase
@@ -140,9 +140,11 @@ KINDS: dict[str, Kind] = {
     # Words typed into a site's own search box: free, until the turn has read outside text. Then
     # the query is something June composed, and could carry what she knows off to the site.
     "browser.search": Kind("allow", escalate=True, limit=(200, HOUR)),
-    "browser.type": Kind("ask", limit=(200, HOUR)),
-    "browser.submit": Kind("ask", limit=(60, HOUR)),
-    "browser.download": Kind("ask", limit=(20, HOUR)),
+    # Typing, submitting and downloading carry something out or leave something behind: even Just do it (the Forms
+    # group in Autonomy) asks once the turn has read outside text.
+    "browser.type": Kind("ask", escalate=True, limit=(200, HOUR)),
+    "browser.submit": Kind("ask", escalate=True, limit=(60, HOUR)),
+    "browser.download": Kind("ask", escalate=True, limit=(20, HOUR)),
     "browser.upload": Kind("deny", floor="ask"),
     "browser.signin": Kind("ask", floor="ask", limit=(10, HOUR)),
     "browser.checkout": Kind("ask", floor="ask", spends=True, limit=(5, DAY)),
@@ -151,11 +153,17 @@ KINDS: dict[str, Kind] = {
     "payment": Kind("ask", floor="ask", spends=True, limit=(5, DAY)),
     "mail.send": Kind("ask", floor="ask", limit=(20, HOUR)),
     "message.send": Kind("ask", floor="ask", limit=(20, HOUR)),
-    "calendar.write": Kind("ask", limit=(30, HOUR)),
+    "calendar.write": Kind("ask", escalate=True, limit=(30, HOUR)),
+    # Things that stay on the owner's own devices and accounts (groups ``reminders`` and ``mail_filing``).
+    "reminder.write": Kind("allow", also="job.create", limit=(60, HOUR)),  # what a policy file said about job.create (before reminders had their own kind) holds  # the ``remind_me`` tool: agent_tools.py refuses it after outside text itself
+    "mail.file": Kind("ask", limit=(120, HOUR)),
+    # A draft saved in the owner's own Drafts folder: it stays in their account and can be removed. Just do it, but
+    # after outside text (what a mail said to write) it asks.
+    "mail.draft": Kind("allow", escalate=True, limit=(60, HOUR)),
     # The small apps June makes (apps.py). They run in a sandbox with no network, but what they show is the owner's
     # own numbers, and code that ran once is code that stays: making, changing and removing one asks, always.
     "app.read": Kind("allow", reads=True),  # the list of apps, and the code of one
-    "app.write": Kind("ask", floor="ask", limit=(20, HOUR)),  # June makes or changes one of her own apps (not an installed app's tool: that is app.change in 0.11)
+    "app.write": Kind("ask", floor="ask", escalate=True, limit=(20, HOUR)),  # June makes or changes one of her own apps (not an installed app's tool: that is app.change in 0.11)
     "app.remove": Kind("ask", floor="ask", limit=(10, HOUR)),
     # An app June offers on her own (app_suggestions.py): one that ships with the server, shown but not kept until
     # the owner approves it. Not while June is paused, and not more than a few a day.
@@ -169,6 +177,9 @@ KINDS: dict[str, Kind] = {
     # is something she composed, and the tool's server is outside: it asks.
     "mcp.trusted": Kind("allow", escalate=True, limit=(300, HOUR)),
     "mcp.connect": Kind("ask", floor="ask"),
+    # Starting a connector's sign-in, and checking it still lets June in: June reaches the service's own address (discovery,
+    # registering, the page to open). Not while paused. The owner can turn it off for one service with a rule.
+    "mcp.signin": Kind("allow", limit=(30, HOUR)),
     "secret.read": Kind("ask", floor="ask", limit=(20, HOUR)),
     # App packages (contract 0.11, docs/app-packages.md). An app's tools follow its mode and grants, never Just do it.
     # An installed app also uses the 0.9 apps' kinds above: app.read for a tool that reads, app.run for opening it and
@@ -182,6 +193,10 @@ KINDS: dict[str, Kind] = {
     # June may never change her own rules or settings.
     "config.write": Kind("deny", floor="deny"),
     "sentinel.write": Kind("deny", floor="deny"),
+    # What the owner approves on the phone (a looser Autonomy setting, a new device): proposals the server makes,
+    # never an action June can take. Here so that nothing she does can ever be one of these.
+    "policy.change": Kind("deny", floor="deny"),
+    "device.add": Kind("deny", floor="deny"),
 }
 UNKNOWN = Kind("ask", limit=(60, HOUR))
 
@@ -343,6 +358,9 @@ class Sentinel:
         self._config_cap = self._config_amount("daily_spending_cap", cap)
         self._config_per_purchase = self._config_amount("per_purchase_cap", per_purchase)
         self._external_spent = external_spent
+        # The owner's choices per group of actions (autonomy.py), once the server has attached them. Without them
+        # (a bare Sentinel, a test) every kind follows its default and the policy file as before.
+        self.autonomy: Any = None
         self._now = now
         self._monotonic = monotonic
         self._lock = threading.RLock()
@@ -377,13 +395,17 @@ class Sentinel:
     @classmethod
     def from_settings(cls, settings, external_spent: Callable[[], Decimal] | None = None) -> Sentinel:
         """Built from the server's settings: its data folder and the spending caps under ``[actions]``."""
+        from .autonomy import Autonomy  # here, not at the top: autonomy.py reads the kinds above
+
         actions = settings.actions
-        return cls(
+        sentinel = cls(
             settings.server.data_dir,
             cap=actions.daily_spending_cap,
             per_purchase=getattr(actions, "per_purchase_cap", ""),
             external_spent=external_spent,
         )
+        sentinel.autonomy = Autonomy.open(settings.server.data_dir, sentinel, currency=actions.currency)
+        return sentinel
 
     # --- the policy file ---------------------------------------------------------------------
 
@@ -553,6 +575,48 @@ class Sentinel:
                 raise ValueError(f"Could not lift the pause ({problem.__class__.__name__}). Delete {self.pause_path.name} yourself.") from None
             self._append({"ev": "admin", "kind": "resume", "by": clean_text(by, 60)})
 
+    def file_says(self, kind: str) -> Verdict | None:
+        """What the policy file's profile and verdicts say for ``kind`` (not its rules), or None."""
+        with self._lock:
+            self._load_policy()
+            said = PROFILES.get(self._policy.profile, {}).get(kind)
+            return self._policy.verdicts.get(kind, said)  # type: ignore[return-value]
+
+    def drop_from_file(self, kinds: Iterable[str] = (), *, profile: bool = False, caps: Iterable[str] | bool = ()) -> bool:
+        """Take entries out of the policy file, for settings that now hold them (autonomy.py): the verdicts for
+        ``kinds``, a profile, and the amounts named (``per_day``, ``per_purchase``, ``just_do_it``; True for all).
+        Reads the file as it is on disk and changes nothing else. Returns whether anything went. A file that can't
+        be read is left alone (the Sentinel does nothing at all until it is fixed)."""
+        names = {"per_day": "daily_spending_cap", "per_purchase": "per_purchase_cap", "just_do_it": "just_do_it_cap"}
+        drop = set(names) if caps is True else {name for name in (caps or ()) if name in names}
+        went = False
+
+        def edit(current: dict) -> None:
+            nonlocal went
+            verdicts = current.get("verdicts")
+            if isinstance(verdicts, dict):
+                left = {name: said for name, said in verdicts.items() if name not in set(kinds)}
+                if left != verdicts:
+                    went = True
+                    current["verdicts"] = left
+                    if not left:
+                        current.pop("verdicts")
+            if profile and current.pop("profile", None) is not None:
+                went = True
+            for name in drop:
+                if current.pop(names[name], None) is not None:
+                    went = True
+
+        with self._lock:
+            if not self.policy_path.is_file():
+                return False
+            try:
+                self._edit_policy(edit)
+            except ValueError as problem:
+                log.warning("%s", problem)
+                return False
+            return went
+
     def set_verdict(self, kind: str, verdict: str, by: str = "owner") -> None:
         """Set one kind to allow, ask or deny. A floor still applies when it is checked."""
         if verdict not in ORDER:
@@ -611,21 +675,43 @@ class Sentinel:
         verdict, rule = spec.default, "default"
         if kind not in KINDS:
             rule = "unknown"
+        # The owner's choice for the group this kind belongs to (Autonomy). It is the one word on the group: the
+        # policy file below can only make it stricter, never looser, so the two can't disagree about what June may do.
+        chosen = self.autonomy.choice_for(kind) if self.autonomy is not None else None
+        if chosen is not None and chosen != verdict:
+            # A file that can't be read makes the group ask, but that is a fallback, not the owner's word: a step of
+            # theirs (research, a Done tap) must not count it as the asking, and a saved Never may be behind it.
+            verdict, rule = chosen, ("default" if self.autonomy.problem else "setting")
+
+        def say(said: str, how: str) -> None:
+            nonlocal verdict, rule
+            # An entry that says the same as the group still shows as the entry: it is the owner's own word about this
+            # target, and a caller that can't ask (the room proxy) must not take it for the group's general Ask me.
+            if chosen is None or ORDER[said] > ORDER[verdict] or (ORDER[said] == ORDER[verdict] and rule == "setting"):
+                verdict, rule = said, how
+
         if kind in PROFILES.get(policy.profile, {}):
-            verdict, rule = PROFILES[policy.profile][kind], "policy"
+            say(PROFILES[policy.profile][kind], "policy")
         if kind in policy.verdicts:
-            verdict, rule = policy.verdicts[kind], "policy"
+            say(policy.verdicts[kind], "policy")
         for item in policy.rules:
             if (item["kind"] == kind or (item["kind"].endswith(".*") and kind.startswith(item["kind"][:-1]))) and fnmatchcase(target, item["target"]):
-                verdict, rule = item["verdict"], "rule"
+                say(item["verdict"], "rule")
                 break
         if spec.also and (said := self._owner_says(spec.also, target)) and ORDER[said[0]] > ORDER[verdict]:
             verdict, rule = said
+        switched_off = ""
+        if kind == "mail.send" and self.autonomy is not None and not self.autonomy.send_mail:
+            # Sending mail is its own switch, off until the owner turns it on (a policy.change): June sends no mail at all.
+            verdict, rule, switched_off = "deny", "setting", "Sending mail is switched off"
+        if kind == "mcp.trusted" and self.autonomy is not None and self.autonomy.choice_for("mcp.call") == "deny":
+            verdict, rule = "deny", "setting"  # Never for Use connected services stops a tool the config trusts too
         if ORDER[verdict] < ORDER[spec.floor]:
             verdict, rule = spec.floor, "floor"
-        reason = {"default": "", "unknown": "June does not know this kind of action", "policy": "Your settings say so", "rule": "A rule of yours says so", "floor": "This always needs your OK"}[rule]
+        reason = {"default": "", "unknown": "June does not know this kind of action", "setting": "Your settings say so", "policy": "Your settings say so", "rule": "A rule of yours says so", "floor": "This always needs your OK"}[rule]
         if not reason and verdict != "allow":
             reason = "This needs your OK" if verdict == "ask" else "June is not allowed to do this"
+        reason = switched_off or reason
         if tainted and spec.escalate and verdict == "allow":
             verdict, rule, reason = "ask", "taint", "June read something from outside first"
         if spec.spends and verdict != "deny":
@@ -647,16 +733,46 @@ class Sentinel:
         return said
 
     def _broken_caps(self) -> list[str]:
-        """The config's caps that aren't amounts and that the policy file doesn't set instead (it wins when it does)."""
-        overridden = {"daily_spending_cap": self._policy.cap is not None, "per_purchase_cap": self._policy.per_purchase is not None}
+        """The config's caps that aren't amounts and that something else sets instead (the policy file's, or the
+        owner's own in Autonomy: it wins when it does)."""
+        auto = self.autonomy
+        overridden = {
+            "daily_spending_cap": self._policy.cap is not None or (auto is not None and auto.money("per_day") is not None),
+            "per_purchase_cap": self._policy.per_purchase is not None or (auto is not None and auto.money("per_purchase") is not None),
+        }
         return [name for name in self._bad_caps if not overridden[name]]
 
+    @staticmethod
+    def _combine(own: Decimal | None, file: Decimal | None, config: Decimal | None, owned: bool) -> Decimal | None:
+        """A cap from its sources. With Autonomy attached, the owner's own setting stands in for the config's (it
+        starts the cap, the owner moves it) and the policy file can only lower it. Without, the file replaces the config's."""
+        if not owned:
+            return file if file is not None else config
+        base = own if own is not None else config
+        return base if file is None else file if base is None else min(base, file)
+
+    def caps_if(self, **own: Any) -> dict[str, Decimal | None]:
+        """The caps ``per_day``, ``per_purchase`` and ``just_do_it`` as they would be with the owner's own setting
+        changed to the amounts given (None clears it): to tell a stricter change from a looser one. A cap named here also
+        loses the policy file's entry for it, as changing it through the settings does (``drop_from_file``)."""
+        with self._lock:
+            self._load_policy()
+            auto, policy = self.autonomy, self._policy
+            mine = {name: (own[name] if name in own else (auto.money(name) if auto is not None else None)) for name in ("per_day", "per_purchase", "just_do_it")}
+            owned = auto is not None
+            def file(name: str, value: Decimal | None) -> Decimal | None:
+                return None if name in own else value
+
+            return {
+                "per_day": self._combine(mine["per_day"], file("per_day", policy.cap), self._config_cap, owned),
+                "per_purchase": self._combine(mine["per_purchase"], file("per_purchase", policy.per_purchase), self._config_per_purchase, owned),
+                "just_do_it": self._combine(mine["just_do_it"], file("just_do_it", policy.just_do_it), None, owned),
+            }
+
     def _caps(self) -> tuple[Decimal | None, Decimal | None]:
-        """The daily cap and the per-purchase cap: the policy file's, or else the config's."""
-        policy = self._policy
-        cap = policy.cap if policy.cap is not None else self._config_cap
-        per_purchase = policy.per_purchase if policy.per_purchase is not None else self._config_per_purchase
-        return cap, per_purchase
+        """The daily cap and the per-purchase cap: the owner's own, else the config's, and never above the policy file's."""
+        found = self.caps_if()
+        return found["per_day"], found["per_purchase"]
 
     def _spending_problem(self, cost: Any, *, own_only: bool = False) -> str:
         """Why ``cost`` may not be spent, or "". ``own_only`` counts only what this log saw committed:
@@ -680,7 +796,7 @@ class Sentinel:
         """The most grants may spend in a day without asking (``just_do_it_cap`` in the policy file), or None."""
         with self._lock:
             self._load_policy()
-            return self._policy.just_do_it
+            return self.caps_if()["just_do_it"]
 
     def caps_set(self) -> bool:
         """Whether both a daily cap and a per-purchase cap are set (in the config or the policy file)."""
@@ -1070,7 +1186,7 @@ class Sentinel:
                 "spent_today": str(self.spent_today()),
                 "daily_spending_cap": str(cap) if cap is not None else None,
                 "per_purchase_cap": str(per_purchase) if per_purchase is not None else None,
-                "just_do_it_cap": str(self._policy.just_do_it) if self._policy.just_do_it is not None else None,
+                "just_do_it_cap": str(just_do_it) if (just_do_it := self.caps_if()["just_do_it"]) is not None else None,
                 "audit_entries": self._head[0],
                 "audit_last_hash": self._head[1],
                 "policy_problem": self._policy.broken or None,
@@ -1173,6 +1289,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     actions = settings.actions
     sentinel = Sentinel(data_dir, cap=actions.daily_spending_cap, per_purchase=actions.per_purchase_cap, repair=args.command != "status")
+    from .autonomy import Autonomy
+
+    sentinel.autonomy = Autonomy.open(data_dir, None, currency=actions.currency)  # read as the server reads it; never moves the file
     try:
         return _run(args, sentinel)
     except ValueError as problem:
@@ -1197,6 +1316,13 @@ def _run(args, sentinel: Sentinel) -> int:
             return 2
         floor = KINDS.get(kind_name(args.kind), UNKNOWN).floor
         print(f"{args.kind}: {args.command}" + (f" (but never looser than {floor})" if ORDER[args.command] < ORDER[floor] else ""))
+        from .autonomy import SHOWN_AS, group_of
+
+        found = group_of(args.kind)
+        if found is not None and sentinel.autonomy is not None and ORDER[args.command] >= ORDER[floor]:
+            held = sentinel.autonomy.choice(found.id)
+            if ORDER[args.command] < ORDER[held]:
+                print(f"Note: {found.label} is {SHOWN_AS[held]} in Settings, and this file can only make it stricter, so this changes nothing. Change the group in the app.")
     elif args.command == "profile":
         sentinel.set_profile(args.name, by="terminal")
         print(f"profile: {args.name}")
