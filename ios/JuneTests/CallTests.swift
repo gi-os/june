@@ -212,28 +212,29 @@ struct FirstClauseTests {
         #expect(t.add("%. then ") == ["the rate we expect is 50 %."])
     }
 
-    @Test func aGroupedNumberStaysWhole() {
+    @Test func numbersStayWithWhatFollows() {
         var s = SentenceSplitter()
-        #expect(s.add("we copied about five more 1\u{00A0}000 photos ") == ["we copied about five more 1\u{00A0}000"])
+        #expect(s.add("we copied about five more 1\u{00A0}000 photos from ") == ["we copied about five more 1\u{00A0}000 photos"])
+        var t = SentenceSplitter()
+        #expect(t.add("we copied about five more 1 200 photos from ") == ["we copied about five more 1 200 photos"])
     }
 
     @Test func aPriceStaysWhole() {
         var s = SentenceSplitter()
-        #expect(s.add("the total for this repair is €1 200. ") == ["the total for this repair is", "€1 200."])
-        var t = SentenceSplitter()
-        #expect(t.add("the total for this repair is €") == [])    // can't tell yet
-        #expect(t.add("1 200. ") == ["the total for this repair is", "€1 200."])
+        #expect(s.add("the total for this repair is €") == [])
+        #expect(s.add("1 200. ") == ["the total for this repair is €1 200."])
     }
 
-    @Test func aNumberGroupedWithSpacesStaysWhole() {
+    @Test func twoNumbersInARowStayWithTheirUnit() {
         var s = SentenceSplitter()
-        #expect(s.add("we copied about five more 1 200 photos ") == ["we copied about five more 1 200"])
+        #expect(s.add("the train leaves from platform 4 1") == [])
+        #expect(s.add("0 minutes before yours. ") == ["the train leaves from platform 4 10 minutes", "before yours."])
     }
 
-    @Test func twoNumbersInARowCanBeCutBetween() {
+    @Test func aMixedFractionStaysWhole() {
         var s = SentenceSplitter()
-        #expect(s.add("the train leaves from platform 4 1") == [])     // "1" could still be "1 200"
-        #expect(s.add("0 minutes before yours. ") == ["the train leaves from platform 4", "10 minutes before yours."])
+        #expect(s.add("for this recipe you need 1 1") == [])
+        #expect(s.add("/2 cups of milk. ") == ["for this recipe you need 1 1/2 cups", "of milk."])
     }
 
     @Test func aNewAnswerStartsEarlyAgain() {

@@ -107,7 +107,7 @@ struct TurnTaker: Equatable {
 /// until more arrives or `flush` is called.
 ///
 /// The first piece of an answer goes sooner: at the first comma (or semicolon, colon or dash) followed by white space,
-/// or after `firstClauseWords` words, whichever comes first, so June starts talking before her first sentence is
+/// or after `firstClauseWords` words (between two plain words), whichever comes first, so June starts talking before her first sentence is
 /// written. Every later piece is a whole sentence, which sounds better. `flush` (the answer is done) and `reset`
 /// (it was cut off) start a new answer.
 struct SentenceSplitter: Equatable {
@@ -152,11 +152,11 @@ struct SentenceSplitter: Equatable {
                 cut(at: next, into: &out)                    // "yeah," goes now ("1,000" stays whole)
             } else if c.isWhitespace, !Self.joiners.contains(c) {
                 if inWord { words += 1; inWord = false }
-                // Only where the next word has begun, so "50 %" keeps its unit, and never inside a number grouped
-                // with spaces ("1 200", "€1 200"). "platform 4 10 minutes" is two numbers and can be cut between them.
-                if early, let most = firstClauseWords, words >= most, wordStarts(at: next) == true {
-                    let afterDigit = i > buffer.startIndex && buffer[buffer.index(before: i)].isNumber
-                    if !(afterDigit && buffer[next].isNumber) || digitGroup(at: next) == false { cut(at: i, into: &out) }
+                // Only between two plain words, once the next one has begun: never next to a number, sign or unit,
+                // so "50 %", "1 200", "€1 200", "4 10 minutes" and "1 1/2" stay whole.
+                if early, let most = firstClauseWords, words >= most, i > buffer.startIndex, next < buffer.endIndex,
+                   buffer[buffer.index(before: i)].isLetter, buffer[next].isLetter {
+                    cut(at: i, into: &out)
                 }
             } else {
                 inWord = true
@@ -190,31 +190,6 @@ struct SentenceSplitter: Equatable {
     private static let pauses: Set<Character> = [",", ";", ":", "—", "–"]
     /// Spaces inside one value ("50 %", "1 000"): part of the word, never a place to cut.
     private static let joiners: Set<Character> = ["\u{00A0}", "\u{202F}", "\u{2007}"]
-    private static let signs: Set<Character> = ["+", "-", "−"]
-
-    /// Whether a word that can start a new piece begins at `j`: a letter, a digit, or a sign or currency symbol
-    /// before a digit ("€12", "-3"). Nil while the text so far can't tell.
-    private func wordStarts(at j: String.Index) -> Bool? {
-        guard j < buffer.endIndex else { return nil }
-        let c = buffer[j]
-        if c.isLetter || c.isNumber { return true }
-        guard c.isCurrencySymbol || Self.signs.contains(c) else { return false }
-        let k = buffer.index(after: j)
-        guard k < buffer.endIndex else { return nil }
-        return buffer[k].isNumber
-    }
-
-    /// Whether the digits at `j` are a group of three that carries on a number ("1 200"). Nil while they may go on.
-    private func digitGroup(at j: String.Index) -> Bool? {
-        var k = j
-        var count = 0
-        while k < buffer.endIndex, buffer[k].isNumber {
-            count += 1
-            k = buffer.index(after: k)
-        }
-        guard k < buffer.endIndex else { return nil }
-        return count == 3
-    }
 
     private func emit(_ range: Range<String.Index>, into out: inout [String]) {
         let s = buffer[range].trimmingCharacters(in: .whitespacesAndNewlines)
