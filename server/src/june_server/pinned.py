@@ -129,28 +129,27 @@ def _name_word(word: str) -> bool:
     )
 
 
-def _bare(word: str) -> tuple[str, bool]:
-    """A word without the punctuation around it, in any script ("美咲。", "「Sam」", "Gio!"), and whether a mark closed it."""
-    def mark(char: str) -> bool:
-        return unicodedata.category(char)[0] in "PS" and char not in "'’-"
+def _name(rest: str) -> str:
+    """The name at the start of ``rest``: the run of letters, combining marks and spaces before the first other
+    character, so punctuation in any script ends it ("Sam —nice to meet you", "美咲。", "Sam（Lee）"), after any
+    opening marks ("「美咲」"). An apostrophe or hyphen inside a word stays ("O'Neil", "Anne-Marie"). Up to three
+    words, and a word that only follows a name ("for short", "please") ends it."""
+    def letter(char: str) -> bool:
+        return unicodedata.category(char)[0] in "LM"
 
-    start, end = 0, len(word)
-    while start < end and mark(word[start]):
+    rest = rest.lstrip()
+    start = 0
+    while start < len(rest) and not letter(rest[start]) and unicodedata.category(rest[start])[0] in "PS":
         start += 1
-    while end > start and mark(word[end - 1]):
-        end -= 1
-    return word[start:end], end < len(word)
-
-
-def _name(words: str) -> str:
+    end = start
+    while end < len(rest) and (letter(rest[end]) or rest[end] in " \t'’-"):
+        end += 1
     kept: list[str] = []
-    for raw in words.split():
-        word, closed = _bare(raw)
+    for word in rest[start:end].split():
+        word = word.strip("'’-")
         if len(kept) == 3 or word.lower() in _NOT_A_NAME or not _name_word(word):
             break
         kept.append(word)
-        if closed:  # "Call me 美咲。 I work nights": the name ends at its mark
-            break
     return " ".join(kept)
 
 

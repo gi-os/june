@@ -73,6 +73,11 @@ def test_a_call_has_no_tools_so_it_offers_no_profile_line():
         ("call me back tomorrow", ""),
         ("Call me 美咲。", "美咲"),  # punctuation in any script ends the name
         ("Call me 「美咲」", "美咲"),
+        ("Call me Sam —nice to meet you!", "Sam"),  # any punctuation ends the name, a remark after it isn't part of it
+        ("Call me Sam - nice to meet you", "Sam"),
+        ("Call me Sam（Lee）", "Sam"),
+        ("Call me Anne-Marie", "Anne-Marie"),  # a hyphen or an apostrophe inside a word stays
+        ("Call me O'Neil", "O'Neil"),
         ("I run on weekday mornings.", ""),
     ],
 )
