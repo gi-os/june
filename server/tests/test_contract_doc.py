@@ -47,6 +47,12 @@ ARRIVING_IN_OTHER_PULL_REQUESTS |= {
 
 # Documented in 0.11 (PR 139), and not in the schema yet. Take each one out when its route is in the schema.
 ARRIVING_IN_OTHER_PULL_REQUESTS |= {
+    # Connectors: accounts, read only and sign-in (PR 241).
+    ("POST", "/sources/{}/accounts"),
+    ("PATCH", "/sources/{}/accounts/{}"),
+    ("DELETE", "/sources/{}/accounts/{}"),
+    ("PATCH", "/sources/{}"),
+    ("POST", "/oauth/callback"),
     # Threads, queue and steer (PR 166).
     ("GET", "/chat/threads"),
     ("POST", "/chat/threads"),
