@@ -390,7 +390,7 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -407,7 +407,10 @@ final class AppStore {
         let loadedSetup = try? await api.setup()   // older servers have no /setup; that is fine
         guard current() else { return }
         setup = loadedSetup
-        do { let v = try await chatHistory(from: api); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
+        do {
+            let v = try await chatHistory(from: api); guard current() else { return }
+            messages = v; chatSeenUpTo = v.last?.createdAt ?? .distantPast
+        } catch { if current() { fail(error) } }
         do { let v = try await api.map().boards; guard current() else { return }; boards = v } catch { if current() { fail(error) } }
         do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
         do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
@@ -590,8 +593,10 @@ final class AppStore {
 
     private var checkInLoadTask: Task<Void, Never>?
 
+    private static let chatPage = 50
+
     private func chatHistory(from api: any JuneAPI, before: String? = nil) async throws -> [Message] {
-        try await api.chatMessages(before: before, limit: 50)
+        try await api.chatMessages(before: before, limit: Self.chatPage)
     }
 
     /// Learned again, each time it opens: Claude (through its connection) or June's own work can teach her while
@@ -610,6 +615,13 @@ final class AppStore {
     /// schedule's notes (a reminder that came, a task that started).
     static let ownMessagePrefixes = ["msg_checkin_", "msg_say_", "msg_sched_"]
 
+    /// When the newest message in the server's chat was, as of the last load or refresh (nil before the chat has
+    /// loaded). A refresh reads back to it, so what June said by herself stays found under a long talk held
+    /// elsewhere meanwhile.
+    @ObservationIgnored var chatSeenUpTo: Date?
+    /// How many pages a refresh reads back at most.
+    static let mostRefreshPages = 20
+
     /// Brings in what June said by herself since the chat was loaded. Returns whether anything new came.
     @discardableResult
     func refreshChat() async -> Bool {
@@ -618,17 +630,25 @@ final class AppStore {
         await loadTask?.value
         func current() -> Bool { !Task.isCancelled && version == apiVersion }
         guard current() else { return false }
+        let seen = chatSeenUpTo
+        var added = false, newest: Date?, before: String?, cursors: Set<String> = []
         do {
-            let history = try await chatHistory(from: api)
-            guard current() else { return false }
-            // Chat sends keep their own local IDs; don't import duplicate copies of those turns.
-            var added = false
-            for message in history where message.role == .june && Self.ownMessagePrefixes.contains(where: message.id.hasPrefix) {
-                added = insertOwn(message) || added
+            for _ in 0..<Self.mostRefreshPages {
+                let history = try await chatHistory(from: api, before: before)
+                guard current() else { return added }
+                newest = newest ?? history.last?.createdAt
+                // Chat sends keep their own local IDs; don't import duplicate copies of those turns.
+                for message in history where message.role == .june && Self.ownMessagePrefixes.contains(where: message.id.hasPrefix) {
+                    added = insertOwn(message) || added
+                }
+                // Older pages only back to what was seen already, by server ids (never a local one).
+                guard let seen, history.count >= Self.chatPage, let oldest = history.first, oldest.createdAt > seen,
+                      cursors.insert(oldest.id).inserted else { break }
+                before = oldest.id
             }
-            return added
+            if let newest, newest > (chatSeenUpTo ?? .distantPast) { chatSeenUpTo = newest }
         } catch { if current() { fail(error) } }
-        return false
+        return added
     }
 
     @discardableResult

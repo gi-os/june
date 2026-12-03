@@ -30,6 +30,21 @@ struct OwnMessagesTests {
         #expect(app.messages.map(\.id) == ["msg_checkin_1", "local_ask", "local_reply", "msg_sched_2", "msg_say_3"])
     }
 
+    @Test func refreshReadsBackPastALongTalkHeldElsewhere() async throws {
+        let seen = message("msg_seen", .june, at: 0), reminder = message("msg_sched_late", .june, at: 10)
+        let talk = (1...60).map { message("msg_talk_\($0)", $0.isMultiple(of: 2) ? .june : .you, at: 10 + Double($0)) }
+        let app = AppStore(sampleAPI: MockJuneAPI(history: [seen, reminder] + talk))
+        app.useSampleData = true
+        try await waitFor { app.dayPages[app.todayKey] != nil }
+        // As the phone had it before the reminder came, and 60 messages more were said on another device.
+        app.messages = [seen]
+        app.chatSeenUpTo = seen.createdAt
+
+        #expect(await app.refreshChat())
+        #expect(app.messages.map(\.id) == ["msg_seen", "msg_sched_late"])
+        #expect(app.chatSeenUpTo == talk.last?.createdAt)
+    }
+
     @Test func aChatCardThatIsAnsweredBringsJunesReplyWhileChatIsClosed() async throws {
         let steps = AppStore.listenSteps
         AppStore.listenSteps = [.milliseconds(20), .milliseconds(20), .milliseconds(20)]
