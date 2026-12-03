@@ -311,15 +311,25 @@ private struct AppTableView: View {
         }
     }
 
-    /// One block for each row: the first cell as its title, the others as "Column: value".
+    /// One block for each row: the first cell as its title under its column name, the others as "Column: value".
+    /// With no rows, the column names stand alone.
     private var stacked: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if rows.isEmpty {
+                ForEach(0..<count, id: \.self) { c in
+                    Text(c < columns.count ? columns[c] : "")
+                        .font(.caption.weight(.semibold)).foregroundStyle(Color.ink2)
+                }
+            }
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                 if index > 0 { Rectangle().fill(Color.line).frame(height: 1).accessibilityHidden(true) }
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(0..<count, id: \.self) { c in
                         let cell = c < row.count ? row[c] : ""
                         if c == 0 {
+                            if !columns.isEmpty, !columns[0].isEmpty {
+                                Text(columns[0]).font(.caption).foregroundStyle(Color.ink2)
+                            }
                             Text(cell).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
                         } else {
                             Text(label(cell, column: c)).font(.subheadline.monospacedDigit()).foregroundStyle(Color.ink2)
