@@ -315,10 +315,11 @@ def test_a_pause_file_that_cannot_be_read_still_pauses_and_one_that_cannot_be_wr
     (tmp_path / "paused.json").unlink()
     (tmp_path / "paused.json").mkdir()  # nothing can be written over this
     sentinel = make(tmp_path, clock)
-    with pytest.raises(ValueError, match="Could not save the pause"):
+    with pytest.raises(ValueError, match="couldn't save that"):
         sentinel.pause("x")
+    assert sentinel.paused  # a pause takes power away: it holds even though it could not be written (saving.py)
     assert s.main(["--data", str(tmp_path), "pause", "x"]) == 2
-    assert "Could not save the pause" in capsys.readouterr().err
+    assert "June is NOT paused. The pause could not be saved" in capsys.readouterr().err  # the command line has nothing to hold it in
 
 
 def test_pause_set_from_another_process_is_seen_at_once(tmp_path, clock):

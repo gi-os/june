@@ -62,6 +62,7 @@ from urllib.parse import urlsplit
 
 from . import clock
 from .redact import redact
+from .saving import NotSaved, Saver
 
 try:  # one writer at a time across processes, where the system can lock a file
     import fcntl
@@ -373,6 +374,8 @@ class Sentinel:
         self._audit_error = ""
         self._pending_repair = False
         self._mark: tuple[tuple[int, int] | None, dict | None] = (None, None)  # the pause file as last read
+        self.saver = Saver(self.data_dir)  # saving.py: the server gives every store the same one
+        self._held: dict | None = None  # a pause that is in effect but could not be written yet
         self._load_policy(force=True)
         self._start_audit()
 
@@ -528,9 +531,10 @@ class Sentinel:
             info = self.pause_path.stat()
         except FileNotFoundError:
             self._mark = (None, None)
-            return self._policy.paused
+            return self._held or self._policy.paused  # a pause that couldn't be written yet is a pause
         except OSError as problem:  # cannot even look: stay paused
             return {"since": "", "by": "sentinel", "reason": f"The pause file cannot be checked ({problem.__class__.__name__})"}
+        self._held = None  # written now: the file says it, and a `june resume` that removes it is heard
         seen = (info.st_mtime_ns, info.st_size)
         if self._mark[0] != seen:
             try:
@@ -551,19 +555,20 @@ class Sentinel:
         """June stops acting. Reading still works. Lasts until ``resume``, across restarts.
 
         Kept in its own file, so it works, and is still there after a repair, when the policy file
-        cannot be read."""
+        cannot be read. A pause takes power away, so it is in effect first and written second (saving.py): when it
+        can't be written yet it holds all the same, ``NotSaved`` says so (a restart would undo it), and the writing
+        is tried again until it works."""
         with self._lock:
             mark = {"since": self._now().isoformat(), "by": clean_text(by, 60), "reason": clean_text(reason, 200)}
+            self._held = mark
+            unsaved: NotSaved | None = None
             try:
-                self.data_dir.mkdir(parents=True, exist_ok=True)
-                scratch = self.pause_path.with_suffix(".tmp")
-                descriptor = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(descriptor, "w") as handle:
-                    handle.write(json.dumps(mark, indent=2, sort_keys=True) + "\n")
-                scratch.replace(self.pause_path)
-            except OSError as problem:
-                raise ValueError(f"Could not save the pause ({problem.__class__.__name__}). Check the data folder.") from None
+                self.saver.write(self.pause_path, json.dumps(mark, indent=2, sort_keys=True) + "\n", takes=True)
+            except NotSaved as problem:
+                unsaved = problem
             self._append({"ev": "admin", "kind": "pause", "detail": clean_text(reason, MOST_DETAIL), "by": clean_text(by, 60)})
+            if unsaved is not None:
+                raise unsaved
 
     def resume(self, by: str = "owner") -> None:
         with self._lock:
@@ -573,6 +578,8 @@ class Sentinel:
                 self.pause_path.unlink(missing_ok=True)
             except OSError as problem:
                 raise ValueError(f"Could not lift the pause ({problem.__class__.__name__}). Delete {self.pause_path.name} yourself.") from None
+            self._held = None  # lifted: and a pause still waiting to be written is not wanted any more
+            self.saver.cancel(self.pause_path)
             self._append({"ev": "admin", "kind": "resume", "by": clean_text(by, 60)})
 
     def file_says(self, kind: str) -> Verdict | None:
@@ -1189,6 +1196,7 @@ class Sentinel:
                 "just_do_it_cap": str(just_do_it) if (just_do_it := self.caps_if()["just_do_it"]) is not None else None,
                 "audit_entries": self._head[0],
                 "audit_last_hash": self._head[1],
+                "save_problem": self.saver.problem or None,  # a change that couldn't be written, or no room left (saving.py)
                 "policy_problem": self._policy.broken or None,
             }
 
@@ -1303,7 +1311,11 @@ def _run(args, sentinel: Sentinel) -> int:
     if args.command == "status":
         print(json.dumps(sentinel.summary(), indent=2))
     elif args.command == "pause":
-        sentinel.pause(" ".join(args.reason), by="terminal")
+        try:
+            sentinel.pause(" ".join(args.reason), by="terminal")
+        except NotSaved as problem:  # this is not the server: nothing is paused until the file is written
+            print(f"June is NOT paused. The pause could not be saved ({problem.why}). Free some space or fix the data folder, then run it again.", file=sys.stderr)
+            return 2
         print("June is paused. Reading still works. `resume` undoes it.")
     elif args.command == "resume":
         sentinel.resume(by="terminal")
