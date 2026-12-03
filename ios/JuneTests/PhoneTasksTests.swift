@@ -27,6 +27,11 @@ private final class FakeServer: PhoneTaskServer, @unchecked Sendable {
     }
 }
 
+private actor Counter {
+    private var count = 0
+    func next() -> Int { count += 1; return count }
+}
+
 private func decode(_ json: String) throws -> [PhoneTask] {
     try JuneCoding.makeDecoder().decode(LossyList<PhoneTask>.self, from: Data(json.utf8)).elements
 }
@@ -116,6 +121,21 @@ struct DueDateTests {
         let parts = ReminderDue.day(year: 2026, month: 12, day: 3).components(in: newYork)
         #expect(parts.year == 2026 && parts.month == 12 && parts.day == 3)
         #expect(parts.hour == nil && parts.minute == nil)
+    }
+
+    @Test func aDayStaysTheSameDayOnAnotherCalendar() throws {
+        var buddhist = Calendar(identifier: .buddhist)
+        buddhist.timeZone = TimeZone(identifier: "America/New_York")!
+        let day = ReminderDue.day(year: 2026, month: 12, day: 3)
+        // Written as Gregorian numbers, and read back to the same day, so it is never "overdue" by 543 years.
+        #expect(day.components(in: buddhist).year == 2026)
+        #expect(day.date(in: buddhist) == day.date(in: newYork))
+        // EventKit may hand over the day in the phone's own calendar (2569 is 2026).
+        let theirs = DateComponents(calendar: buddhist, year: 2569, month: 12, day: 3)
+        #expect(ReminderDue(components: theirs, calendar: buddhist) == day)
+        let overdue = [ReminderItem(id: "a", title: "A", listID: "l", list: "L", due: day)]
+        let before = try #require(newYork.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 12)))
+        #expect(overdue.shown(for: .today, now: before, calendar: buddhist).isEmpty)
     }
 
     @Test func aMomentKeepsItsHourOnThePhonesClock() throws {
@@ -301,7 +321,53 @@ struct ReminderRemoveTests {
     }
 }
 
+struct PhoneTaskOwnershipTests {
+    private func done(_ id: String) -> PhoneTaskReport { PhoneTaskReport(status: .done, externalId: id) }
+
+    @Test func whatJuneAddedStaysHersAfterManyNewerTasks() {
+        let ledger = PhoneTaskLedger()
+        ledger.record("ptk_old", kind: .reminderAdd, report: done("OLD-1"))
+        for n in 0..<350 { ledger.record("ptk_\(n)", kind: .reminderDone, report: done("X-\(n)"), at: Date().addingTimeInterval(Double(n + 1))) }
+        #expect(ledger.entry(for: "ptk_old") == nil)       // the report is forgotten
+        #expect(ledger.juneAdded("OLD-1"))                 // the ownership is not
+        #expect(!ledger.juneAdded("MINE-1"))
+    }
+
+    @Test func aRemovalEndsTheOwnership() {
+        let ledger = PhoneTaskLedger()
+        ledger.record("ptk_1", kind: .reminderAdd, report: done("R-1"))
+        ledger.record("ptk_2", kind: .reminderRemove, report: done("R-1"))
+        #expect(!ledger.juneAdded("R-1"))
+    }
+
+    @Test func ownershipSurvivesARestart() {
+        let key = "test.ledger.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: key); UserDefaults.standard.removeObject(forKey: key + ".owned") }
+        PhoneTaskLedger(key: key).record("ptk_1", kind: .reminderAdd, report: done("R-1"))
+        #expect(PhoneTaskLedger(key: key).juneAdded("R-1"))
+    }
+}
+
 struct PhoneTaskSafetyTests {
+    @Test func aServerSwitchedAwayFromStopsTheRun() async throws {
+        let store = MemoryReminderStore(lists: ["Reminders"])
+        let server = FakeServer([add("ptk_1", .init(title: "One")), add("ptk_2", .init(title: "Two"))])
+        let calls = Counter()
+        // Three checks pass (batch, after the read, first task), then the user switches servers.
+        let outcome = await runner(store).run(server: server, stillCurrent: { await calls.next() <= 3 })
+        #expect(outcome.done == 1)
+        #expect(server.reports.count == 1)
+        #expect(try await store.allReminders().count == 1)
+    }
+
+    @Test func aServerAlreadySwitchedAwayFromTouchesNothing() async throws {
+        let store = MemoryReminderStore(lists: ["Reminders"])
+        let server = FakeServer([add("ptk_1", .init(title: "One"))])
+        let outcome = await runner(store).run(server: server, stillCurrent: { false })
+        #expect(outcome == PhoneTaskOutcome())
+        #expect(try await store.allReminders().isEmpty)
+    }
+
     @Test func theSameTaskTwiceAddsOneReminder() async throws {
         let store = MemoryReminderStore(lists: ["Reminders"])
         let ledger = PhoneTaskLedger()

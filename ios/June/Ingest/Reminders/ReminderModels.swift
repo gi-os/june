@@ -53,7 +53,8 @@ enum ReminderDue: Hashable, Sendable {
     func components(in calendar: Calendar = .current) -> DateComponents {
         switch self {
         case .day(let year, let month, let day):
-            return DateComponents(calendar: calendar, year: year, month: month, day: day)
+            // Year, month and day are always Gregorian, whatever calendar the phone uses.
+            return DateComponents(calendar: Self.gregorian(like: calendar), year: year, month: month, day: day)
         case .time(let date):
             var parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
             parts.calendar = calendar
@@ -70,16 +71,32 @@ enum ReminderDue: Hashable, Sendable {
             parts.calendar = calendar
             guard let date = calendar.date(from: parts) else { return nil }
             self = .time(date)
-        } else {
+        } else if calendar.identifier == .gregorian {
             self = .day(year: year, month: month, day: day)
+        } else {
+            // A day in another calendar (Buddhist, Hebrew, ...): keep the same day, stored as Gregorian.
+            var parts = DateComponents(calendar: calendar, year: year, month: month, day: day)
+            parts.era = components.era
+            let gregorian = Self.gregorian(like: calendar)
+            guard let date = calendar.date(from: parts) else { return nil }
+            let g = gregorian.dateComponents([.year, .month, .day], from: date)
+            guard let gy = g.year, let gm = g.month, let gd = g.day else { return nil }
+            self = .day(year: gy, month: gm, day: gd)
         }
+    }
+
+    /// A Gregorian calendar in the same time zone as `calendar`. Day-only dates are stored in it.
+    private static func gregorian(like calendar: Calendar) -> Calendar {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        return gregorian
     }
 
     /// The first moment of the due day, or the moment itself.
     func date(in calendar: Calendar = .current) -> Date {
         switch self {
         case .day(let year, let month, let day):
-            return calendar.date(from: DateComponents(year: year, month: month, day: day)) ?? .distantPast
+            return Self.gregorian(like: calendar).date(from: DateComponents(year: year, month: month, day: day)) ?? .distantPast
         case .time(let date):
             return date
         }

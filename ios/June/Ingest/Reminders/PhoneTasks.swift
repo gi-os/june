@@ -29,6 +29,8 @@ final class PhoneTaskLedger: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
+    /// Reminders June added and has not removed. Kept apart from `entries`, which forgets old reports.
+    private var owned: Set<String> = []
     private let key: String?
     private let limit = 300
 
@@ -39,6 +41,14 @@ final class PhoneTaskLedger: @unchecked Sendable {
            let saved = try? JuneCoding.makeDecoder().decode([String: Entry].self, from: data) {
             entries = saved
         }
+        if let key, let data = UserDefaults.standard.data(forKey: key + ".owned"),
+           let saved = try? JuneCoding.makeDecoder().decode(Set<String>.self, from: data) {
+            owned = saved
+        }
+        // Ledgers saved before ownership was kept apart still hold their adds.
+        for entry in entries.values where entry.kind == .reminderAdd && entry.report.status == .done {
+            if let id = entry.report.externalId { owned.insert(ReminderID.normalize(id)) }
+        }
     }
 
     func entry(for taskID: String) -> Entry? { lock.withLock { entries[taskID] } }
@@ -46,6 +56,9 @@ final class PhoneTaskLedger: @unchecked Sendable {
     func record(_ taskID: String, kind: PhoneTask.Kind, report: PhoneTaskReport, at: Date = .now) {
         lock.withLock {
             entries[taskID] = Entry(kind: kind, report: report, at: at)
+            if report.status == .done, let id = report.externalId.map(ReminderID.normalize) {
+                if kind == .reminderAdd { owned.insert(id) } else if kind == .reminderRemove { owned.remove(id) }
+            }
             if entries.count > limit {
                 let oldest = entries.sorted { $0.value.at < $1.value.at }.prefix(entries.count - limit).map(\.key)
                 for id in oldest { entries[id] = nil }
@@ -57,14 +70,13 @@ final class PhoneTaskLedger: @unchecked Sendable {
     /// True when a task of ours added this reminder.
     func juneAdded(_ reminderID: String) -> Bool {
         let id = ReminderID.normalize(reminderID)
-        return lock.withLock {
-            entries.values.contains { $0.kind == .reminderAdd && $0.report.status == .done && $0.report.externalId == id }
-        }
+        return lock.withLock { owned.contains(id) }
     }
 
     private func save() {
-        guard let key, let data = try? JuneCoding.makeEncoder().encode(entries) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+        guard let key else { return }
+        if let data = try? JuneCoding.makeEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: key) }
+        if let data = try? JuneCoding.makeEncoder().encode(owned) { UserDefaults.standard.set(data, forKey: key + ".owned") }
     }
 }
 
@@ -82,36 +94,44 @@ actor PhoneTaskRunner {
     }
 
     /// `canAskForAccess` is true while the app is on screen, where the system's Reminders prompt can show.
-    func run(server: any PhoneTaskServer, canAskForAccess: Bool = true) async -> PhoneTaskOutcome {
+    /// `stillCurrent` says whether `server` is still the one the phone is paired with. It is checked before each batch
+    /// and each task, so a run stops as soon as the user switches servers.
+    func run(server: any PhoneTaskServer, canAskForAccess: Bool = true,
+             stillCurrent: @escaping @Sendable () async -> Bool = { true }) async -> PhoneTaskOutcome {
         if let running {
             again = true
             return await running.value
         }
-        let work = Task { await self.drain(server: server, canAskForAccess: canAskForAccess) }
+        let work = Task { await self.drain(server: server, canAskForAccess: canAskForAccess, stillCurrent: stillCurrent) }
         running = work
         let outcome = await work.value
         running = nil
         return outcome
     }
 
-    private func drain(server: any PhoneTaskServer, canAskForAccess: Bool) async -> PhoneTaskOutcome {
+    private func drain(server: any PhoneTaskServer, canAskForAccess: Bool,
+                       stillCurrent: @escaping @Sendable () async -> Bool) async -> PhoneTaskOutcome {
         var total = PhoneTaskOutcome()
         repeat {
             again = false
-            total.add(await pass(server: server, canAskForAccess: canAskForAccess))
+            guard await stillCurrent() else { break }
+            total.add(await pass(server: server, canAskForAccess: canAskForAccess, stillCurrent: stillCurrent))
         } while again
         return total
     }
 
-    private func pass(server: any PhoneTaskServer, canAskForAccess: Bool) async -> PhoneTaskOutcome {
+    private func pass(server: any PhoneTaskServer, canAskForAccess: Bool,
+                      stillCurrent: @escaping @Sendable () async -> Bool) async -> PhoneTaskOutcome {
         var outcome = PhoneTaskOutcome()
         // Older servers have no such route, and a server without the Reminders source has nothing for us.
-        guard let tasks = try? await server.phoneTasks(), !tasks.isEmpty else { return outcome }
+        guard let tasks = try? await server.phoneTasks(), !tasks.isEmpty, await stillCurrent() else { return outcome }
 
         var access = await reminders.access()
         if access == .notAsked, canAskForAccess, await reminders.requestAccess() { access = .granted }
 
         for task in tasks {
+            // The user switched servers meanwhile: nothing more from the old one touches Reminders.
+            guard await stillCurrent() else { break }
             guard task.kind != .unknown else { continue }   // a kind this app doesn't know: left for a newer one
             if let known = ledger.entry(for: task.id) {
                 // Done before, and the server still has it: only the report is missing.
@@ -211,12 +231,16 @@ enum PhoneTasks {
     /// joins it). Does nothing without a connection. Shows the Reminders permission prompt only while the app is on screen.
     @discardableResult
     static func run() async -> PhoneTaskOutcome {
-        let setup = await MainActor.run { () -> (api: (any JuneAPI)?, sample: Bool, active: Bool) in
-            guard let app, app.useSampleData || app.isPaired else { return (nil, false, false) }
-            return (app.api, app.useSampleData, UIApplication.shared.applicationState == .active)
+        let setup = await MainActor.run { () -> (api: (any JuneAPI)?, sample: Bool, active: Bool, version: Int) in
+            guard let app, app.useSampleData || app.isPaired else { return (nil, false, false, 0) }
+            return (app.api, app.useSampleData, UIApplication.shared.applicationState == .active, app.apiVersion)
         }
         guard let api = setup.api else { return PhoneTaskOutcome() }
-        let outcome = await (setup.sample ? sample : live).run(server: api, canAskForAccess: setup.active)
+        let version = setup.version
+        let current: @Sendable () async -> Bool = {
+            await MainActor.run { app?.apiVersion == version && app?.api != nil }
+        }
+        let outcome = await (setup.sample ? sample : live).run(server: api, canAskForAccess: setup.active, stillCurrent: current)
         if outcome.changedReminders {
             await MainActor.run { NotificationCenter.default.post(name: .juneRemindersChanged, object: nil) }
         }
