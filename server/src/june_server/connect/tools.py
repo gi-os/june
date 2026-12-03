@@ -283,6 +283,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         if cloud_off():
             raise ToolError("June can't answer: the cloud is turned off in her privacy settings, so Claude may not read her notes.")
         await ready()
+        # No pinned texts here: a tool token can't read them (GET /settings/pinned is 403 for it), and this answer goes to one.
         kept_home = withheld()  # the answer goes to Claude, the one that asked, so it is built as for any cloud model
         pages = recall_for_claude(question)
         system = system_prompt(state.voice.system_prompt(), clock.today(), pages, state.settings.you.name, question, withheld=kept_home)
