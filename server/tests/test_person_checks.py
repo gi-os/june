@@ -65,6 +65,13 @@ def test_a_check_in_a_real_page_is_a_widget_until_someone_answers_it():
     assert answered.answered and cleared(answered)
 
 
+def test_a_check_someone_answered_is_done_even_on_a_short_form():
+    form = page(frames=[frame(RECAPTCHA, width=304, height=78)], answers=1, text="Join. Email.")
+    assert find(form, SHOP).kind == "page"  # short, and not answered yet: a check in front of the form
+    answered = find({**form, "filled": 1}, SHOP)
+    assert answered == Check("widget", "shop.example", "reCAPTCHA", True) and cleared(answered)
+
+
 def test_a_check_with_its_words_inside_a_site_layout_is_still_the_page():
     gate = page(**LONG, frames=[frame("https://newassets.hcaptcha.com/captcha/v1/frame", width=303, height=78)],
                 text="Header. Menu. Please verify you are human to continue. Footer.")
@@ -79,6 +86,14 @@ def test_a_refusal_of_automated_visitors_is_not_a_check():
     assert find(BLOCKED, SHOP) == Check("refused", "shop.example")
     denied = page(title="Access Denied", text="Access Denied\nYou don't have permission to access this page.\nReference #18.2f3a.1700000000.1a2b3c")
     assert find(denied, SHOP).kind == "refused"
+    assert find(page(text="Automated requests are not allowed here."), SHOP).kind == "refused"
+    assert find(page(text="Request blocked: we think you are a bot."), SHOP).kind == "refused"
+
+
+def test_automation_words_alone_are_no_refusal():
+    for words in ("Automated requests are welcome. See our documentation.", "This page lists the limits for automated requests.",
+                  "Our crawlers respect robots.txt. Bots are welcome to read it."):
+        assert find(page(text=words), SHOP) is None, words
 
 
 @pytest.mark.parametrize(
@@ -257,6 +272,70 @@ def test_a_check_still_there_after_your_turn_stops_the_task(checking):
     assert result == person_check.held_note("shop.example", "person_check")
 
 
+def test_a_desk_task_goes_on_from_a_short_form_once_you_did_its_check(checking):
+    client, june, fake = checking
+    form = page(frames=[frame(RECAPTCHA, width=304, height=78)], answers=1, text="Join. Email.")
+    fake.signals = form
+    pending = tool_soon(client, june, "browser_open", yes, url=SHOP)
+    try:
+        until(lambda: june.browser.state == "needs_you")
+        fake.signals = {**form, "filled": 1}  # they ticked the box, and left sending the form to June
+        client.portal.call(june.browser.your_input, {"type": "hand_back"})
+        result, *_ = pending.result(timeout=5)
+    finally:
+        pending.cancel()
+    assert result.startswith("They handed it back. The page now:\n\n" + person_check.answered_note())
+    assert not june.browser.asked_lately("shop.example") and june.browser.holding_off("shop.example") is None
+
+
+def test_a_check_after_an_approved_click_is_noticed_too(checking):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url=SHOP)
+    fake.signals = CHECK_PAGE  # what the approved click leads to
+    pending = tool_soon(client, june, "browser_click", yes, ref="e8")  # "Archive": it asks first
+    try:
+        until(lambda: june.browser.state == "needs_you")
+        assert fake.clicked == ["e8"]
+        fake.signals = {}
+        client.portal.call(june.browser.your_input, {"type": "hand_back"})
+        result, *_ = pending.result(timeout=5)
+    finally:
+        pending.cancel()
+    assert result.startswith("They handed it back. The page now:")
+
+
+def test_a_check_after_an_approved_address_is_noticed_too(checking):
+    client, june, fake = checking
+    turn: dict = {}
+    client.portal.call(june._use_tool, call("browser_open", url=SHOP), "asked", yes, turn)  # the turn has read a page now
+    fake.signals = CHECK_PAGE
+    pending = client.portal.start_task_soon(june._use_tool, call("browser_open", url="https://cafe.example/menu"), "asked", yes, turn)
+    try:
+        until(lambda: june.browser.state == "needs_you")  # the address waited for an OK, then the check asked for them
+        assert june.browser.help == {"reason": "person_check", "site": "cafe.example"}
+        fake.signals = {}
+        client.portal.call(june.browser.your_input, {"type": "hand_back"})
+        result, *_ = pending.result(timeout=5)
+    finally:
+        pending.cancel()
+    assert result.startswith("They handed it back. The page now:") and "Address: https://cafe.example/menu" in result
+
+
+def test_after_you_leave_a_check_june_cant_reload_it_or_ask_again(checking):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url=SHOP)
+    fake.signals = WIDGET
+    tool(client, june, "browser_read")
+    result, *_ = tool(client, june, "browser_ask_for_help", note="Tick the box", reason="person_check")
+    assert june.browser.state == "needs_you"
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})  # not ticked
+    result, *_ = tool(client, june, "browser_open", url=SHOP)  # the first thing a resumed turn might try
+    assert result == person_check.held_note("shop.example", "person_check")
+    result, line, _, _ = tool(client, june, "browser_ask_for_help", note="Please tick the box", reason="person_check")
+    assert result == person_check.still_note("shop.example") and line is None
+    assert june.browser.state != "needs_you"
+
+
 def test_a_desk_task_nobody_helps_stops_and_says_the_site_needs_you(checking, monkeypatch):
     client, june, fake = checking
     monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.05)
@@ -430,7 +509,7 @@ def test_the_probe_sees_check_frames_and_marks_in_a_real_browser(tmp_path):
     assert all("bframe" not in url for url, _ in shown)  # hidden above the page
     assert all("?" not in url for url, _ in shown)  # never a frame's query: keys go there
     found = find(signals, "https://shop.example/join")
-    assert found.kind == "page" and found.service == "reCAPTCHA" and found.answered  # a short page, already answered
+    assert found == Check("widget", "shop.example", "reCAPTCHA", True)  # already answered: done, short page or not
     parts = {element["name"]: element.get("check") for element in read["elements"]}
     assert parts["Audio"] is True and parts["Join"] is False and parts["Email"] is False
     assert parts["Sign in"] is False  # a send button that carries the class of an invisible check is no check
