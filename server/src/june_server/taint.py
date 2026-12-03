@@ -33,8 +33,8 @@ import os
 import re
 import shlex
 import stat
+import string
 import tempfile
-import unicodedata
 import threading
 from collections.abc import Iterable
 from pathlib import Path
@@ -362,132 +362,29 @@ def scalars(value: Any) -> list[str]:
     return [str(value)]
 
 
-_WORD = re.compile(r"[\w@.:/+-]+", re.UNICODE)
-# What may stand between the owner's words: spaces and a few plain separators, or what the owner typed between their
-# own words (their curly quotes, dashes, ellipses), a short run at a time; or a run exactly as the owner typed it. A
-# symbol, an emoji or a mark the owner didn't use is something they didn't say, so a call holding one asks.
-_SEPARATORS = frozenset(" \t\n.,:;'\"!?()-/&+#_")
-_MOST_BETWEEN = 3
-_ELLIPSIS = re.compile(r"\.{2,}")
+_SPACE = re.compile(r"[ \t\r\n]+")  # plain whitespace: space, tab and line breaks, and nothing else
+_EDGE = frozenset(" " + string.punctuation)  # where a run may start or end, once whitespace is one space
 
 
 def said_by_owner(arguments: Any, words: str) -> bool:
-    """Whether everything in a tool's arguments is in what the owner asked: each word of each value appears there, and
-    what is between the words is the owner's own punctuation or a short run of plain separators.
-
-    Both sides are normalized (NFKC) and only then split into words, the same way, so a value copied from what the owner
-    wrote always matches it. Apart from that, a value is read as it will be sent: each character that isn't a letter or
-    a digit is a plain separator or one the owner typed (not one that only their text's normal form has), and a piece of
-    it that NFKC would change (a full-width form, a decomposed accent, an ellipsis character) passes only where the
-    owner typed that very piece, or the choice between the two forms could carry something out."""
-    def norm(word: str) -> str:
-        return word.strip(".:/+-").lower()
-
-    raw = words or ""
-    typed = set(raw)
-    said = unicodedata.normalize("NFKC", raw)
-    said_words, said_gaps, said_decorations = _scan(said)
-    tokens, typed_gaps = set(said_words), set(said_gaps)
-    # A decoration is theirs on the word it was on, and on that token's last part after an ellipsis (which is the word
-    # it decorates when the ellipsis has no spaces).
-    decorated = {(part, decoration) for word, decoration in zip(said_words, said_decorations) if decoration
-                 for part in {word, _ELLIPSIS.split(word)[-1]} if part}
-    # An ellipsis between two words joins them into one token once it is three dots: each word on its own is theirs too.
-    theirs = {norm(part) for word in tokens for part in (word, *_ELLIPSIS.split(word))}
-    allowed = _SEPARATORS | {char for gap in typed_gaps for char in gap}
+    """Whether every value in a tool's arguments is a run of what the owner wrote, as they wrote it: the same characters
+    in the same order, with each stretch of plain whitespace counted as one space. A run starts and ends at the ends of
+    their text, at a space, or at an ASCII punctuation character (next to the run in their text, or at its own edge),
+    so it is never cut out of the middle of a word, and a question's final "?" may be left off. Nothing else is
+    normalized: other words, other capitals, other punctuation or another order ask."""
+    said = _SPACE.sub(" ", words or "")
     for text in scalars(arguments):
-        if any(not char.isalnum() and char not in _SEPARATORS and char not in typed for char in text):
+        run = _SPACE.sub(" ", text).strip(" ")
+        if run and not _a_run_of(run, said):
             return False
-        for piece in _pieces(text, typed):
-            if unicodedata.normalize("NFKC", piece) != piece and not _typed(piece, raw):
-                return False
-        plain = unicodedata.normalize("NFKC", text)
-        words_in, gaps_in, decorations_in = _scan(plain)
-        if any(decoration and (word, decoration) not in decorated for word, decoration in zip(words_in, decorations_in)):
-            return False  # a keycap or a variation selector only on a word the owner decorated that very way
-        for word in words_in:
-            if norm(word) and norm(word) not in theirs:
-                return False
-            if not norm(word) and len(word) > _MOST_BETWEEN and word not in tokens:  # a run of dots or dashes, as they typed it
-                return False
-        for gap in gaps_in:
-            if gap in typed_gaps:
-                continue
-            # A mark or a format character (a variation selector, a zero-width joiner) is invisible punctuation at best:
-            # between words it passes only in a run exactly as the owner typed it.
-            if len(gap) > _MOST_BETWEEN or not set(gap) <= allowed or any(unicodedata.category(char)[0] == "M" or unicodedata.category(char) == "Cf" for char in gap):
-                return False
     return True
 
 
-def _scan(text: str) -> tuple[list[str], list[str], list[str]]:
-    """The words of ``text``, what stands between them (one more than the words, as ``re.split`` gives), and each
-    word's decoration. A word is letters, digits and ``_@.:/+-``, with the spelling marks that follow them: a vowel
-    sign or an accent is part of its word's spelling (Python's ``\\w`` leaves many of them out). The presentation
-    marks right after a word (a variation selector, an enclosing keycap) are its decoration, kept apart so the word
-    matches as plain and its decoration can be checked with the word it was on. A mark with no word before it stands
-    between words."""
-    words: list[str] = []
-    gaps: list[str] = []
-    decorations: list[str] = []
-    word = gap = decoration = ""
-    for char in text:
-        if word and not decoration and _spelling_mark(char):
-            word += char
-        elif word and unicodedata.category(char).startswith("M"):  # a presentation mark on the word just read
-            decoration += char
-        elif char.isalnum() or char in "_@.:/+-":
-            if word and decoration:  # a word right after a decorated one starts afresh
-                words.append(word)
-                decorations.append(decoration)
-                word = decoration = ""
-            if not word:
-                gaps.append(gap)
-                gap = ""
-            word += char
-        else:
-            if word:
-                words.append(word)
-                decorations.append(decoration)
-                word = decoration = ""
-            gap += char
-    if word:
-        words.append(word)
-        decorations.append(decoration)
-        gaps.append("")
-    else:
-        gaps.append(gap)
-    return words, gaps, decorations
-
-
-def _spelling_mark(char: str) -> bool:
-    """A mark that is part of a word's spelling: non-spacing or spacing combining, but not a variation selector (which
-    only picks how a character is drawn, as in an emoji) nor an enclosing mark (a keycap, a circle)."""
-    code = ord(char)
-    return unicodedata.category(char) in ("Mn", "Mc") and not (0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF)
-
-
-def _pieces(text: str, typed: set[str]) -> list[str]:
-    """``text`` split where it may be: at spaces, and at punctuation NFKC leaves alone that is a plain separator or one
-    the owner typed (a comma joining two copied words). Each piece is then read as sent. A combining mark is never a
-    place to split: it stays with the letter it modifies, so a decomposed spelling is read as one piece."""
-    pieces, piece = [], ""
-    for char in text:
-        mark = unicodedata.category(char).startswith("M")
-        if char in " \t\r\n" or (not char.isalnum() and not mark and unicodedata.normalize("NFKC", char) == char
-                                     and (char in _SEPARATORS or char in typed)):
-            pieces.append(piece)
-            piece = ""
-        else:
-            piece += char
-    return [*pieces, piece]
-
-
-def _typed(piece: str, raw: str) -> bool:
-    """Whether the owner typed ``piece`` as it is, compatibility characters and all. Plain ASCII punctuation at its
-    edges (a sentence's full stop, a comma) may be left off, as word matching ignores it: what is left must still be
-    in what they typed, character for character."""
-    if piece in raw:
-        return True
-    core = piece.strip(".,:;!?'\"()")
-    return bool(core) and core != piece and core in raw
+def _a_run_of(run: str, said: str) -> bool:
+    start = said.find(run)
+    while start != -1:
+        end = start + len(run)
+        if (start == 0 or said[start - 1] in _EDGE or run[0] in _EDGE) and (end == len(said) or said[end] in _EDGE or run[-1] in _EDGE):
+            return True
+        start = said.find(run, start + 1)
+    return False

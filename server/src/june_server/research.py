@@ -465,7 +465,9 @@ class Research:
         run.emit("step", {"summary": f"Looking up: {asked.question[:200]}"})
         if asked.outcome == "reworded":
             run.emit("step", {"summary": asked.why})
-        composed = not said_by_owner(asked.question, said)  # June wrote words the owner didn't: they see it first
+        # June wrote words the owner didn't: they see it first. Each sentence is checked as its own run of what they wrote,
+        # since a question with one of theirs left out (check_question) joins the sentences on either side of it.
+        composed = not said_by_owner([part for part in _SENTENCES.split(asked.question) if part.strip()], said)
         hand = hands.research(lambda: self._browse(run, asked, brain, turn, still))
         try:
             acted = await self.gate.act(
