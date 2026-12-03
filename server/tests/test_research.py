@@ -151,6 +151,58 @@ PAGES = {
 
 # --- the question ----------------------------------------------------------------------------------
 
+# A cue word and the value right after it, in a question as much as a statement: it never leaves. (Invented values.)
+WITH_A_SECRET = [
+    "What is the locker code 7731 used for?",
+    "What does the code 7731 on the gate do?",
+    "Is 7731 the locker code?",
+    "7731 is the code for the locker, what else could it open?",
+    "The code for the locker is 7731, is that safe?",
+    "my PIN 4821 isn't working, why?",
+    "Is passcode 0000 a bad choice?",
+    "password hunter2 is it strong?",
+    "Is the password sunflower42 strong enough?",
+    "Is 482913 a valid sign-in code?",
+    "Is 4111 1111 1111 1111 a real card number format?",
+]
+ORDINARY = [
+    "What is the best room 7731 style hotel booking site?",
+    "Which page 12 of the manual covers the fuse box?",
+    "What does a code of conduct usually say?",
+    "How do I reset my password from the app?",
+    "Which password manager is best for a family?",
+    "What is a good password policy for a small team?",
+    "What is the area code 4155 for?",
+    "Which zip code 94110 neighborhoods have good bakeries?",
+    "What does error code 5001 on a printer mean?",
+    "Is code review 2024 style advice still current?",
+]
+
+
+@pytest.mark.parametrize("question", WITH_A_SECRET)
+def test_a_cue_word_and_the_value_after_it_refuses_the_question(question):
+    asked = check_question(question, PrivacyStore(1.0))
+    assert asked.refused and asked.question == "", question
+
+
+@pytest.mark.parametrize("question", ORDINARY)
+def test_ordinary_words_and_numbers_still_go_out_as_asked(question):
+    asked = check_question(question, PrivacyStore(1.0))
+    assert not asked.refused and asked.question == question, question
+
+
+def test_a_task_with_a_code_in_its_question_never_runs_and_the_log_holds_no_code(tmp_path):
+    state = make_state(tmp_path)
+    web = Web(PAGES)
+    run = research(state, Scripted("never asked"), web, "What is the locker code 7731 used for?")
+    assert run.task.status == "failed" and web.asked == []  # nothing left
+    logged = json.dumps(state.gate.sentinel.tail(500))
+    assert "7731" not in logged and "locker" not in logged
+    assert [entry.get("result") for entry in audit(state, "research.run")] == ["refused: otp"]  # the kind of secret, not the words
+    assert "7731" not in " ".join(steps(run))
+
+
+
 
 def test_the_question_is_checked_before_anything_of_it_leaves(tmp_path):
     privacy = PrivacyStore(1.0)  # never sends health, money, messages and location, as a new server does

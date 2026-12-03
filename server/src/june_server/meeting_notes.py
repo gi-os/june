@@ -17,7 +17,8 @@ from typing import Protocol
 
 from .brain import ModelError
 from .models import NoteItem, Notes, Owed, TranscriptSegment
-from .redact import fence, redact
+from .redact import fence
+from .redact_text import redact_all as redact
 
 CHUNK_CHARS = 10_000  # of transcript in one model call
 QUOTE_CHARS = 140

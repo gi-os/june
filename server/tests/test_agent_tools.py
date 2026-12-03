@@ -224,6 +224,23 @@ def test_read_a_short_thread_whole(home):
     assert "Only part" not in said
 
 
+def test_a_chat_read_never_holds_a_password_a_list_of_codes_or_a_code_in_other_words(home):
+    state = seeded(home)
+    values = ["tango-61-lemon-zebra", "ABCD-EFGH-IJKL", "1234-5678-9012", "482913", "582913", "Sonnenblume42"]
+    body = (
+        "Your temporary password is: tango-61-lemon-zebra\nKeep these backup codes safe: ABCD-EFGH-IJKL, 1234-5678-9012\n"
+        "Ihr Bestätigungscode lautet 482913.\n您的验证码是 582913，10分钟内有效。\nIhr Passwort lautet Sonnenblume42\nSee you Saturday."
+    )
+    seed(state, mail_entry(30, 7, "Your account", "Cedar and Co", 1, body))
+    for said in (
+        use(home, state, "read_message", id=thread_id(state, "mail", "Your account")),
+        use(home, state, "search_messages", query="account"),
+    ):
+        for value in values:
+            assert value not in said, value
+    assert "See you Saturday." in use(home, state, "read_message", id=thread_id(state, "mail", "Your account"))
+
+
 def test_an_unknown_id_is_not_a_thread(home):
     state = seeded(home)
     turn: dict = {}

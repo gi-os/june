@@ -39,7 +39,7 @@ SECRETS = [OTP, "204 518", "204518", RECOVERY, TEMP, "abc123def456ghi789jkl012",
         (f"G-{OTP} is your Google verification code", f"{CODE} is your Google verification code"),
         (f"Use code: {RECOVERY} to sign in", f"Use code: {CODE} to sign in"),
         (f"Your PIN: 4829", f"Your PIN: {CODE}"),
-        (f"Your temporary password: {TEMP} please change it", f"Your temporary password: {PASSWORD_MARK} please change it"),
+        (f"Your temporary password: {TEMP} please change it", f"Your temporary password: {PASSWORD_MARK}"),  # the rest of the line goes: where it ends can't be told
         (f"Reset it here {RESET}.", f"Reset it here {LINK}."),
         (f"Sign in with one click: {MAGIC}", f"Sign in with one click: {LINK}"),
         (f"Recover your account <{RECOVER}>", f"Recover your account <{LINK}>"),
