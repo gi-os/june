@@ -1,38 +1,10 @@
 """Where a service sends you back after you sign in to it from Setup (a notes service, or a connector)."""
 
-import logging
-import re
-
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
 
 router = APIRouter()
 
-
-class HideSignInCodes(logging.Filter):
-    """The address a service sends you back to holds the sign-in code and state. They don't go in the access log.
-
-    With the log redaction installed, the address is already in the message when the filter sees the
-    line (``redact.install_log_redaction`` folds the arguments in); without it, it is one of the arguments.
-    """
-
-    _SECRET = re.compile(r"(?<=[?&])(code|state|error_description)=[^&\s\"]*")
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = self._hide(record.msg)
-        if isinstance(record.args, tuple):
-            record.args = tuple(self._hide(arg) if isinstance(arg, str) else arg for arg in record.args)
-        return True
-
-    def _hide(self, text: str) -> str:
-        return self._SECRET.sub(r"\1=…", text) if "/connectors/callback" in text else text
-
-
-def hide_codes_in_logs() -> None:
-    log = logging.getLogger("uvicorn.access")
-    if not any(isinstance(known, HideSignInCodes) for known in log.filters):
-        log.addFilter(HideSignInCodes())
 
 PAGE = """<!doctype html><meta name="viewport" content="width=device-width"><title>June</title>
 <body style="font: 17px -apple-system, sans-serif; margin: 3em 1.5em"><p>{}</p></body>"""
