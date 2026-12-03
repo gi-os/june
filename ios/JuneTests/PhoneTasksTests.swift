@@ -321,6 +321,17 @@ struct ReminderRemoveTests {
     }
 }
 
+struct SampleRemindersCalendarTests {
+    @Test func theSampleWaterBillIsInTodayOnABuddhistCalendarPhone() async throws {
+        var buddhist = Calendar(identifier: .buddhist)
+        buddhist.timeZone = TimeZone(identifier: "America/New_York")!
+        let now = try #require(newYork.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 12)))
+        let store = MemoryReminderStore.sample(now: now, calendar: buddhist)
+        let today = try await store.allReminders().shown(for: .today, now: now, calendar: buddhist)
+        #expect(today.contains { $0.title == "Pay the water bill" })
+    }
+}
+
 struct PhoneTaskOwnershipTests {
     private func done(_ id: String) -> PhoneTaskReport { PhoneTaskReport(status: .done, externalId: id) }
 
@@ -338,6 +349,18 @@ struct PhoneTaskOwnershipTests {
         ledger.record("ptk_1", kind: .reminderAdd, report: done("R-1"))
         ledger.record("ptk_2", kind: .reminderRemove, report: done("R-1"))
         #expect(!ledger.juneAdded("R-1"))
+    }
+
+    @Test func aRemovedReminderStaysUnownedAfterARestart() {
+        let key = "test.ledger.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: key); UserDefaults.standard.removeObject(forKey: key + ".owned") }
+        let first = PhoneTaskLedger(key: key)
+        first.record("ptk_1", kind: .reminderAdd, report: done("R-1"), at: Date(timeIntervalSince1970: 100))
+        first.record("ptk_2", kind: .reminderRemove, report: done("R-1"), at: Date(timeIntervalSince1970: 200))
+        #expect(!PhoneTaskLedger(key: key).juneAdded("R-1"))   // the add report is still there, but so is the removal
+        // The same when nothing was saved apart yet (a ledger from before ownership had its own key).
+        UserDefaults.standard.removeObject(forKey: key + ".owned")
+        #expect(!PhoneTaskLedger(key: key).juneAdded("R-1"))
     }
 
     @Test func ownershipSurvivesARestart() {

@@ -130,7 +130,10 @@ actor MemoryReminderStore: ReminderStore {
     static func sample(now: Date = .now, calendar: Calendar = .current) -> MemoryReminderStore {
         func day(_ offset: Int) -> ReminderDue {
             let date = calendar.date(byAdding: .day, value: offset, to: now) ?? now
-            let c = calendar.dateComponents([.year, .month, .day], from: date)
+            // Day-only dates are Gregorian, whatever calendar the phone uses.
+            var gregorian = Calendar(identifier: .gregorian)
+            gregorian.timeZone = calendar.timeZone
+            let c = gregorian.dateComponents([.year, .month, .day], from: date)
             return .day(year: c.year ?? 2026, month: c.month ?? 1, day: c.day ?? 1)
         }
         func time(_ offset: Int, _ hour: Int, _ minute: Int = 0) -> ReminderDue {

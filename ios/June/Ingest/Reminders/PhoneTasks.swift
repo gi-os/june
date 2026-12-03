@@ -43,11 +43,13 @@ final class PhoneTaskLedger: @unchecked Sendable {
         }
         if let key, let data = UserDefaults.standard.data(forKey: key + ".owned"),
            let saved = try? JuneCoding.makeDecoder().decode(Set<String>.self, from: data) {
-            owned = saved
-        }
-        // Ledgers saved before ownership was kept apart still hold their adds.
-        for entry in entries.values where entry.kind == .reminderAdd && entry.report.status == .done {
-            if let id = entry.report.externalId { owned.insert(ReminderID.normalize(id)) }
+            owned = saved   // what was saved is the truth, even when it is empty
+        } else {
+            // A ledger saved before ownership was kept apart: replay its adds and removes in the order they happened.
+            for entry in entries.values.sorted(by: { $0.at < $1.at }) where entry.report.status == .done {
+                guard let id = entry.report.externalId.map(ReminderID.normalize) else { continue }
+                if entry.kind == .reminderAdd { owned.insert(id) } else if entry.kind == .reminderRemove { owned.remove(id) }
+            }
         }
     }
 
