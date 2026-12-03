@@ -85,12 +85,18 @@ enum PushCategory: String, CaseIterable, Sendable {
         }
     }
 
+    /// What a hidden preview says. The same words the server sends when it keeps a push private.
+    static let hiddenPreviewsPlaceholder = "June has something for you"
+
     /// The system's categories, registered once at launch.
     static func registered() -> Set<UNNotificationCategory> {
         Set(allCases.map { category in
+            // With previews hidden on the lock screen, the words are replaced by this line: the title and body never show.
             UNNotificationCategory(identifier: category.rawValue,
                                    actions: category.actions.map(\.notificationAction),
-                                   intentIdentifiers: [], options: [])
+                                   intentIdentifiers: [],
+                                   hiddenPreviewsBodyPlaceholder: hiddenPreviewsPlaceholder,
+                                   options: [])
         })
     }
 }

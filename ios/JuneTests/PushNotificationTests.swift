@@ -157,6 +157,13 @@ struct PushCategoryTests {
         #expect(categories.first { $0.identifier == "june.needs_you.cost" }?.actions.isEmpty == true)
         #expect(categories.first { $0.identifier == "june.info" }?.actions.isEmpty == true)
     }
+
+    @Test func hiddenPreviewsShowNoWordsOfOurs() {
+        for category in PushCategory.registered() {
+            #expect(category.hiddenPreviewsBodyPlaceholder == "June has something for you")
+            #expect(!category.options.contains(.hiddenPreviewsShowTitle))   // the title hides too
+        }
+    }
 }
 
 /// What the Approve and Deny buttons do without opening June.
