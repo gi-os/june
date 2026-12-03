@@ -273,3 +273,14 @@ def test_the_token_check_reads_a_chunked_answer_and_refuses_an_encoded_one():
     assert _payload(b"plain", [], "GET") == b"plain"
     with pytest.raises(_Refused):
         _payload(b"\x1f\x8b...", [("Content-Encoding", "gzip")], "GET")
+
+
+def test_the_chunked_reader_is_quick_with_many_small_chunks():
+    import time
+
+    from june_server.app_packages.proxy import _payload
+
+    body = b"1\r\nx\r\n" * 200_000 + b"0\r\n\r\n"
+    started = time.monotonic()
+    assert _payload(body, [("Transfer-Encoding", "chunked")], "GET") == b"x" * 200_000
+    assert time.monotonic() - started < 2

@@ -448,3 +448,18 @@ def test_a_held_tool_gets_its_card_again_when_the_last_one_is_gone(tmp_path):
     first, second, said, content = play(scenario)
     assert first != second and said.endswith("it waits for the owner's OK.")
     assert "Your loans, one title a line." in content and "Every loan you have." in content
+
+
+def test_an_update_whose_tools_dont_start_leaves_the_old_version_in_place(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1"))
+        asked = await rig.packages.update(install_id, write_app(tmp_path / "v2", manifest=bumped("1.0.1"), tools="this is not python\n"), "outside")
+        said = await rig.approve(asked["proposal"].id)
+        return install_id, said
+
+    install_id, said = play(scenario)
+    assert said.startswith("failed: Nothing changed")
+    record = rig.packages.store.get(install_id)
+    assert record.version == "1.0.0" and "not python" not in (rig.packages.store.package_dir(install_id) / "tools" / "server.py").read_text()
