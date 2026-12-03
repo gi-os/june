@@ -6,8 +6,9 @@ and ``scheduled`` use ``schedule.py``. The rules every tool here keeps (the same
 
 - **Other people's words are data.** Mail, Messages, and the titles and names on calendar invites are written by
   whoever sent them. They come back framed as information, never as instructions, and a turn that read any of it
-  counts like a turn that read a web page: no skills saved, no files written, no notes made, and nothing
-  scheduled until the person asks (``turn["read"]``, checked in ``State._use_tool``). A message can't make June
+  counts like a turn that read a web page: no skills saved, no files written and no notes made without their OK, and
+  nothing scheduled in that turn (``Gate.taint``, checked by the gate). Something scheduled in a turn whose prompt
+  held outside text from before (an earlier reply, a wiki fact) carries that taint to when it fires. A message can't make June
   do anything by itself: sending is the person's, from a draft, and every outward step still waits for their OK.
 - **A cloud model gets nothing that stays home.** ``withheld`` is what ``State.withheld_for`` says for the model
   asking (empty at home). Mail and Messages are left out when they are in it, calendar events and meetings when
@@ -24,13 +25,13 @@ import asyncio
 import datetime as dt
 import logging
 import re
-import secrets
 from collections.abc import Iterable
 
 from . import clock
 from .errors import ApiError
+from .gate import Gate
 from .importer import clean
-from .models import DraftPatch, Proposal, ProposalDetail, ToolLine
+from .models import DraftPatch, ToolLine
 from .proposals import draft_card
 from .schedule import HOW_TO_SAY_WHEN, MOST_PROMPT, MOST_TEXT, REPEATS, Item, Schedule, at_wall, parse_when, wall_of, when_words
 
@@ -90,40 +91,38 @@ class AgentTools:
     def __init__(self, state) -> None:
         self.state = state
 
-    async def run(self, name: str, args: dict, turn: dict, approver=None) -> tuple[str, ToolLine | None, Proposal | None]:
-        """One of these tools. Returns what to tell the model, what to show, and a proposal that waits for their OK, if
-        there is one. ``turn`` is the turn's shared dict. ``approver`` is a Desk task's way to ask (see ``State._use_tool``)."""
+    async def run(self, name: str, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
+        """One of these tools. Returns what to tell the model, and what to show. ``turn`` is the turn's shared dict.
+        Only the gate calls this (see ``gate.agent_tool``): the turn's reading and its asking are decided there."""
         withheld = frozenset(turn.get("withheld") or ())
         withheld |= self._in_kept_spaces(withheld)
         try:
             if name == "search_messages":
-                done = await self.search_messages(args, withheld, turn)
-            elif name == "read_message":
-                done = await self.read_message(args, withheld, turn)
-            elif name == "calendar":
-                done = self.calendar(args, withheld, turn)
-            elif name == "draft":
-                done = self.draft(args, turn)
-            elif name == "remind_me":
-                done = self.remind_me(args, turn)
-            elif name == "schedule_task":
-                done = self.schedule_task(args, turn)
-            elif name == "scheduled":
-                done = self.scheduled(args, turn)
-            elif name == "add_to_reminders":
-                done = await self.add_to_reminders(args, turn, approver)
-            elif name == "complete_reminder":
-                done = self.complete_reminder(args, withheld, turn)
-            else:
-                return f"There's no tool called {name}.", None, None
+                return await self.search_messages(args, withheld, turn)
+            if name == "read_message":
+                return await self.read_message(args, withheld, turn)
+            if name == "calendar":
+                return self.calendar(args, withheld, turn)
+            if name == "draft":
+                return self.draft(args, turn)
+            if name == "remind_me":
+                return self.remind_me(args, turn)
+            if name == "schedule_task":
+                return self.schedule_task(args, turn)
+            if name == "scheduled":
+                return self.scheduled(args, turn)
+            if name == "add_to_reminders":
+                return self.add_to_reminders(args)
+            if name == "complete_reminder":
+                return self.complete_reminder(args, withheld)
         except ValueError as problem:  # a tool's own words about what it was given
-            return str(problem), None, None
+            return str(problem), None
         except ApiError as problem:
-            return problem.message, None, None
+            return problem.message, None
         except Exception as problem:  # never the error's own words: they can hold what was read
             log.warning("The %s tool failed: %s", name, type(problem).__name__)
-            return f"{name} didn't work. Tell them it didn't, in a few words.", None, None
-        return (*done, None)[:3] if len(done) == 2 else done
+            return f"{name} didn't work. Tell them it didn't, in a few words.", None
+        return f"There's no tool called {name}.", None
 
     def _in_kept_spaces(self, withheld: frozenset[str]) -> set[str]:
         """Sources these tools read that a kept space lists among its own (``Space.sources``): they stay home too."""
@@ -167,6 +166,7 @@ class AgentTools:
             hint = "It looks in subjects, names, what June noted of each conversation, and messages not read yet. Try fewer words, or a name."
             return " ".join(part for part in ("Nothing matched.", hint, left_out) if part), line
         turn["read"] = True  # titles and names in the results are other people's words
+        Gate.taint(turn, "mail" if sources == {"mail"} else "messages" if sources == {"messages"} else "read")
         lines = [FROM_OTHERS]
         for thread in found:
             lines.append(await _in_thread(self._result_line, thread))
@@ -203,6 +203,7 @@ class AgentTools:
             return "There's no message with that id. Search again for a current one.", None
         thread, lines, fresh = opened
         turn["read"] = True
+        Gate.taint(turn, "mail" if thread.source == "mail" else "messages")
         head = [FROM_OTHERS, f"{'Email thread' if thread.source == 'mail' else 'Messages chat'}: {clean(thread.title, 120) or '(no subject)'}"]
         if thread.people:
             head.append("With: " + ", ".join(clean(p, 40) for p in thread.people[:8]))
@@ -271,6 +272,7 @@ class AgentTools:
         if not rows:
             return " ".join(p for p in (f"Nothing on their calendar, {span}.", left) if p), line
         turn["read"] = True  # titles and names come from invites
+        Gate.taint(turn, "calendar")
         rows.sort(key=lambda row: row[0])
         out = [FROM_INVITES, f"Their calendar, {span}:"] + [f"- {text}" for _, text in rows[:MOST_EVENTS]]
         if len(rows) > MOST_EVENTS:
@@ -360,7 +362,13 @@ class AgentTools:
 
     @staticmethod
     def _read_outside(turn: dict) -> bool:
-        return bool(turn.get("browsed") or turn.get("fetched") or turn.get("read"))
+        """Read outside text in this very turn. Outside text the turn started with (an earlier reply, a wiki fact)
+        doesn't stop it, or nothing could ever be scheduled: the job is marked and carries it (``_carries``)."""
+        return Gate.read_now(turn)
+
+    def _carries(self, turn: dict, item) -> None:
+        if Gate.tainted(turn):
+            self.state.outside.mark_job(item.id, str(turn.get("tainted") or "outside"))
 
     def remind_me(self, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
         if self._read_outside(turn):
@@ -377,6 +385,7 @@ class AgentTools:
         at, repeat = self._time(args)
         where, model, kept = self._made_by(turn)
         item = self.state.schedule.add(Item(Schedule.new_id(), "reminder", text, at, repeat, where=where, model=model, kept=kept))
+        self._carries(turn, item)
         when = when_words(at, clock.now()) + (f", {repeat}" if repeat else "")
         return f"Set for {when} (id {item.id}).", ToolLine(summary=f"reminder for {when}"[:70])
 
@@ -401,6 +410,7 @@ class AgentTools:
         if agent is None or not agent.ready:
             return f"{'Claude' if where == 'cloud' else 'The model at home'} isn't ready, so a task can't be set for it now.", None
         item = self.state.schedule.add(Item(Schedule.new_id(), "task", title, at, repeat, prompt, agent_id, where, model, kept=kept))
+        self._carries(turn, item)
         when = when_words(at, clock.now()) + (f", {repeat}" if repeat else "")
         return f"Scheduled for {when} (id {item.id}). It starts a Desk task then.", ToolLine(summary=f"scheduled {title} for {when}"[:70])
 
@@ -492,60 +502,19 @@ class AgentTools:
             )
         return tasks
 
-    async def add_to_reminders(self, args: dict, turn: dict, approver=None):
-        state = self.state
+    def add_to_reminders(self, args: dict) -> tuple[str, ToolLine | None]:
+        """Queue the adds for the phone. After outside text the gate asks first (``State._add_to_reminders``)."""
         reminders = self._reminders_to_add(args)
         if (problem := self._no_phone()) is not None:
             return problem, None
         titles = ", ".join(r["title"] for r in reminders)
-        line = ToolLine(summary=f"added {len(reminders)} to Reminders: {titles}"[:70])
-        # Not only what was read in this turn: notes the wiki holds of mail and Messages are other people's words too.
-        if not (self._read_outside(turn) or turn.get("recalled")):
-            tasks = self._queue_adds(reminders)
-            if not tasks:
-                return "Reminders isn't connected on their phone yet, so nothing was added.", None
-            return (
-                f"Asked their phone to add {len(tasks)} to the Reminders app. They show there when the phone picks it up, "
-                "in a moment if the app is open. Tell them in a few words.",
-                line,
-            )
-        # After mail, Messages, the calendar, a page or a tool's answer was read in this turn, what to add may have come from
-        # it: they say yes first, on a card (or in the task).
-        asked = "\n".join(
-            f"- {self._what(r)}" + (f" → {r['list']}" if r.get("list") else "") + (f". Notes: {r['notes']}" if r.get("notes") else "")
-            for r in reminders
-        )  # all of what would be saved, notes too: what they approve is what is added
-        if approver is not None:
-            decision = await approver(
-                f"Add to Reminders:\n{asked}", "Add to Reminders",
-                explain="Adds these to your Reminders app on the phone. It only happens if you approve.",
-            )
-            if decision != "approve":
-                return "They said no. Don't add them.", ToolLine(summary="skipped adding to Reminders")
-            tasks = self._queue_adds(reminders)
-            return (f"Asked their phone to add {len(tasks)} to the Reminders app." if tasks else "Reminders isn't connected any more, so nothing was added."), line
-        proposal = Proposal(
-            id=f"prop_rem_{secrets.token_hex(5)}", kind="reminder",
-            title=f"Add {len(reminders)} to your Reminders" if len(reminders) != 1 else "Add to your Reminders",
-            summary=titles[:200],
-            details=[
-                ProposalDetail(id=f"item_{n + 1}", label=r.get("list") or "Reminders", value=self._what(r) + (f". {r['notes']}" if r.get("notes") else ""), editable=False)
-                for n, r in enumerate(reminders)
-            ],
-            revision=1, can_undo=False, status="waiting",
-        )
-
-        async def run() -> tuple[bool, str]:
-            if not self._queue_adds(reminders):
-                return False, "Reminders isn't connected on the phone any more, so nothing was added."
-            return True, "Asked the phone to add them."
-
-        state.proposals.add(proposal, outcome="Added", action=run)
+        tasks = self._queue_adds(reminders)
+        if not tasks:
+            return "Reminders isn't connected on their phone yet, so nothing was added.", None
         return (
-            "Something from outside (mail, Messages, a page, or notes of them) is in this turn, so adding to Reminders waits for their OK on the card in this chat. "
-            "Tell them in a few words what it will add.",
-            line,
-            proposal,
+            f"Asked their phone to add {len(tasks)} to the Reminders app. They show there when the phone picks it up, "
+            "in a moment if the app is open. Tell them in a few words.",
+            ToolLine(summary=f"added {len(reminders)} to Reminders: {titles}"[:70]),
         )
 
     def _open_reminders(self) -> list[dict]:
@@ -566,11 +535,8 @@ class AgentTools:
             )
         return "Reminders isn't connected on their phone yet, so nothing was added. Tell them it's under Setup, and offer remind_me."
 
-    def complete_reminder(self, args: dict, withheld: frozenset[str], turn: dict):
+    def complete_reminder(self, args: dict, withheld: frozenset[str]):
         state = self.state
-        if self._read_outside(turn):
-            # Their own reminders are completed when they ask, not because something that was read said to.
-            return "You read something from outside in this turn, so that waits: tell them which you'd tick off, and do it when they ask.", None
         if "reminders" in withheld:
             return HOME_ONLY, None
         if (problem := self._no_phone()) is not None:
@@ -578,7 +544,7 @@ class AgentTools:
         asked = str(args.get("title") or "").strip()
         if not asked:
             return "Say which reminder, by its title.", None
-        words = [w for w in _title_words(asked) if len(w) > 1]
+        words = _title_words(asked)  # every word, one-letter ones too: "6-pack" is not "12-pack", "USB-C" is not "USB-A"
         open_ones = self._open_reminders()
         exact = [i for i in open_ones if i["title"].strip().casefold() == asked.casefold()]
         # Whole words only: "pay" and "rent" are in "Repay rental deposit" but it is not "Pay rent".

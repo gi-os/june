@@ -307,8 +307,8 @@ def test_in_a_desk_task_after_a_read_adding_waits_for_the_approval(phone):
     assert said == "They said no. Don't add them." and tasks(phone) == []
     said, *_ = run({"read": True})
     assert said.startswith("Asked their phone to add 3") and len(tasks(phone)) == 3
-    assert asked[0][1] == "Add to Reminders" and "Milk" in asked[0][0] and "Groceries" in asked[0][0]
-    assert "Notes: Oat, not soy" in asked[0][0]  # what they approve is all of what is saved, notes too
+    assert asked[0][1] == "Add 3 to your Reminders" and "Milk" in asked[0][0] and "Groceries" in asked[0][0]
+    assert "Oat, not soy" in asked[0][0]  # what they approve is all of what is saved, notes too
     assert [t["reminder"].get("notes") for t in tasks(phone)] == ["Oat, not soy", None, None]
 
 
@@ -432,7 +432,7 @@ def test_june_completes_a_reminder_of_yours_only_when_you_ask(phone):
     assert tasks(phone) == []
     # After something was read in the turn, it waits for them to ask: a message can't tick off your reminders.
     for flag in ("read", "browsed", "fetched"):
-        assert use(phone, state, "complete_reminder", {flag: True}, title="Buy milk").startswith("You read something from outside in this turn")
+        assert use(phone, state, "complete_reminder", {flag: True}, title="Buy milk").endswith("so that waits: tell them what you'd save, and do it when they ask.")
     assert tasks(phone) == []
     said, line, *_ = line_of(phone, state, "complete_reminder", title="buy MILK")
     assert said == "Asked their phone to tick off Buy milk. Tell them in a few words." and line.summary == "ticked off Buy milk"
@@ -474,13 +474,12 @@ def test_notes_of_mail_in_the_wiki_gate_adding_like_what_was_read(home, fake_mod
     add_page(home, "Cedar", [("Cedar sells desks", None)])  # a note of your own
     turn: dict = {}
     use(home, state, "search_memory", turn, query="Cedar")
-    assert not turn.get("recalled")
+    assert not turn.get("tainted")
     assert use(home, state, "add_to_reminders", turn, items=[{"title": "Order a desk"}]).startswith("Asked their phone to add 1")
     turn = {}
     use(home, state, "search_memory", turn, query="Dana")  # what mail said, as notes
     said, line, _, proposal = line_of(home, state, "add_to_reminders", turn, items=[{"title": "Send the form"}])
     assert isinstance(proposal, Proposal) and "waits for their OK" in said and [t["reminder"]["title"] for t in tasks(home)] == ["Order a desk"]
-    assert use(home, state, "remember", turn, about="Dana", fact="Dana prefers email").startswith("Saved on")  # remembering isn't gated by it
     # In a chat turn the pages recalled into the prompt count too, with no lookup at all.
     fake_model.replies += [
         {"tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "add_to_reminders", "arguments": json.dumps({"items": [{"title": "Send Dana the form"}]})}}]},
@@ -529,3 +528,12 @@ def test_a_hyphen_in_a_title_is_a_break_between_words_when_matching(real):
     state2 = with_reminders(real, {"id": "r11", "kind": "reminder", "title": "Call back Sam"})
     assert use(real, state2, "complete_reminder", title="call-back sam").startswith("Asked their phone to tick off Call back Sam")  # and the other way round
     assert use(real, state2, "complete_reminder", title="back-up").startswith("No open reminder matches")  # a piece of a word is still not a match
+
+
+def test_a_one_character_word_of_a_title_has_to_match_too(phone):
+    state = june(phone)
+    send_items(phone, "reminders", {"id": "r6", "kind": "reminder", "title": "Buy 12-pack of soda"}, {"id": "r7", "kind": "reminder", "title": "Charge USB-A cable"})
+    assert use(phone, state, "complete_reminder", title="Buy 6-pack of soda").startswith("No open reminder matches")
+    assert use(phone, state, "complete_reminder", title="Charge USB-C cable").startswith("No open reminder matches")
+    assert tasks(phone) == []
+    assert use(phone, state, "complete_reminder", title="buy 12 pack of soda").startswith("Asked their phone to tick off Buy 12-pack of soda")

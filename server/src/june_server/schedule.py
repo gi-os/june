@@ -371,7 +371,10 @@ class Schedule:
 
     def _say(self, item: Item, text: str) -> None:
         where = "local" if self.tightened(item) else item.where  # what Claude may no longer see doesn't join what Claude reads
-        self.state._june_says(text, message_id=f"{SCHEDULED}{secrets.token_hex(4)}", brain=SimpleNamespace(where=where, model=item.model or "june"))
+        self.state._june_says(
+            text, message_id=f"{SCHEDULED}{secrets.token_hex(4)}", brain=SimpleNamespace(where=where, model=item.model or "june"),
+            outside=self.state.outside.job(item.id),  # set up after reading outside text: it carries that taint
+        )
 
     def _missed(self, item: Item, now: dt.datetime) -> None:
         """It was due while the server was off, and too long ago to be worth saying now."""
@@ -380,6 +383,8 @@ class Schedule:
         self._after(item, now)
 
     async def _start(self, item: Item, now: dt.datetime) -> bool:
+        if self.state.gate.paused:
+            return False  # it waits, still due: it starts once June is resumed, or says it was missed if that is too late
         if self.tightened(item):  # a task Claude wrote under looser settings doesn't start under stricter ones
             self._say(item, f"stopped {item.title[:100]} because your privacy settings changed")
             self._after(item, now)
@@ -391,7 +396,7 @@ class Schedule:
         before = dataclasses.replace(item)
         self._after(item, now)  # set for its next time (or taken off) and saved BEFORE it starts: a stop in between can't start it twice
         try:
-            self.state.start_task(item.title, agent, item.prompt)
+            self.state.start_task(item.title, agent, item.prompt, trigger="schedule", source=item.id)
         except ApiError as problem:
             log.info("A scheduled task didn't start: %s", problem.message)
             self.items = [before if i.id == before.id else i for i in self.items]  # put back as it was

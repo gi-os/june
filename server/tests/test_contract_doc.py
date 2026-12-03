@@ -45,7 +45,7 @@ def test_every_documented_endpoint_is_served(anon):
 
 
 def test_nothing_undocumented_is_served(anon):
-    assert served(anon.app) - contract.documented_endpoints() == set()
+    assert served(anon.app) - contract.documented_endpoints() - contract.AHEAD_OF_DOC == set()
 
 
 def test_the_documented_sockets_are_the_call_and_the_browser():

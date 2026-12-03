@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The Messages reader: the one program with Full Disk Access, handing June redacted texts only
+     (server/docs/zones.md). `sh server/deploy/dedicated-user.sh --zones --apply` fills in the JUNE_* words
+     and installs it as /Library/LaunchDaemons/io.github.gi-os.june-reader.plist (root:wheel 644).
+     Full Disk Access goes to JUNE_LIBEXEC/bin/june-reader-python, a copy of Python only the reader runs,
+     so Core's own Python never has it. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>io.github.gi-os.june-reader</string>
+  <key>UserName</key><string>JUNE_READER_USER</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>JUNE_LIBEXEC/bin/june-reader-python</string>
+    <string>-m</string><string>june_reader</string>
+    <string>--socket</string><string>/var/june/readers/messages.sock</string>
+    <string>--core-user</string><string>JUNE_CORE_USER</string>
+    <string>--chat-db</string><string>JUNE_OWNER_HOME/Library/Messages/chat.db</string>
+  </array>
+  <key>WorkingDirectory</key><string>/var/june/readers</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PYTHONPATH</key><string>JUNE_SITE_PACKAGES</string>
+    <key>PYTHONNOUSERSITE</key><string>1</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+  </dict>
+  <key>Umask</key><integer>63</integer>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/var/june/readers/reader.out</string>
+  <key>StandardErrorPath</key><string>/var/june/readers/reader.out</string>
+</dict>
+</plist>

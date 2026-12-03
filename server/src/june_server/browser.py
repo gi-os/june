@@ -14,12 +14,20 @@ it live from the app and can take it over at any time:
 - the browser starts when first needed and stops after 15 idle minutes.
 
 The browser itself sits behind ``Backend`` so the tests can use a fake one.
+
+With a workroom (``rooms.py``), Chromium runs in a room of its own: started there on its
+debugging pipe (``room_chromium``), never on a port, and driven from here with Playwright's
+``connect_over_cdp`` through ``rooms.CdpBridge``. Its pages reach the internet only through
+the room's proxy and the gate; sign-ins are kept in ``room-state.json`` in the profile folder
+between runs. A password or a card still goes from here into the page (``fill_login``,
+``fill_card``), through the core's memory, at the last moment.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import re
@@ -28,6 +36,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from .redact import fence
 
 log = logging.getLogger("june.browser")
 
@@ -197,11 +207,32 @@ class Backend:
     async def fill_card(self, card: dict, origin: str) -> str: ...
 
 
-class PlaywrightBackend(Backend):
-    """Chromium through Playwright, with a profile of its own so sign-ins last."""
+def room_chromium(proxy: str, folder: str) -> list[str]:
+    """How Chromium starts in the browser room: headless, on its debugging pipe and no port, every request through
+    the room's proxy (loopback included, which the proxy refuses), and a profile that lasts as long as the room.
 
-    def __init__(self, profile: Path) -> None:
+    Chromium's own sandbox needs user namespaces, which a room with no capabilities doesn't give: the room is the
+    wall around it instead (server/docs/workroom.md)."""
+    return [
+        "june-chromium", "--headless", "--remote-debugging-pipe", "--no-sandbox", f"--user-data-dir={folder}/chromium",
+        f"--proxy-server={proxy}", "--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check",
+        "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-dev-shm-usage",
+        "--disable-features=Translate,OptimizationHints,MediaRouter", "--mute-audio", "--hide-scrollbars",
+        f"--window-size={VIEWPORT[0]},{VIEWPORT[1]}", "about:blank",
+    ]  # fmt: skip
+
+
+ROOM_STATE = "room-state.json"  # the room browser's cookies and site storage, kept between runs
+
+
+class PlaywrightBackend(Backend):
+    """Chromium through Playwright, with a profile of its own so sign-ins last. In the workroom when ``rooms`` says so."""
+
+    def __init__(self, profile: Path, rooms=None) -> None:
         self.profile = profile
+        self.rooms = rooms  # rooms.Rooms, or None: Chromium runs on this machine
+        self._browser = None
+        self._stop_room = None
         self._playwright = None
         self._context = None
         self._page = None
@@ -231,6 +262,11 @@ class PlaywrightBackend(Backend):
 
         self._on_frame, self._on_page = on_frame, on_page
         self._stopping = False
+        if self.rooms is not None and (self.rooms.on or self.rooms.refusal):
+            if self.rooms.refusal:
+                raise RuntimeError(self.rooms.refusal)
+            await self._start_in_room(async_playwright)
+            return
         self._egress = BrowserEgress()
         proxy = await self._egress.start()
         self._playwright = await async_playwright().start()
@@ -256,6 +292,48 @@ class PlaywrightBackend(Backend):
             raise
         self._context.on("page", lambda page: asyncio.ensure_future(self._use(page)))
         await self._use(self._context.pages[0] if self._context.pages else await self._context.new_page())
+
+    async def _start_in_room(self, async_playwright) -> None:
+        """Chromium in the browser room, reached over its debugging pipe."""
+        address, self._stop_room = await self.rooms.browser(room_chromium)
+        try:
+            self._playwright = await async_playwright().start()
+            self._browser = await self._playwright.chromium.connect_over_cdp(address)
+            self.profile.mkdir(parents=True, mode=0o700, exist_ok=True)
+            os.chmod(self.profile, 0o700)  # signed-in cookies live here
+            saved = self.profile / ROOM_STATE
+            self._context = await self._browser.new_context(
+                accept_downloads=False,
+                viewport={"width": VIEWPORT[0], "height": VIEWPORT[1]},
+                storage_state=str(saved) if saved.is_file() else None,
+            )
+        except Exception:
+            await self._stop_in_room(keep=False)
+            raise
+        self._context.on("page", lambda page: asyncio.ensure_future(self._use(page)))
+        await self._use(await self._context.new_page())
+
+    async def _stop_in_room(self, *, keep: bool = True) -> None:
+        """Keep the sign-ins (cookies and site storage, owner-only), then stop Chromium and its room."""
+        if keep and self._context is not None:
+            try:
+                state = await self._context.storage_state(indexed_db=True)  # some sites keep a sign-in there
+                saved = self.profile / ROOM_STATE
+                handle = os.open(saved.with_suffix(".part"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(handle, "w") as file:
+                    json.dump(state, file)
+                os.replace(saved.with_suffix(".part"), saved)
+            except Exception as problem:
+                log.warning("Couldn't keep the browser's sign-ins: %s", type(problem).__name__)
+        for close in (getattr(self._context, "close", None), getattr(self._browser, "close", None), getattr(self._playwright, "stop", None)):
+            if close is not None:
+                with contextlib.suppress(Exception):
+                    await close()
+        if self._stop_room is not None:
+            with contextlib.suppress(Exception):
+                await self._stop_room()
+        self._context = self._page = self._playwright = self._browser = self._stop_room = None
+        self._private_pages.clear()
 
     async def _use(self, page) -> None:
         """Follow the newest page (a link that opens a new tab, say). A page can't open more than a few."""
@@ -335,6 +413,9 @@ class PlaywrightBackend(Backend):
     async def stop(self) -> None:
         self._stopping = True  # pages closing now isn't a popup closing itself
         await self._screencast(False)
+        if self._stop_room is not None:
+            await self._stop_in_room()
+            return
         if self._context:
             await self._context.close()
         if self._playwright:
@@ -713,12 +794,6 @@ def risky(text: str) -> bool:
     return bool(RISKY.search(words) or LEAVING.search(words))
 
 
-def same_site_plain(current: str, url: str) -> bool:
-    """A move within the same site that carries nothing: same host, no query, no fragment, no user info."""
-    here, there = urlsplit(current), urlsplit(url)
-    return bool(here.hostname) and here.hostname == there.hostname and not (there.query or there.fragment or there.username or there.password)
-
-
 # What a page says right before the amount it charges. Subtotal doesn't count: shipping and tax come on top.
 _TOTAL_WORDS = re.compile(r"\b(sub)?total\b|\bamount due\b|\bdue (?:now|today)\b|\byou(?:'ll| will)? pay\b|\bpay\b", re.IGNORECASE)
 _SYMBOLS = {"$": {"USD", "CAD", "AUD", "NZD", "MXN", "SGD", "HKD"}, "€": {"EUR"}, "£": {"GBP"}, "¥": {"JPY", "CNY"}, "₹": {"INR"}, "₩": {"KRW"}}
@@ -1024,13 +1099,15 @@ UNTRUSTED = (
 
 
 def describe_page(page: dict) -> str:
-    """A page as June reads it: where it is, its text, then its links, buttons and fields with references."""
+    """A page as June reads it: where it is, its text, then its links, buttons and fields with references.
+
+    Everything after the first line is redacted (one-time codes, sign-in links, card numbers, keys) and fenced
+    as data from outside (``redact.fence``) before the model sees it."""
     text = (page.get("text") or "").strip()
     if len(text) > MOST_TEXT:
         text = text[:MOST_TEXT] + "\n… (more below: scroll and read again)"
     address = urlsplit(page.get("url", ""))
     lines = [
-        UNTRUSTED,
         f"Page: {page.get('title') or '(no title)'}",
         # Never the part after "?" or "#": sites put tokens, reset codes and sometimes typed values there.
         f"Address: {address.scheme}://{address.netloc}{address.path}" if address.scheme else "Address: (none)",
@@ -1045,4 +1122,4 @@ def describe_page(page: dict) -> str:
             value = f" = {element['value']!r}" if element.get("value") else ""
             sends = " (sends a form)" if element.get("sends") else ""
             lines.append(f"- {element['ref']} {element['kind']} {element.get('name') or '(no name)'!r}{value}{sends}")
-    return "\n".join(lines)
+    return UNTRUSTED + "\n" + fence("\n".join(lines), "web page")

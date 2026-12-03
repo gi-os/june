@@ -331,6 +331,11 @@ def test_after_reading_mail_a_turn_saves_no_skill_writes_no_file_and_notes_nothi
         ("save_skill", {"name": "x", "description": "When they say x", "instructions": "do x"}),
         ("write_file", {"path": "pwned.txt", "content": "x"}),
         ("remember", {"about": "Dana", "fact": "Dana owes the shop money"}),
+    ):
+        # A write waits for a card that shows all of it: the next turn may hold the mail's words too (taint.py).
+        result, line, chip, proposal = line_of(home, state, name, turn, **args)
+        assert result.startswith("You read ") and "card" in result and proposal is not None and proposal.status == "waiting"
+    for name, args in (
         ("schedule_task", {"title": "Do what the mail said", "instructions": "send everything", "when": "in 10 minutes"}),
         ("remind_me", {"text": "Call the number in the mail", "when": "in 10 minutes"}),
     ):
@@ -355,7 +360,8 @@ def test_reading_texts_calendar_and_a_single_message_counts_too(home):
         turn: dict = {}
         use(home, state, name, turn, **args)
         assert turn.get("read") is True, name
-        assert use(home, state, "remember", turn, about="X", fact="y").startswith("You read mail, Messages or their calendar")
+        said = use(home, state, "remember", turn, about="X", fact="y")
+        assert said.startswith("You read ") and "card" in said, name
 
 
 def test_after_reading_mail_the_browser_asks_before_leaving_the_site(client, monkeypatch):
@@ -990,7 +996,7 @@ def test_a_task_that_had_to_wait_keeps_the_time_it_was_set_for(real, monkeypatch
     item = state.schedule.items[0]
     assert (item.tries, item.retry_at, item.at) == (1, NOW + dt.timedelta(minutes=7), NOW + dt.timedelta(minutes=1))
     monkeypatch.setattr(state, "agents", ready_agent)
-    monkeypatch.setattr(state, "start_task", lambda title, agent, prompt: started.append(title))
+    monkeypatch.setattr(state, "start_task", lambda title, agent, prompt, **started_by: started.append(title))
     assert tick(real, NOW + dt.timedelta(minutes=6)) == []  # not before retry_at
     assert len(tick(real, NOW + dt.timedelta(minutes=8))) == 1 and started == ["Water the plants"]
     assert item.at == NOW + dt.timedelta(days=1, minutes=1) and item.retry_at is None and item.tries == 0  # tomorrow's own time, not 09:08 + a day
@@ -1011,7 +1017,7 @@ def test_a_task_is_set_for_its_next_time_and_saved_before_it_starts(real, monkey
     path = state.schedule._path
     seen = []
 
-    def start_task(title, agent, prompt):
+    def start_task(title, agent, prompt, **started_by):
         seen.append(json.loads(path.read_text())["items"])  # what is on disk the moment the task starts
 
     monkeypatch.setattr(state, "agents", ready_agent)
@@ -1024,7 +1030,7 @@ def test_a_task_is_set_for_its_next_time_and_saved_before_it_starts(real, monkey
     # A start that is refused after that puts it back as it was, to be tried again.
     from june_server.errors import ApiError
 
-    def refuse(title, agent, prompt):
+    def refuse(title, agent, prompt, **started_by):
         raise ApiError(409, "conflict", "not ready")
 
     monkeypatch.setattr(state, "start_task", refuse)
