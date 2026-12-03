@@ -284,6 +284,34 @@ def test_a_link_s_digits_are_not_a_number_she_states():
     assert hustle.asks_for_facts("what's on https://news.example/2024/05/01?")  # a link's digits aren't sums to work out
 
 
+@pytest.mark.parametrize(
+    ("reply", "a_fact"),
+    [
+        ("[the shop](https://shop.example/hours)9 to 5", True),  # right after a closed Markdown link: a number she states
+        ("Call [them](https://shop.example)555 0100", True),
+        ("(https://shop.example)9", True),  # a bare link ends at the bracket
+        ("Try [the 9am slot](https://book.example/slots)", False),  # inside the link's own text: the link backs it
+        ("Try https://news.example/2024/05/01", False),  # a bare link that ends in digits is read whole
+        ("see https://news.example/2024/05/01.", False),
+    ],
+)
+def test_a_link_ends_where_it_ends(reply, a_fact):
+    assert hustle.states_facts(reply) is a_fact
+
+
+def test_a_number_right_after_a_link_is_sent_back_for_a_lookup(home, fake_model):
+    fake_model.replies += ["[the shop](https://shop.example/hours)9 to 5", looked_up(query="shop hours"), "9 to 5, from your notes."]
+    done(send(home, text="when does the shop open?", agent="local"))
+    assert fake_model.calls[1]["messages"][-1] == {"role": "user", "content": hustle.LOOK_FIRST}
+
+
+def test_the_same_answer_after_a_lookup_is_not_sent_back(home, fake_model):
+    fake_model.replies += [looked_up(query="shop hours"), "[the shop](https://shop.example/hours)9 to 5"]
+    reply = done(send(home, text="when does the shop open?", agent="local"))
+    assert len(fake_model.calls) == 2 and "9 to 5" in reply["text"]
+    assert all(m.get("content") != hustle.LOOK_FIRST for m in fake_model.calls[-1]["messages"])
+
+
 def test_an_answer_with_nothing_looked_up_is_asked_for_again_once(home, fake_model):
     fake_model.replies += [
         "the landlord's number is 555 0100, call after nine.",  # from its own head

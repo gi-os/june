@@ -100,8 +100,14 @@ _ASKS = re.compile(
     re.IGNORECASE,
 )
 _NUMBER = re.compile(r"\d+(?:[.,:]\d+)?")
-# A link is one word, and the digits in it are part of its address, not a number she states or is given.
-_LINK = re.compile(r"(?:\bhttps?://|\bwww\.|\bmailto:)\S+", re.IGNORECASE)
+# A link is one word, and the digits in it are part of its address, not a number she states or is given. It ends
+# where the link does, as taint.py reads links: a Markdown link (its text too) at its closing parenthesis, a bare
+# one at a space, a bracket or a quote. A number written right after a link is still a number she states.
+_LINK = re.compile(
+    r"\[[^\]\n]{0,300}\]\(\s*(?:https?://|www\.|mailto:)[^)\s]*\s*\)"
+    r"|(?:\bhttps?://|\bwww\.|\bmailto:)[^\s<>()\[\]{}\"'`]+",
+    re.IGNORECASE,
+)
 # A reply that says what she didn't check, or asks something back, isn't presenting a guess.
 _HONEST = re.compile(
     r"\b(?:didn't check|did not check|couldn't check|can't check|couldn't find|can't find|haven't checked|"
