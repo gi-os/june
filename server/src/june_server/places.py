@@ -23,6 +23,7 @@ import json
 import math
 import re
 import secrets
+import shlex
 import sys
 import unicodedata
 from collections.abc import Callable
@@ -313,8 +314,9 @@ def _write(path: Path, value: dict) -> None:
     scratch.replace(path)
 
 
-def applied_path(path: Path) -> Path:
-    return path.with_name(APPLIED_FILE)
+def applied_path(importer: Importer) -> Path:
+    """Where what ``undo`` needs is kept: in the wiki's own data folder, whatever plan file was used."""
+    return importer._made_path.with_name(APPLIED_FILE)
 
 
 def write_plan(importer: Importer, store, path: Path) -> Plan:
@@ -337,7 +339,7 @@ def _diff(before: dict, after: dict) -> dict:
 def apply(importer: Importer, store, path: Path, *, index=None) -> dict[str, int]:
     """Make what the plan file says, as one wiki change. Nothing changes if anything fails on the way."""
     record = _read(path)
-    done = applied_path(path)
+    done = applied_path(importer)
     if done.exists() and not _read(done).get("undone"):
         raise PlacesError("A clean-up was applied and not undone. Undo it first (june places undo).")
     with importer._lock:
@@ -345,6 +347,7 @@ def apply(importer: Importer, store, path: Path, *, index=None) -> dict[str, int
         if plan.steps() != record.get("steps"):
             raise PlacesError("The wiki or the phone's photos changed since this plan was made. Run june places plan again.")
         before = copy.deepcopy(importer._made)
+        head = store.head()
         change = f"chg_places_{secrets.token_hex(4)}"
         removed = 0
         try:
@@ -367,11 +370,16 @@ def apply(importer: Importer, store, path: Path, *, index=None) -> dict[str, int
             importer._made.clear()
             importer._made.update(before)
             raise
+        if store.head() == head:
+            # Nothing to commit: there is no change to take back, so there is no record, and the notes stay as they were.
+            importer._made.clear()
+            importer._made.update(before)
+            return {**plan.counts(), "removed": 0, "changed": False}
         importer._save(importer._made_path, importer._made)
         if index is not None:
             index.rebuild(store.pages(), store.head())
         _write(done, {"version": PLAN_VERSION, "at": clock.now().isoformat(timespec="seconds"), "change": change, "notes": _diff(before, importer._made), "undone": False})
-    return {**plan.counts(), "removed": removed}
+    return {**plan.counts(), "removed": removed, "changed": True}
 
 
 def _forget_notes(importer: Importer, step: dict) -> None:
@@ -388,10 +396,10 @@ def _forget_notes(importer: Importer, step: dict) -> None:
             made.pop(key)
 
 
-def undo(importer: Importer, store, path: Path, *, index=None) -> None:
+def undo(importer: Importer, store, *, index=None) -> None:
     """Take the apply back: its one wiki change, and the importer's notes as they were. Stops, changing nothing,
     when later changes built on it."""
-    done = applied_path(path)
+    done = applied_path(importer)
     if not done.exists():
         raise PlacesError("There is nothing to undo.")
     applied = _read(done)
@@ -451,7 +459,7 @@ def _open(args):
 
 
 def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = hold_data_folder) -> int:
-    """``june places plan``, ``june places apply [plan file]`` and ``june places undo [plan file]``."""
+    """``june places plan``, ``june places apply [plan file]`` and ``june places undo``."""
     parser = argparse.ArgumentParser(
         prog="june places",
         description="One page per place, with a count. plan only looks; apply and undo change your wiki, with June stopped.",
@@ -459,10 +467,15 @@ def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = ho
     parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it)")
     parser.add_argument("--data-dir", type=Path, help="the server's data folder, if it is not where the settings say")
     parser.add_argument("action", choices=("plan", "apply", "undo"))
-    parser.add_argument("plan_file", nargs="?", type=Path, help=f"the plan (default: {PLAN_FILE} in the data folder)")
+    parser.add_argument("plan_file", nargs="?", type=Path, help=f"plan and apply: the plan file (default: {PLAN_FILE} in the data folder)")
     args = parser.parse_args(argv)
+    if args.action == "undo" and args.plan_file is not None:
+        parser.error("undo takes no file: what it needs is kept in the data folder")
     importer, store, folder = _open(args)
     path = args.plan_file or folder / "mine" / PLAN_FILE
+    # The commands this one tells you to run next, with the same settings and plan file as this one.
+    flags = "".join(f" {flag} {shlex.quote(str(value))}" for flag, value in (("--config", args.config), ("--data-dir", args.data_dir)) if value)
+    named = f" {shlex.quote(str(args.plan_file))}" if args.plan_file else ""
     held = None
     if args.action != "plan":
         held = lock(folder)  # the lock June holds while she runs, on whatever port
@@ -474,13 +487,16 @@ def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = ho
             plan = write_plan(importer, store, path)
             say_counts(plan, say)
             say(f"Nothing was changed. The plan is in {path}. It holds page and fact ids only; keep it out of the repository.")
-            say("To make it: june stop, june places apply, june start. To take it back: june stop, june places undo, june start.")
+            say(f"To make it: june stop, june places{flags} apply{named}, june start. To take it back: june stop, june places{flags} undo, june start.")
         elif args.action == "apply":
             result = apply(importer, store, path)
-            say(f"Done. Removed {result['removed']} facts, merged {result['merge_pages']} pages, left {result['skipped']} alone.")
-            say("Take it back with june places undo (June stopped).")
+            if not result["changed"]:
+                say("Nothing to change: no page has per-day facts or a duplicate to merge. Nothing was applied, and there is nothing to undo.")
+            else:
+                say(f"Done. Removed {result['removed']} facts, merged {result['merge_pages']} pages, left {result['skipped']} alone.")
+                say(f"Take it back (June stopped): june places{flags} undo")
         else:
-            undo(importer, store, path)
+            undo(importer, store)
             say("Undone. The pages and facts are back as they were.")
     except PlacesError as problem:
         say(str(problem))

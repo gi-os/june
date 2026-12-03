@@ -126,7 +126,7 @@ def test_planning_again_after_apply_keeps_what_undo_needs(real, tmp_path):
     places.write_plan(importer, store, path)
     places.apply(importer, store, path, index=state.mine.index)
     places.write_plan(importer, store, path)  # to see what is left: it does not touch the undo record
-    places.undo(importer, store, path, index=state.mine.index)
+    places.undo(importer, store, index=state.mine.index)
     assert shape(store) == pages
 
 
@@ -158,7 +158,7 @@ def test_undo_leaves_the_counting_mode_as_it_was(real, tmp_path):
     path = tmp_path / "plan.json"
     assert places.write_plan(importer, store, path).merges
     places.apply(importer, store, path, index=state.mine.index)
-    places.undo(importer, store, path, index=state.mine.index)
+    places.undo(importer, store, index=state.mine.index)
     assert importer.one_page_per_place()
     send_items(real, "photos", photo(4, 12, "Gull Cliff, Seaview", CLIFF, day=2), photo(5, 12, "Gull Cliff, Seaview", CLIFF, day=3))
     assert texts(store, "Gull Cliff, Seaview") == ["Took 2 photos"]  # not a fact for each day
@@ -194,12 +194,12 @@ def test_undo_brings_back_both_pages_and_the_notes(real, tmp_path):
     places.write_plan(importer, store, path)
     places.apply(importer, store, path, index=state.mine.index)
     assert shape(store) != pages
-    places.undo(importer, store, path, index=state.mine.index)
+    places.undo(importer, store, index=state.mine.index)
     assert shape(store) == pages  # both cafés, every fact with its id
     assert json.dumps(importer._made, sort_keys=True) == made
     assert store.find("Harbor Café, Seaview").title == "Harbor Café, Seaview"
     with pytest.raises(PlacesError, match="nothing to undo"):
-        places.undo(importer, store, path)
+        places.undo(importer, store)
     # The importer goes on the way it did before: a fact per place and day.
     send_items(real, "photos", photo(13, 9, "Gull Cliff, Seaview", CLIFF, day=5))
     assert [f.date.isoformat() for f in store.find("Gull Cliff, Seaview").facts if f.text == "Took 1 photo"] == ["2026-12-05"]
@@ -216,9 +216,9 @@ def test_an_undo_that_would_conflict_stops_and_changes_nothing(real, tmp_path):
     store.remove_fact(cliff.id, count.id, by="you")
     pages, made, head = shape(store), json.dumps(importer._made, sort_keys=True), store.head()
     with pytest.raises(PlacesError, match="Nothing was changed"):
-        places.undo(importer, store, path)
+        places.undo(importer, store)
     assert (shape(store), json.dumps(importer._made, sort_keys=True), store.head()) == (pages, made, head)
-    assert json.load(open(places.applied_path(path)))["undone"] is False
+    assert json.load(open(places.applied_path(importer)))["undone"] is False
 
 
 def test_no_merge_on_distance_alone(real, tmp_path):
@@ -249,3 +249,41 @@ def test_the_command(real):
     said.clear()
     assert places.run([*args, "undo"], said.append, lock=lambda folder: object()) == 0
     assert "Undone" in said[0]
+
+
+def test_an_apply_that_changes_nothing_leaves_no_undo_record(real, tmp_path):
+    state, importer, store = kept(real)  # a new server: nothing to collapse, nothing to merge
+    send_items(real, "photos", photo(1, 9, "Harbor Cafe, Seaview"), photo(2, 10, "Gull Cliff, Seaview", CLIFF))
+    path, said = tmp_path / "plan.json", []
+    places.write_plan(importer, store, path)
+    head, made = store.head(), json.dumps(importer._made, sort_keys=True)
+    result = places.apply(importer, store, path, index=state.mine.index)
+    assert result["changed"] is False and not places.applied_path(importer).exists()
+    assert (store.head(), json.dumps(importer._made, sort_keys=True)) == (head, made)
+    with pytest.raises(PlacesError, match="nothing to undo"):
+        places.undo(importer, store)
+    # It does not block the next one: a spelling variant arrives, and that plan applies and undoes.
+    send_items(real, "photos", photo(3, 11, "Harbor Café, Seaview", NEARBY))
+    places.write_plan(importer, store, path)
+    assert places.apply(importer, store, path, index=state.mine.index)["changed"] is True
+    places.undo(importer, store, index=state.mine.index)
+
+
+def test_the_commands_it_prints_are_the_ones_that_work(real, tmp_path):
+    state, importer, store = build(real)
+    folder = state.settings.server.data_dir
+    custom = tmp_path / "elsewhere" / "my-plan.json"
+    said = []
+    base = ["--config", str(state.settings.source), "--data-dir", str(folder)]
+    free = lambda folder: object()  # noqa: E731 (June is not running)
+    assert places.run([*base, "plan", str(custom)], said.append, lock=free) == 0
+    printed = next(line for line in said if line.startswith("To make it"))
+    assert str(custom) in printed and str(folder) in printed  # the plan file and the data folder it was told
+    said.clear()
+    assert places.run([*base, "apply", str(custom)], said.append, lock=free) == 0
+    printed = next(line for line in said if line.startswith("Take it back"))
+    assert str(folder) in printed and printed.endswith("undo")
+    # That command, as printed, finds the record, though the plan lived somewhere else.
+    said.clear()
+    assert places.run([*base, "undo"], said.append, lock=free) == 0 and "Undone" in said[0]
+    assert not (custom.parent / places.APPLIED_FILE).exists()
