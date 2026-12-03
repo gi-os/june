@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import functools
 import hashlib
 import json
 import logging
@@ -112,6 +113,8 @@ from .inbox import Inbox
 from .life import Life
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import GateRecord, PasswordsUnavailable, open_vault
+from .research import AGENT as RESEARCH
+from .research import Research
 from .rooms import Rooms
 from .redact import fence
 from .sentinel import Sentinel
@@ -2441,15 +2444,49 @@ class State:
         local = bool(gpu.base_url) and not self.on_claude
         # With the cloud turned off in your privacy settings a Claude agent isn't offered. (A Claude server has no other model.)
         cloud = self.claude_brain(claude.default_model) is not None and (self.on_claude or self.privacy.settings.cloud != "never")
+        researcher = self.research_brain()
         return [
             Agent(id="local", name="June", model=gpu.main_model, where="local", ready=local),
             Agent(id="local_fast", name="June (fast)", model=gpu.fast_model, where="local", ready=local and bool(gpu.fast_model)),
             Agent(id="claude", name="Claude", model=claude.default_model, where="cloud", ready=cloud),
             Agent(id="claude_hard", name="Claude (hard tasks)", model=claude.hard_model, where="cloud", ready=cloud),
+            Agent(
+                id=RESEARCH, name="Research", model=getattr(researcher, "model", None) or gpu.main_model,
+                where=getattr(researcher, "where", "local"), ready=researcher is not None and self.research.ready(),
+            ),
         ]
+
+    @functools.cached_property
+    def research(self) -> Research:
+        """Research (contract 0.11, research.py): the open web, read in a room of its own by a model that holds
+        nothing of yours. Made when first asked for."""
+        return Research(self.gate, self.rooms, self.tasks, self.privacy, self.settings)
+
+    def research_brain(self) -> LocalModel | ClaudeBrain | None:
+        """The brain a research task thinks with: June's own (the model at home, or Claude on a server that runs on
+        Claude). Without a model at home it uses Claude only when your privacy settings let questions go to the cloud,
+        and then a question about what stays home doesn't run (``Research.start``)."""
+        if self.on_claude:
+            return self.brain
+        if self.settings.gpu.base_url and self._local is not None:
+            return self._local
+        return self.cloud_brain() if self.privacy.settings.cloud == "allowed" else None
 
     def start_task(self, title: str, agent: Agent, prompt: str, *, trigger: str = "you", source: str = "") -> Task:
         """A Desk task. ``trigger`` and ``source`` say what started it (you, or a ``schedule`` and its job), for grants."""
+        if agent.id == RESEARCH:
+            # Its own loop (research.py): no wiki, no profile, no tools but the open web. The question is the owner's
+            # own words unless a job wrote it.
+            brain = self.research_brain()
+            if brain is None or not self.research.ready():
+                raise ApiError(409, "conflict", f"{agent.name} is not ready")
+            was = self.withheld_for(brain)  # what a cloud model was kept from when it started: stricter since stops it
+            task = self.research.start(
+                title, prompt, brain, trigger=trigger, source=source, owner_said=prompt if (trigger or "you") == "you" else "",
+                still=lambda: "Your privacy settings changed, so this stopped." if self._tightened(brain, was) else "",
+            )
+            self.worker.task_started(task.id, agent.id, title, prompt, trigger=trigger, source=source)
+            return task
         if agent.id == "local":
             brain = self.brain
         elif agent.id == "claude":
