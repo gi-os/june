@@ -1,0 +1,6 @@
+{"money": {"transactions": [
+  {"name": "Corner Grocer", "amount": {"amount": "-182.40", "currency": "USD"}, "date": "2026-12-01", "category": "Groceries"},
+  {"name": "Corner Grocer", "amount": {"amount": "-141.10", "currency": "USD"}, "date": "2026-12-02", "category": "Groceries"},
+  {"name": "Bus pass", "amount": {"amount": "-64.00", "currency": "USD"}, "date": "2026-12-01", "category": "Transport"},
+  {"name": "Refund", "amount": {"amount": "20.00", "currency": "USD"}, "date": "2026-12-02", "category": "Groceries"}
+]}}
