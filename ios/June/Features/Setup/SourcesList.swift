@@ -162,13 +162,16 @@ private struct SourceRow: View {
                     .accessibilityLabel("\(buttonTitle) \(source.name)")
 
                     if source.status == .on || source.status == .connecting {
-                        Button("Turn off") { Task { await setup.disconnect(source) } }
-                            .buttonStyle(.plain)
-                            .font(.subheadline)
-                            .foregroundStyle(Color.ink2)
-                            .frame(minHeight: 44)
-                            .disabled(busy)
-                            .accessibilityLabel("Turn off \(source.name)")
+                        Button { Task { await setup.disconnect(source) } } label: {
+                            Text("Turn off")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.ink2)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(busy)
+                        .accessibilityLabel("Turn off \(source.name)")
                     }
                     if setup.denied.contains(source.id) {
                         Button("Open Settings") {

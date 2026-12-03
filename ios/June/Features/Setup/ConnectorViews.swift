@@ -13,7 +13,7 @@ private struct StatusChip: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(fill, in: Capsule())
-            .fixedSize()
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -44,9 +44,9 @@ struct ConnectorRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) { titles; Spacer(minLength: 8); chipView }
-                VStack(alignment: .leading, spacing: 8) { titles; chipView }
+            HStack(alignment: .top, spacing: 8) {
+                titles.frame(maxWidth: .infinity, alignment: .leading)
+                chipView
             }
             buttons
         }
@@ -110,13 +110,16 @@ struct ConnectorRow: View {
 
     @ViewBuilder private func disconnectButton(_ shown: Bool) -> some View {
         if shown {
-            Button("Disconnect") { confirmingDisconnect = true }
-                .buttonStyle(.plain)
-                .font(.subheadline)
-                .foregroundStyle(Color.ink2)
-                .frame(minHeight: 44)
-                .disabled(busy)
-                .accessibilityLabel("Disconnect \(source.name)")
+            Button { confirmingDisconnect = true } label: {
+                Text("Disconnect")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.ink2)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(busy)
+            .accessibilityLabel("Disconnect \(source.name)")
         }
     }
 }
