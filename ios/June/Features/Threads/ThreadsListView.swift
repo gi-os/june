@@ -40,7 +40,7 @@ struct ThreadsListView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { await threads.load() }
         }
-        .presentationDetents([.medium, .large])
+        .halfSheetDetents()
     }
 
     private func row(_ thread: ChatThread) -> some View {
