@@ -117,9 +117,9 @@ struct MockJuneAPI: JuneAPI {
 
     // MARK: Pairing and status
 
-    func pair(code: String, deviceName: String) async throws -> String {
+    func pair(code: String, deviceName: String, keys: DeviceKeys?) async throws -> PairResponse {
         await pause(300)
-        return "sample-token"
+        return PairResponse(token: "sample-token", deviceId: "dev_sample", scope: "app", canApprove: true)
     }
 
     func revokeDevice() async throws {}
