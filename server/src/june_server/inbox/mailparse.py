@@ -232,6 +232,12 @@ def _read(text: str):
     return name, angle, after, comments, seps, state == "after", written
 
 
+def _tidy(address: str) -> str:
+    """The spaces around an @ or a dot, outside a quoted local part, taken out (what a comment between address parts leaves)."""
+    parts = re.split(r'("(?:[^"\\]|\\.)*")', address)
+    return "".join(part if part.startswith('"') else re.sub(r"\s*([@.])\s*", r"\1", part) for part in parts).strip()
+
+
 def _mailbox(text: str) -> tuple[str, str] | None:
     """The display name (as sent, encoded words not decoded: see ``decoded``) and address of ONE mailbox, or None.
 
@@ -252,6 +258,8 @@ def _mailbox(text: str) -> tuple[str, str] | None:
         address, shown = "".join(angle).strip(), "".join(name)
     else:
         address, shown = "".join(written).strip(), comments[0] if comments else ""
+    if comments:
+        address = _tidy(address)  # a comment may sit next to the @ or a dot: the spaces it leaves are folding, not part of the address
     if not _ADDRESS.fullmatch(address):
         return None
     shown = " ".join(shown.split())
@@ -285,7 +293,13 @@ def _pieces(text: str) -> list[str]:
         current.append(c)
         i += 1
     pieces.append("".join(current))
-    return [piece for piece in pieces if piece.strip()]
+    return [piece for piece in pieces if not _blank(piece)]
+
+
+def _blank(piece: str) -> bool:
+    """Nothing but spaces and comments (what a trailing comment after the last mailbox leaves): not another mailbox."""
+    found = _read(piece)
+    return not piece.strip() or (found is not None and not "".join([*found[0], *found[1], *found[2]]).strip() and not found[5])
 
 
 def sender_of(header: str) -> tuple[str, str]:

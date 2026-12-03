@@ -243,6 +243,8 @@ def test_a_sender_address_is_not_split_at_commas(rig):
         ("robin@example.org (Team, West)", "Team, West", "robin@example.org"),  # a comma in a comment is not a list
         ("Robin (Team, West) <robin@example.org>", "Robin", "robin@example.org"),
         ("Robin <robin@example.org (work)>", "Robin", "robin@example.org"),  # a comment inside the brackets
+        ("robin @ example.org (work)", "work", "robin@example.org"),  # spaces around a comment next to the @ are folding
+        ("robin(a)@example.org", "a", "robin@example.org"),
         ('"a  b"@example.org', "", '"a  b"@example.org'),  # the spaces in a quoted local part are kept: not the same mailbox as "a b"
         ('"a b"@example.org', "", '"a b"@example.org'),
         ('Robin <"a,b@example.com"@example.net>', "Robin", '"a,b@example.com"@example.net'),  # a quoted local part may hold a comma and an @
@@ -326,3 +328,11 @@ def test_a_literal_utf8_name_and_commented_recipients_are_read_and_safe_to_store
     assert mail is not None and (mail.from_name, mail.from_addr) == ("Rôbin Valé", "robin@example.org")
     mail.from_name.encode("utf-8")  # no surrogate characters: a database takes it
     assert mail.to == ["owner@example.org", "sam@example.org"] and mail.to_names == ["Team, West", "Sam"]
+
+
+def test_a_comment_after_the_last_recipient_is_not_another_recipient():
+    from june_server.inbox.mailparse import _addressed_to_one, recipients_of
+
+    assert recipients_of("a@example.org, b@example.org (the team)") == [("", "a@example.org"), ("the team", "b@example.org")]
+    assert _addressed_to_one({"To": "Team: a@example.org, b@example.org; (note)"})  # two people and a comment: still addressed to two, not three
+    assert not _addressed_to_one({"To": "a@example.org, b@example.org, c@example.org"})
