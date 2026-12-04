@@ -28,16 +28,82 @@ final class BrowserUITests: XCTestCase {
 
         let state = app.staticTexts["browserState"]
         XCTAssertTrue(state.waitForLabel("June needs you", timeout: 10), "June didn't ask for help")
-        XCTAssertEqual(app.staticTexts["browserNote"].label, "Enter the code")
+        XCTAssertEqual(app.staticTexts["browserNote"].label, "Solve the check on example.com")
         XCTAssertEqual(app.buttons["browserHandBack"].label, "Let June continue")
 
         image.tap()
         XCTAssertTrue(state.waitForLabel("You have it", timeout: 5), "A tap didn't take the browser")
-        XCTAssertFalse(app.staticTexts["browserNote"].exists, "The note should go once you have it")
+        XCTAssertEqual(app.staticTexts["browserNote"].label, "Solve the check on example.com", "What June asked should stay while you have it")
+        XCTAssertEqual(app.buttons["browserHandBack"].label, "Let June continue", "The one button should not change its words")
 
         app.buttons["browserHandBack"].tap()
+        XCTAssertTrue(app.staticTexts["browserBannerState"].waitForLabel("June is carrying on", timeout: 5), "No line that June goes on")
         XCTAssertTrue(state.waitForLabel("June is browsing", timeout: 5), "Hand back didn't give it back")
         XCTAssertFalse(app.buttons["browserHandBack"].exists, "Hand back should hide while June works")
+    }
+
+    /// A tap on June's notification, the person check, and giving the browser back: the whole hand-off, with no server.
+    /// The notification is the one the server sends, read and routed as a real tap is (`-JuneNotificationTap`).
+    @MainActor
+    func testNotificationToTheLiveViewAndHandBack() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneWelcomed", "YES",
+                               "-JuneTab", "today", "-serverURL", "", "-JuneNotificationTap", "browser"]
+        app.launch()
+
+        // One tap: the live view is up, with the page and what June needs.
+        let image = app.images["browserFrame"].firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 20), "The notification didn't open the browser")
+        let banner = app.staticTexts["browserBannerState"]
+        XCTAssertTrue(banner.waitForLabel("June needs you", timeout: 10), "No banner")
+        XCTAssertEqual(app.staticTexts["browserNote"].label, "Solve the check on example.com")
+        XCTAssertEqual(app.staticTexts["browserSite"].label, "Site example.com", "Whose page it is should show")
+        let button = app.buttons["browserHandBack"]
+        XCTAssertEqual(button.label, "Let June continue")
+
+        // The box is small on a phone: a tap on it only lands if it lands where the finger is.
+        let page = image.frame
+        let scale = min(page.width / 1280, page.height / 800)
+        let origin = CGPoint(x: (page.width - 1280 * scale) / 2, y: (page.height - 800 * scale) / 2)
+        let box = CGVector(dx: (origin.x + 412 * scale) / page.width, dy: (origin.y + 420 * scale) / page.height)
+        image.coordinate(withNormalizedOffset: box).tap()
+        XCTAssertTrue(app.staticTexts["browserTitle"].waitForLabel("Checkout, verified", timeout: 5), "The tap didn't land on the box")
+        XCTAssertTrue(banner.waitForLabel("You have it", timeout: 5))
+        XCTAssertEqual(app.staticTexts["browserNote"].label, "Solve the check on example.com")
+        XCTAssertEqual(app.staticTexts["browserSite"].label, "Site example.com", "The site stays while you have it")
+
+        // Giving it back: the line says June goes on, and it goes by itself a few seconds later.
+        button.tap()
+        XCTAssertTrue(banner.waitForLabel("June is carrying on", timeout: 5), "No line that June goes on")
+        XCTAssertFalse(app.buttons["browserHandBack"].exists)
+        XCTAssertTrue(app.staticTexts["browserState"].waitForLabel("June is browsing", timeout: 5))
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 15), "The line should go by itself")
+    }
+
+    /// Turning the phone must not start the live view over: the connection, what June asked and the page stay.
+    @MainActor
+    func testTurningThePhoneKeepsWhereYouAre() {
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch()
+        app.open(URL(string: "june://browser")!)
+        let state = app.staticTexts["browserState"]
+        XCTAssertTrue(state.waitForLabel("June needs you", timeout: 10))
+        app.images["browserFrame"].firstMatch.tap()   // ticks the box, and takes the browser
+        XCTAssertTrue(state.waitForLabel("You have it", timeout: 5))
+        XCTAssertTrue(app.staticTexts["browserTitle"].waitForLabel("Checkout, verified", timeout: 5))
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.images["browserFrame"].firstMatch.waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 2)   // a restart needs a moment to show itself
+        XCTAssertEqual(app.staticTexts["browserState"].label, "You have it", "Turning the phone started it over")
+        XCTAssertEqual(app.staticTexts["browserTitle"].label, "Checkout, verified")
+        XCTAssertEqual(app.staticTexts["browserNote"].label, "Solve the check on example.com")
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.images["browserFrame"].firstMatch.waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertEqual(app.staticTexts["browserState"].label, "You have it")
     }
 
     @MainActor
@@ -52,6 +118,20 @@ final class BrowserUITests: XCTestCase {
         image.swipeUp()
         XCTAssertTrue(state.waitForLabel("You have it", timeout: 5), "A drag didn't reach the page")
         XCTAssertEqual(image.frame.minY, before.minY, accuracy: 1, "The screen moved with the page")
+    }
+
+    /// Dragging down on the page scrolls the page; it must not take the sheet with it.
+    @MainActor
+    func testDraggingDownOnThePageKeepsTheSheetOpen() {
+        let app = launch()
+        app.open(URL(string: "june://browser")!)
+        let image = app.images["browserFrame"].firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 10), "No browser image")
+        let state = app.staticTexts["browserState"]
+        XCTAssertTrue(state.waitForLabel("June needs you", timeout: 10))
+        image.swipeDown()
+        XCTAssertTrue(state.waitForLabel("You have it", timeout: 5), "A drag down didn't reach the page")
+        XCTAssertTrue(app.images["browserFrame"].firstMatch.exists, "The drag closed the sheet")
     }
 
     @MainActor
@@ -95,7 +175,12 @@ final class BrowserUITests: XCTestCase {
         address.typeText("draft")
         let draft = try XCTUnwrap(address.value as? String)
         XCTAssertTrue(draft.contains("draft"))
-        app.textFields["browserText"].tap()
+        // The address steps aside while you type into the page, and comes back with its draft.
+        let field = app.textFields["browserText"]
+        field.tap()
+        field.typeText("x")
+        app.buttons["browserSend"].tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 5), "The address should come back")
         XCTAssertEqual(address.value as? String, draft)
     }
 

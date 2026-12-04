@@ -159,6 +159,10 @@ struct RootView: View {
                 .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil && threads.open == nil)
                 // A side thread, from Chat or from a card.
                 .sheet(item: Bindable(threads).open) { withStores(ThreadView(thread: $0)) }
+                // June is waiting for you in the browser: a side thread, which is its own sheet, would keep it from showing.
+                .onChange(of: store.browserRoute) { _, open in
+                    if open { threads.open = nil }
+                }
                 .environment(\.juneWide, wide)
                 // For sheets that open at half height: they need to know when the window is too short for that.
                 .environment(\.windowHeight, geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
@@ -261,10 +265,20 @@ private struct ConsentPresenter: ViewModifier {
     }
 }
 
+/// The page-size sheet from medium widths up, the plain phone sheet below that. It is one modifier whose value
+/// changes, not a branch in a view builder: a branch makes the sheet's content new when the phone turns, and new
+/// content has lost what it held (the browser its connection, a draft its text).
+private struct SheetSizing: PresentationSizing {
+    var wide: Bool
+
+    func proposedSize(for root: PresentationSizingRoot, context: PresentationSizingContext) -> ProposedViewSize {
+        let sizing: any PresentationSizing = wide ? PagePresentationSizing.page : AutomaticPresentationSizing.automatic
+        return sizing.proposedSize(for: root, context: context)
+    }
+}
+
 private extension View {
-    /// The page-size sheet from medium widths up; a plain phone sheet below that.
-    @ViewBuilder
     func sized(_ wide: Bool) -> some View {
-        if wide { presentationSizing(.page) } else { self }
+        presentationSizing(SheetSizing(wide: wide))
     }
 }
