@@ -51,6 +51,7 @@ from .brain import SCHEDULED, SOURCE_CATEGORY, ModelError
 from .errors import ApiError, not_found
 from .models import Card, ImageRef, Message, Proposal, Queue, QueueItem, Steer, Thread, ThreadFrom, ThreadLink, dump, iso
 from .privacy import Route
+from .memory.personal import stays_personal
 
 if TYPE_CHECKING:
     from .state import State
@@ -995,5 +996,12 @@ def _short(text: str, most: int) -> str:
     return text if len(text) <= most else text[: most - 1].rstrip() + "…"
 
 
+PLAIN_TITLE = "About: a message"
+
+
 def _title(text: str) -> str:
+    """A side thread's title, from the message it is about. A message of the kinds that stay personal (#457) gives a plain
+    one, with none of its words."""
+    if stays_personal(text):
+        return PLAIN_TITLE
     return f"About: {_short(text, TITLE_WORDS)}"

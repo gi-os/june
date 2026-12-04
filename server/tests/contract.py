@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.13"
+VERSION = "0.12"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -557,18 +557,18 @@ TASK_STATUS = OneOf("working", "needs_you", "done", "failed")
 AGENT = {"id": ident, "name": text, "model": text, "where": OneOf("local", "cloud"), "ready": boolean}
 TASK = {
     "id": ident, "title": text, "agent_id": ident, "status": TASK_STATUS, "updated_at": iso_time,
-    "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time),  # 0.13: a task waiting for you in the browser
+    "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time),  # next contract version: a task waiting for you in the browser
 }
 TASK_EVENTS = {
     "step": {"summary": text},
     "message": MESSAGE,
     "approval": {"id": ident, "title": text, "command": text, "explain": text, "proposal_id": Opt(prefixed("prop_"))},
     "change": {"label": text, "before": text, "after": text},
-    "status": {"status": TASK_STATUS, "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time)},  # 0.13: the two waiting fields
+    "status": {"status": TASK_STATUS, "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time)},  # next contract version: the two waiting fields
     "steer": STEER,  # 0.11
 }
 
-# --- browser (0.13: site, host, help and pointer; the rest since 0.5) ---------
+# --- browser (next contract version: site, host, help and pointer; the rest since 0.5) -
 
 
 def only_true(value, path):
