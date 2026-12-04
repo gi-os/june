@@ -2,7 +2,8 @@
 
 ``GET /browser`` says who has it. ``/browser/live`` is a WebSocket: frames,
 the page and the state go down while you watch; taps, scrolls, typing, keys,
-an address or ``back`` go up and make the browser yours until ``hand_back``.
+a finger pressed, moved and let go (``pointer``), an address or ``back`` go up
+and make the browser yours until ``hand_back``.
 """
 
 import asyncio
@@ -92,7 +93,7 @@ async def live(socket: WebSocket) -> None:
             except ValueError:
                 continue
             if isinstance(message, dict):
-                await browser.your_input(message)
+                await browser.your_input(message, queue)
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
