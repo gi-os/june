@@ -216,6 +216,31 @@ def test_a_task_of_a_job_that_fails_after_it_started_is_told_in_the_stream_once(
     assert len(stream_cards(real, "job")) == 1
 
 
+def test_a_job_you_stop_or_remove_puts_no_card_on_today_for_the_task_it_ended(real, now):
+    import asyncio
+
+    state_ = state(real)
+    now["now"] = at(10)
+    job = make_job(real, kind="task", prompt="Do it", at="2026-12-04 09:00")
+    item = state_.schedule.items[0]
+
+    async def waits(run):
+        await asyncio.sleep(60)
+
+    async def go():
+        task = state_.tasks.create_real("Sweep the mail", "local", "m", waits)
+        state_.jobs.ran(item, "running", task_id=task.id)
+        await asyncio.sleep(0.05)
+        await state_.jobs.stop(job["id"])
+        await asyncio.sleep(0.1)
+        return task
+
+    task = asyncio.run(go())
+    assert state_.tasks.get(task.id).task.status == "failed"
+    assert state_.jobs.runs_of(job["id"])["items"][0]["summary"] == "Stopped with its job"  # the run still says so
+    assert stream_cards(real, "job") == []  # but it is not news: you asked
+
+
 def test_a_morning_recap_stays_when_today_is_read_again_and_keep_works_on_it(real, now):
     state(real).activity.record("filed", "Filed 3 emails", on_her_own=True, count=3, noun="email")
     # The evening before, nothing was sent (as if quiet hours held it): the first read is the morning.
