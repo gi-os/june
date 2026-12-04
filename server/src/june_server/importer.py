@@ -99,14 +99,16 @@ def dropped_facts() -> int:
     return _dropped
 
 
-def clean_fact(text: str | None, most: int = 300) -> str:
-    """A fact the wiki will take, or "" when there is none: it was empty, or still holds a secret after masking."""
+def clean_fact(text: str | None, most: int = 300, *, count: bool = True) -> str:
+    """A fact the wiki will take, or "" when there is none: it was empty, or still holds a secret after masking.
+    ``count=False`` only looks: a fact that still holds a secret is neither counted nor logged."""
     global _dropped
     text = clean(text, most)
     if text and contains_secret(text):
-        with _dropped_lock:
-            _dropped += 1
-        log.warning("Dropped a fact that still held a secret (%d so far)", _dropped)
+        if count:
+            with _dropped_lock:
+                _dropped += 1
+            log.warning("Dropped a fact that still held a secret (%d so far)", _dropped)
         return ""
     return text + "." if _LOOKS_LIKE_A_LABEL.search(" " + text) else text
 
