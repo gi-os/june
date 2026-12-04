@@ -13,6 +13,7 @@ from june_server import clock
 from june_server import gate as gate_module
 from june_server import state as state_module
 from june_server.config import BrowserSettings, load_settings
+from june_server.config_types import ConfigError
 from june_server.push import BROWSER_REMINDER, Quiet, remind_at, wait_ends
 from test_browser import browsing, call, yes  # noqa: F401 (fixture)
 from test_grants import SHOP, door
@@ -49,15 +50,17 @@ def test_the_limit_stays_between_a_quarter_hour_and_a_day():
     assert BrowserSettings().wait_for_you == 12 * HOURS
     assert BrowserSettings(wait_for_you_hours=0.01).wait_for_you == 0.25 * HOURS
     assert BrowserSettings(wait_for_you_hours=100).wait_for_you == 24 * HOURS
-    assert BrowserSettings(wait_for_you_hours=float("nan")).wait_for_you == 12 * HOURS  # never a wait that can't end
+    with pytest.raises(ConfigError, match="wait_for_you_hours accepts only a number"):
+        BrowserSettings(wait_for_you_hours=float("nan"))  # never a wait that can't end
 
 
 @pytest.mark.parametrize("value", ["nan", "inf", "0", "-3", '"soon"', "true"])
 def test_a_wait_that_isnt_a_number_of_hours_stops_the_server_at_startup(tmp_path, value):
     config = tmp_path / "june.local.toml"
     config.write_text(f"[browser]\nwait_for_you_hours = {value}\n")
-    with pytest.raises(ValueError, match="wait_for_you_hours"):
+    with pytest.raises(ConfigError, match="wait_for_you_hours") as refused:
         load_settings(config)
+    assert "\n" not in str(refused.value)
     config.write_text("[browser]\nwait_for_you_hours = 6\n")
     assert load_settings(config).browser.wait_for_you == 6 * HOURS
 

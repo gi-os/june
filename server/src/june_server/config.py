@@ -422,6 +422,7 @@ class WorkerSettings:
     cloud_daily_tokens: int = field(default=20_000, metadata={"min": 0})  # on a Claude brain, the most background work may use in a day
 
 
+@typed("[browser]")
 @dataclass(frozen=True)
 class BrowserSettings:
     # How long a Desk task waits for you when June needs you in her browser (a person check, a code), in hours. If it
@@ -430,7 +431,7 @@ class BrowserSettings:
 
     @property
     def wait_for_you(self) -> float:
-        """The wait in seconds, kept between 15 minutes and a day (``_hours`` refuses anything else at startup)."""
+        """The wait in seconds, kept between 15 minutes and a day."""
         hours = float(self.wait_for_you_hours)
         return min(max(hours if math.isfinite(hours) else 12.0, 0.25), 24.0) * 3600.0
 
@@ -450,15 +451,12 @@ class BudgetSettings:
     calls_daily_tokens: int = field(default=150_000, metadata={"min": 0})
 
 
-def _hours(value) -> float:
-    """A number of hours, more than none: a typo or nan stops the server at startup instead of breaking a wait later."""
-    try:
-        hours = float(value)
-    except (TypeError, ValueError):
-        hours = math.nan
-    if isinstance(value, bool) or not math.isfinite(hours) or hours <= 0:
-        raise ValueError("[browser] wait_for_you_hours is a number of hours, like 12")
-    return hours
+def _hours(value: float) -> float:
+    """More than none, so 0 stops the server at startup instead of ending every wait at once. Text, a switch and nan
+    have already been refused by the field's type (``check_table``)."""
+    if value <= 0:
+        raise ConfigError(f"[browser] wait_for_you_hours accepts a number more than 0, like 12. Found {value}.")
+    return float(value)
 
 
 def _quiet_hours(value) -> str:
@@ -627,6 +625,7 @@ SECTIONS = {
     "budgets": BudgetSettings,
     "workroom": WorkroomSettings,
     "push": PushSettings,
+    "browser": BrowserSettings,
 }
 # Lists of tables, by the name of the list in the file.
 TABLE_LISTS = {"meeting_services": MeetingServiceSettings, "mcp.servers": McpServerSettings, "connectors.add": ConnectorEntry}
