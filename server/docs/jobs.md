@@ -20,8 +20,10 @@ All hidden from the schema until contract 0.11 is on `main` (`routes/jobs.py`).
 | `PATCH /jobs/{id}` | `paused`, `at`, `repeat`, `prompt`, and `budget` (ahead of the contract). Answers `{ "job", "proposal"? }` |
 | `POST /jobs/{id}/run` | Run now, as if its time had come. `409` while it runs, over budget, or while June is paused |
 | `DELETE /jobs/{id}` | Takes it off the schedule and ends its grants |
-| `POST /jobs` | Make one (ahead of the contract, which makes jobs in chat). `201` with the job, or `202` with a proposal |
-| `POST /jobs/{id}/stop` | Pauses it and ends its grants. Ahead of the contract |
+| `POST /jobs` | Make one (ahead of the contract, which makes jobs in chat). `201` with the job, or `202` with a proposal. Described only here for now: `docs/api.md` (Jobs) does not list it |
+| `POST /jobs/{id}/stop` | Pauses it, ends its grants, and ends a Desk task of it that is waiting or working (below). Described only here for now: `docs/api.md` (Jobs) does not list it |
+
+Stopping or removing a job ends a Desk task it started that is waiting or working, before its next step: an OK it waits for is let go, and the task ends as failed, "Stopped with its job". A command it is running ends with it (the command and what it started, #433). A step that is not a command and is already under way may still finish.
 
 ## The gate
 
@@ -48,5 +50,4 @@ Runs are in `jobs.json`, 100 per job at most, 30 days. A run of a Desk task show
 
 ## Not built
 
-- Cancelling a Desk task already running when you stop or remove its job: the Desk has no way to do that. It finishes.
 - A run's `activity_ids` (what a Desk task changed).
