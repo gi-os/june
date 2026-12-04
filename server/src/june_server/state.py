@@ -102,6 +102,7 @@ from .browser import (
     PRIVATE_PAGE,
     BrowserBusy,
     JuneBrowser,
+    PageProblem,
     PlaywrightBackend,
     describe_page,
     domain_of,
@@ -128,7 +129,6 @@ from .budgets import Budgets, metered
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
 from . import cards as one_time
 from .cards import CardError
-from .browser import PageProblem
 from .grants import Grants
 from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
@@ -2245,8 +2245,6 @@ class State:
                             return await approver(*asked, **more)
 
                 return await self._browse(name, args, backend, patient, read_before, hold)
-        except PageProblem as problem:
-            return problem.words, None, None, None  # said in plain words: a blocked address, no answer, a download
         except TimeoutError:
             # A page that never lets go (a busy loop): start the browser fresh rather than hang.
             log.warning("A browser step took too long; restarting the browser")
@@ -2255,6 +2253,8 @@ class State:
         except Exception as problem:
             # Never the error's own words: a page can put text in them, and some quote what was typed.
             log.info("A browser step failed: %s", type(problem).__name__)
+            if isinstance(problem, PageProblem):  # said in plain words: a blocked address, no answer, a download
+                return problem.words, None, None, None
             return "That browser step didn't work. Read the page again before trying another way.", None, None, None
         finally:
             self.browser.done()
