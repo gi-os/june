@@ -373,7 +373,7 @@ final class AppStore {
         do {
             let unpaired = try HTTPJuneAPI(serverAddress: server, token: nil, session: pairingSession)
             let keys = await Self.keysForPairing()
-            let answer = try await unpaired.pair(code: trimmed, deviceName: "iPhone", keys: keys?.publicKeys)
+            let answer = try await unpaired.pair(code: trimmed, deviceName: DeviceName.current, keys: keys?.publicKeys)
             // `server` was captured before the request, so the token is saved for the server that issued it
             // even if the field changed meanwhile.
             guard saveToken(answer.token, Keys.token(for: server)) else {
