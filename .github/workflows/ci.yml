@@ -197,9 +197,10 @@ jobs:
           ')
           xcodebuild -scheme June -destination "platform=iOS Simulator,id=$simulator" "$TEST_FILTER" build test
 
-  # The iPhone UI smoke set: nine tests on a fresh simulator, about five minutes of tests. They cover the first run, a first
-  # message, a message taken back, a tap on a place on the map, approving a proposal with a cost, a signed approval after
-  # the device check, a mismatched digest being refused, a pairing link that asks first, and Settings opening from Today.
+  # The iPhone UI smoke set: nine tests on a fresh simulator, about five minutes of tests after nine of build and
+  # simulator. They cover the first run, a first message, a message taken back, a tap on a place on the map, approving a
+  # proposal with a cost, a signed approval after the device check, a mismatched digest being refused, a pairing link
+  # that asks first, and Settings opening from Today.
   # It runs on every pull request and every push to main that changes the app (`detect`: `ios`), and no label skips it.
   #
   # The three tests under SMOKE_REQUIRED are the security tests (the two signed-approval ones and the pairing-link one).
@@ -215,7 +216,10 @@ jobs:
     if: needs.detect.outputs.ios == 'true'
     runs-on: macos-26
     continue-on-error: true
-    timeout-minutes: 15
+    # The first run took 12.7 minutes in the tests step with six of the nine tests: 9.3 before the first test starts
+    # (build and a fresh simulator), then 3 for the six. The nine take about 14.5, so the limits leave room for a slow
+    # runner too.
+    timeout-minutes: 30
     # On main only the newest app change gets a smoke run, as for `ios`; every pull request has its own group.
     concurrency:
       group: ${{ github.event_name == 'push' && 'ios-smoke-main' || format('ios-smoke-{0}', github.run_id) }}
@@ -242,7 +246,7 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Smoke tests
-        timeout-minutes: 13
+        timeout-minutes: 25
         run: |
           set -o pipefail
           xcodebuild -version
