@@ -29,7 +29,7 @@ from phone import Phone
 from june_server import clock, control, intents, signing, waiting
 from june_server.app import create_app
 from june_server.deps_token import still_here
-from june_server.devices import MOST_WAITING, TOO_MANY_WAITING, Devices, clean_name, open_window, window_hash
+from june_server.devices import MOST_WAITING, TOO_MANY_WAITING, Devices, RemovalNotSaved, clean_name, open_window, window_hash
 from june_server.routes.proposals import TAILSCALE
 from june_server.sentinel import read_tail
 from june_server.token_first import TokenBeforeBody
@@ -1034,3 +1034,29 @@ def test_the_check_before_the_body_reads_the_path_as_the_routes_do(server):
         assert (status, reached) == (200, [f"{root}/v1/today"]), (root, body)
         status, body, reached = run_the_check(server, "GET", "/v1/pair", ipad._auth(), root_path=root)  # an open route
         assert (status, reached) == (200, [f"{root}/v1/pair"]), (root, body)
+
+
+def test_a_terminal_removal_of_a_device_that_waits_that_the_disk_could_not_take_is_not_a_denial(server, monkeypatch):
+    """``june devices revoke`` is another process and cannot keep trying: on a full disk its removal is not one (``once``), so the device is still
+    paired and still waits, and it is not a denial either. Nothing is remembered about the device and the gate's log has no denied line, only the
+    removal's own line, which says it is still paired."""
+    from test_device_removal import full_disk
+
+    phone = pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())  # waits
+    terminal = Devices(server.app.state.settings.server.data_dir)
+    told, noted = [], []
+    terminal.on_event = lambda event, record, by: told.append((event, by))
+    terminal.note = lambda *what: noted.append(what)
+    with monkeypatch.context() as disk:
+        full_disk(disk)
+        with pytest.raises(RemovalNotSaved):
+            terminal.revoke_id(ipad.id, by="terminal", once=True)
+    assert told == [] and terminal.ended(ipad.token) is None
+    assert len(noted) == 1 and noted[0][2].endswith(", could not be saved, so it is still paired")
+    assert status(ipad)["state"] == "waiting" and "iPad" in names(phone)
+    # A new run of the command, with room, removes it, and then it is a denial: told, and remembered.
+    again = Devices(server.app.state.settings.server.data_dir)
+    again.on_event = lambda event, record, by: told.append((event, by))
+    assert again.revoke_id(ipad.id, by="terminal", once=True) is not None
+    assert told == [("denied", "terminal")] and again.ended(ipad.token)["state"] == "denied"
