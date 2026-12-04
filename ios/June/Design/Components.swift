@@ -246,3 +246,19 @@ struct SheetList<Content: View>: View {
         List { Group { content }.listRowBackground(Color.card) }.sheetGround()
     }
 }
+
+/// What a screen shows when its data could not be loaded: the words, and Try again. The same on every screen, so an empty
+/// screen always means empty.
+struct LoadFailedLine: View {
+    let text: String
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(text).font(.footnote).foregroundStyle(Color.ink3)
+            Button("Try again", action: retry).font(.footnote).frame(minHeight: 44)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("loadFailed")
+    }
+}
