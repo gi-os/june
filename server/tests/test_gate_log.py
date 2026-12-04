@@ -180,10 +180,10 @@ def test_a_removal_that_could_not_be_saved_yet_is_in_the_log_all_the_same(tmp_pa
     gone = registry.listing()[0]["id"]
     monkeypatch.setattr("june_server.saving.put", full_disk)  # nothing can be written
     with pytest.raises(NotSaved) as kept:
-        registry.revoke_id(gone, by="terminal")
+        registry.revoke_id(gone, by="the phone")
     assert kept.value.kept and registry.listing() == []  # in effect: it stays removed, and is written when it can be
     removed = [entry for entry in read(data / "audit.jsonl") if entry.get("kind") == "device_removed"]
-    assert [(entry["target"], entry["by"]) for entry in removed] == [(gone, "terminal")]  # and the line is there: the log says what is so
+    assert [(entry["target"], entry["by"]) for entry in removed] == [(gone, "the phone")]  # and the line is there: the log says what is so
     assert removed[0]["detail"].endswith(", not saved yet")  # and says it is not settled, so a later reader doesn't take it for settled
     monkeypatch.undo()  # room is back: the saving helper's retry writes the removal
     registry.saver.retry()
@@ -191,6 +191,21 @@ def test_a_removal_that_could_not_be_saved_yet_is_in_the_log_all_the_same(tmp_pa
     after = [entry for entry in read(data / "audit.jsonl") if entry.get("kind") == "device_removed"]
     assert after == removed  # and the retry wrote no second "removed" line: one line, which said it was not saved yet when it was made
     assert verify_file(data / "audit.jsonl").ok
+
+
+def test_a_removal_from_the_terminal_that_could_not_be_saved_says_it_was_not_removed(tmp_path, monkeypatch):
+    """The terminal is another process: when it cannot write, nothing was removed, and the log says so."""
+    data = tmp_path / "data"
+    registry = Devices(data)
+    registry.note = Sentinel(data).admin
+    registry.pair(open_window(data).code, "iPad", "owner-address")
+    gone = registry.listing()[0]["id"]
+    monkeypatch.setattr("june_server.saving.put", full_disk)
+    with pytest.raises(NotSaved):
+        registry.revoke_id(gone, by="terminal")
+    removed = [entry for entry in read(data / "audit.jsonl") if entry.get("kind") == "device_removed"]
+    assert [(entry["target"], entry["by"]) for entry in removed] == [(gone, "terminal")]
+    assert removed[0]["detail"].endswith(", not removed, it could not be saved") and "not saved yet" not in removed[0]["detail"]
 
 
 def test_a_removal_that_was_saved_says_nothing_about_waiting(tmp_path):

@@ -4,6 +4,7 @@ that had not started. Every way of removing one, and every streaming route."""
 import asyncio
 import datetime as dt
 import json
+import logging
 import threading
 
 import pytest
@@ -327,7 +328,8 @@ def test_a_removal_that_cannot_be_saved_is_a_503_and_the_phone_stays_gone(client
         answer = client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"})
     assert answer.status_code == 503 and answer.json()["error"]["code"] == "unavailable"
     message = answer.json()["error"]["message"]
-    assert "could not be saved" in message and "remove the device again" in message and "restarts" in message  # freeing space alone is not enough: nothing retries
+    assert "disk is full" in message and "June saves it when there is room" in message and "restarts" in message  # nothing more to do: June saves it herself, and a restart before then brings it back
+    assert "again" not in message  # removing it again would only answer 404
     # In memory it is gone: the token is refused, what it held has ended.
     assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
     assert opened.ended.wait(5)
@@ -468,7 +470,7 @@ def test_the_savers_retry_does_not_put_back_a_phone_the_terminal_removed_meanwhi
     assert device_id not in restarted and other_id not in restarted and keep_id in restarted
 
 
-def test_the_command_line_says_so_and_leaves_the_phone_paired(tmp_path, monkeypatch):
+def test_the_command_line_says_so_and_leaves_the_phone_paired(tmp_path, monkeypatch, caplog):
     from test_devices_command import command, setup_folder
 
     config, registry = setup_folder(tmp_path)
@@ -476,6 +478,8 @@ def test_the_command_line_says_so_and_leaves_the_phone_paired(tmp_path, monkeypa
     full_disk(monkeypatch)
     code, out = command(config, "revoke", phone["id"])
     assert code == 1 and "could not be saved" in out and "nothing was removed" in out and "still paired" in out
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]  # none of the saver's own log lines show in the terminal
+    assert logging.root.manager.disable == 0  # and the command put logging back
     assert "Traceback" not in out and "Removed" not in out
     monkeypatch.undo()
     assert phone["id"] in {item["id"] for item in Devices(tmp_path / "data").listing()}

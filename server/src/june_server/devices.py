@@ -110,13 +110,16 @@ def _refused(message: str) -> ApiError:
     return ApiError(401, "invalid_code", message)
 
 
+NOT_REMOVED = "not removed, it could not be saved"  # the log's words for a removal from the terminal that the disk could not take: it is another process, so nothing was written and the server still has the device
+
+
 class RemovalNotSaved(NotSaved):
     """A device was removed in memory (its token is refused, what it held has ended) but the file could not be written.
     It is a ``NotSaved``, as every change that takes power away and could not be written is: ``kept`` is true."""
 
     def __init__(self) -> None:
         super().__init__(
-            "The device is removed for now, but the removal could not be saved. Free some space on the disk and remove the device again, or it comes back when June restarts.",
+            "The device is removed, but the disk is full, so it is not saved yet. June saves it when there is room. If June restarts before then, the device comes back.",
             kept=True,
         )
 
@@ -787,7 +790,7 @@ class Devices:
                     del self._devices[digest]
                     saved = self._save_removal(digest)
                     # removed in effect, written or not yet (saving.py): in the log either way, and the line says which
-                    self._noted("device_removed", record, by or "server", actor, "" if saved else "not saved yet")
+                    self._noted("device_removed", record, by or "server", actor, "" if saved else NOT_REMOVED if by == "terminal" else "not saved yet")
                     removed = {**record, "device_name": clean_name(record.get("device_name"))}
                     break
             else:
