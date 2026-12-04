@@ -165,11 +165,13 @@ struct MapView: View {
         PlacesMapView(places: places.places, fitToken: fitToken, selectedID: $selectedPlaceID)
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.line, lineWidth: 1))
+            // The map only. On the whole pane it would also cover the place card drawn over it, and the card could not be found.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(MapID.map)
             .padding(.horizontal, 16)
             .overlay(alignment: .bottom) {
                 if let place = selectedPlace { placeCard(place).padding(.horizontal, 28).padding(.bottom, 12) }
             }
-            .accessibilityIdentifier("places-map")
     }
 
     private func placeCard(_ place: MapPlace) -> some View {
@@ -194,7 +196,9 @@ struct MapView: View {
             .padding(.leading, 16).padding(.trailing, 4).padding(.vertical, 8)
         }
         .frame(maxWidth: 460)
-        .accessibilityIdentifier("place-card")
+        // One element for the card, so it has its own identifier and its text, Open and Close stay findable inside it.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(MapID.card)
     }
 
     // MARK: Wide: every board at once
@@ -492,4 +496,10 @@ private extension View {
     func cardWidth(_ width: CGFloat?) -> some View {
         if let width { frame(width: width - 24, alignment: .leading) } else { frame(maxWidth: .infinity, alignment: .leading) }
     }
+}
+
+/// The accessibility identifiers of the places map and of the card over it. They differ, so a test or a tool finds each by its own.
+enum MapID {
+    static let map = "places-map"
+    static let card = "place-card"
 }
