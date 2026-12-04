@@ -379,7 +379,7 @@ final class AppStore {
             guard saveToken(answer.token, Keys.token(for: server)) else {
                 // The server made a device for this token, and the phone cannot keep the token: give the device back.
                 await giveBack(token: answer.token, server: server)
-                pairingNote = "Could not save the pairing on this device."
+                pairingNote = "Could not save the pairing on this device. Try again, or restart the device."
                 return nil
             }
             keep(keys, for: server, answer: answer)

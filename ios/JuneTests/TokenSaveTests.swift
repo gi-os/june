@@ -21,7 +21,7 @@ struct TokenSaveTests {
         app.saveToken = { _, _ in false }
         let paired = await app.pair(code: "123456")
         #expect(!paired)
-        #expect(app.pairingNote == "Could not save the pairing on this device.")
+        #expect(app.pairingNote == "Could not save the pairing on this device. Try again, or restart the device.")
         #expect(!app.isPaired)
     }
 
