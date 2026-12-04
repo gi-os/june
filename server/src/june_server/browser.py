@@ -19,7 +19,8 @@ With a workroom (``rooms.py``), Chromium runs in a room of its own: started ther
 debugging pipe (``room_chromium``), never on a port, and driven from here with Playwright's
 ``connect_over_cdp`` through ``rooms.CdpBridge``. Its pages reach the internet only through
 the room's proxy and the gate; sign-ins are kept in ``room-state.json`` in the profile folder
-between runs. A password or a card still goes from here into the page (``fill_login``,
+between runs (on this machine, the cookies Chromium would forget when it stops are kept in
+``session-cookies.json`` there). A password or a card still goes from here into the page (``fill_login``,
 ``fill_card``), through the core's memory, at the last moment.
 """
 
@@ -223,6 +224,7 @@ def room_chromium(proxy: str, folder: str) -> list[str]:
 
 
 ROOM_STATE = "room-state.json"  # the room browser's cookies and site storage, kept between runs
+SESSION_COOKIES = "session-cookies.json"  # the cookies with no expiry of the browser on this machine, kept between runs
 
 
 class PlaywrightBackend(Backend):
@@ -290,8 +292,48 @@ class PlaywrightBackend(Backend):
             await self._egress.stop()
             self._playwright = self._egress = None
             raise
+        await self._restore_session_cookies()
         self._context.on("page", lambda page: asyncio.ensure_future(self._use(page)))
         await self._use(self._context.pages[0] if self._context.pages else await self._context.new_page())
+
+    async def _keep_session_cookies(self) -> None:
+        """Chromium forgets a cookie that has no expiry when it stops, so a site that signs you in with one asked again after
+        every restart of the server and every 15 minutes idle. The room's browser keeps them (``ROOM_STATE``); this one
+        writes them owner-only next to the profile's own cookies, and puts them back as it starts."""
+        if self._context is None:
+            return
+        try:
+            kept = [cookie for cookie in await self._context.cookies() if cookie.get("expires") in (-1, None)]
+            self.profile.mkdir(parents=True, mode=0o700, exist_ok=True)
+            saved = self.profile / SESSION_COOKIES
+            handle = os.open(saved.with_suffix(".part"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(handle, "w") as file:
+                json.dump(kept, file)
+            os.replace(saved.with_suffix(".part"), saved)
+        except Exception as problem:  # the browser still stops
+            log.warning("Couldn't keep the browser's session cookies: %s", type(problem).__name__)
+
+    async def _restore_session_cookies(self) -> None:
+        saved = self.profile / SESSION_COOKIES
+        try:
+            loaded = json.loads(saved.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            log.warning("The browser's session cookies couldn't be read, so sites will ask you to sign in again")
+            return
+        fields = ("name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite")
+        cookies = [
+            {key: cookie[key] for key in fields if key in cookie}
+            for cookie in (loaded if isinstance(loaded, list) else [])
+            if isinstance(cookie, dict) and all(isinstance(cookie.get(key), str) for key in ("name", "value", "domain"))
+        ]
+        if not cookies:
+            return
+        try:
+            await self._context.add_cookies(cookies)
+        except Exception as problem:  # sites ask again, as they did before
+            log.warning("Couldn't put the browser's session cookies back: %s", type(problem).__name__)
 
     async def _start_in_room(self, async_playwright) -> None:
         """Chromium in the browser room, reached over its debugging pipe."""
@@ -416,6 +458,7 @@ class PlaywrightBackend(Backend):
         if self._stop_room is not None:
             await self._stop_in_room()
             return
+        await self._keep_session_cookies()
         if self._context:
             await self._context.close()
         if self._playwright:
