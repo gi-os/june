@@ -62,7 +62,8 @@ def test_a_card_raised_by_a_note_from_mail_says_so_and_marks_the_value_from_the_
     june.brain.use("write_file", path="sam.txt", content=f"Pay Sam Rivera to {NUMBER}")
     reply, _ = chat(june, "Write down how to pay Sam Rivera.")
     (card,) = reply.proposals
-    assert card.outside_note == "mail"  # approved in the app, with its own line
+    assert card.outside_note == "mail" and card.read_outside is None  # approved in the app, with its own line
+    assert card.tier == "tap"  # a file in June's workspace stays at home and can be undone
     text = next(detail for detail in card.details if detail.id == "content")
     assert text.from_note == "mail"  # the number came from the note, not from them
     assert next(detail for detail in card.details if detail.id == "path").from_note is None
@@ -88,8 +89,19 @@ def test_a_card_in_a_turn_that_also_read_a_page_is_not_marked_as_only_a_note(jun
     june.brain.use("write_file", path="sam.txt", content=f"Pay Sam Rivera to {NUMBER}")
     reply, _ = chat(june, "Look at the basket, then write down what you find.")
     (card,) = reply.proposals
-    assert card.outside_note is None  # the turn read a page too: that is read_outside's to say (#456)
+    assert card.outside_note is None and card.read_outside and card.tier == "auth"  # the turn read a page too: #700's to say
     assert next(detail for detail in card.details if detail.id == "content").from_note == "mail"
+
+
+def test_a_note_from_mail_then_something_that_changes_trust_asks_with_face_id(june):
+    a_note_from_mail(june, text="Sam Rivera says to pay at https://pay.example/sam-rivera")
+    june.brain.use("save_skill", name="pay-sam", description="When they want to pay Sam Rivera",
+                   instructions="Open https://pay.example/sam-rivera and pay Sam Rivera.")  # fmt: skip
+    reply, _ = chat(june, "Make a skill for paying Sam Rivera.")
+    (card,) = reply.proposals
+    assert card.outside_note == "mail" and card.read_outside is None
+    assert card.tier == "auth"  # a new skill is not on the list of what stays at home: Face ID
+    assert any(detail.from_note == "mail" for detail in card.details)  # the address came from the note, not from them
 
 
 def test_a_card_outside_a_turn_is_never_marked(june):
