@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -465,6 +466,23 @@ def test_a_paused_june_does_not_start_the_job_until_she_is_resumed(home):
     assert home.done(meeting, upload, audio(), parts=3, sha256=home.meetings._records[meeting].upload["sha256"]).status_code == 202  # the same answer again changes nothing
     home.state.gate.sentinel.resume()
     assert home.finished(meeting)["notes"]["items"] and home.files(meeting) == []
+
+
+def test_a_paused_june_is_not_asked_again_and_again_for_the_job_that_waits(home):
+    """The job looks every minute (here every hundredth of a second) for as long as she is paused. Each ask of the gate
+    writes a line in her log, so it must not ask while she is paused: the log stays as it was, and a resume still starts it."""
+    meeting = home.new()["id"]
+    home.state.gate.sentinel.pause("test")
+    home.send(meeting, audio())
+    until(lambda: home.get(meeting)["progress"].get("detail") and home.get(meeting))
+    asked = lambda: [entry for entry in home.state.gate.sentinel.tail(1000) if entry.get("kind") == "model.background" and entry.get("target") == "meeting"]
+    before = len(asked())
+    start = time.monotonic()
+    while time.monotonic() - start < 0.5:  # fifty more looks
+        time.sleep(0.05)
+    assert len(asked()) == before == 0
+    home.state.gate.sentinel.resume()
+    assert home.finished(meeting)["notes"]["items"]
 
 
 # --- outside text -------------------------------------------------------------------------------------------------

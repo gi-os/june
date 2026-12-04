@@ -547,7 +547,12 @@ class Meetings:
         gate = getattr(self.state, "gate", None)
         if gate is None:
             return
-        while (why := gate.holds("model.background", "meeting")) is not None:
+        while True:
+            # While she is paused the gate is not asked: every ask writes a line in her log, and a pause can last for
+            # weeks. Whether she is paused is a look at two small files, so it can go on every minute and leave no trace.
+            why = "paused" if gate.paused else gate.holds("model.background", "meeting")
+            if why is None:
+                break
             self._progress(record, stage, None, "Waiting for June to be switched on" if why == "paused" else "Waiting for June to be free")
             await asyncio.sleep(self.wait_seconds)
         self._progress(record, stage, 0)
