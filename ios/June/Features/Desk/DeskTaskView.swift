@@ -10,6 +10,9 @@ struct DeskTaskView: View {
         let thread = desk.thread(taskID)
         let task = desk.task(taskID)
         let waiting = thread.status == .needsYou
+        // The stream says what it waits for as soon as it plays; the list may know before that.
+        let inBrowser = waiting && (thread.waitingFor ?? task?.waitingFor) == "browser"
+        let stops = (thread.until ?? task?.until).map { DeskTask.clock($0) }
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -21,6 +24,7 @@ struct DeskTaskView: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
+                if inBrowser { BrowserWaitCard(stops: stops) }
                 if let failure = thread.failure {
                     Text(failure).font(.subheadline).foregroundStyle(Color.clayText)
                 }
@@ -89,6 +93,31 @@ struct DeskTaskView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.line, lineWidth: 1))
+    }
+}
+
+/// The task is parked in June's browser, waiting for you (a person check, say): where, until when, and a way in.
+private struct BrowserWaitCard: View {
+    @Environment(AppStore.self) private var store
+    let stops: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Waiting for you in the browser", systemImage: "globe")
+                .font(.caption.weight(.semibold)).foregroundStyle(Color.ochreText)
+            if let stops {
+                Text("It stops at \(stops) and finishes without you.").font(.subheadline).foregroundStyle(Color.ink2)
+            }
+            Button { store.openBrowser() } label: { Text("Open").frame(maxWidth: .infinity) }
+                .buttonStyle(PillButtonStyle(fill: .ink, foreground: .cream, height: 48))
+                .accessibilityIdentifier("deskOpenBrowser")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.ochre.opacity(0.6), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("deskBrowserWait")
     }
 }
 
