@@ -37,7 +37,7 @@ def pair(body: PairBody, request: Request, response: Response) -> PairResult:
 def _reached(request: Request) -> str:
     return waiting.reached_by(
         request.url.scheme, request.client.host if request.client else None, request.headers,
-        waiting.public_hosts(request.app.state.settings),
+        waiting.public_hosts(request.app.state.settings), waiting.tailnet_names(request.app.state.settings),
     )
 
 

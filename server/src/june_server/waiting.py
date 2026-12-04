@@ -111,28 +111,43 @@ class Waiting:
 PROXY_HEADERS = (
     "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "forwarded", "x-real-ip", "cf-connecting-ip", "true-client-ip", "via",
     "tailscale-user-login", "tailscale-funnel-request",
-)  # a proxy in front of June (a tunnel, Tailscale's own) says so in one of these
+)  # a proxy in front of June (a tunnel, Tailscale's own) puts one of these on a request; so can any device
 NOT_PUBLIC = (".ts.net", ".local", ".lan", ".home", ".internal", ".localhost")  # names that only the owner's own networks answer to
+INTERNET = "the internet"
 
 
 def _address(text: str | None):
-    """An IP address from a header or a socket, or None (a name, nothing, or text that isn't one)."""
+    """An IP address from a socket or a header (with its port, in brackets for IPv6, or quoted, as ``Forwarded`` has it), or None
+    for a name, nothing, or text that isn't one."""
+    text = (text or "").strip().strip('"')
+    if text.startswith("["):
+        text = text[1:].split("]", 1)[0]
+    elif text.count(":") == 1:
+        text = text.split(":", 1)[0]
     try:
-        found = ipaddress.ip_address((text or "").strip().strip("[]"))
+        found = ipaddress.ip_address(text)
     except ValueError:
         return None
     return found.ipv4_mapped if found.version == 6 and found.ipv4_mapped else found
 
 
-def forwarded_address(headers) -> object | None:
-    """The address a proxy in front of June says the request came from (the first it names), or None."""
-    for name in ("cf-connecting-ip", "true-client-ip", "x-real-ip"):
-        if (found := _address(headers.get(name))) is not None:
-            return found
-    if (found := _address((headers.get("x-forwarded-for") or "").split(",")[0])) is not None:
-        return found
-    standard = re.search(r'for="?\[?([0-9a-fA-F:.]+)', headers.get("forwarded") or "")
-    return _address(standard.group(1)) if standard else None
+def seen_by_the_proxy(headers):
+    """The address the nearest proxy says it saw: the LAST entry of ``X-Forwarded-For`` and the last ``for=`` of ``Forwarded``.
+    Each proxy adds the address it saw at the end of the list, so what stands before is what the client, or a proxy further out,
+    wrote, and proves nothing. None when there is no such entry, it isn't an address, or the two headers disagree."""
+    found = []
+    entries = [part for part in (headers.get("x-forwarded-for") or "").split(",") if part.strip()]
+    if entries:
+        found.append(_address(entries[-1]))
+    elements = [part for part in (headers.get("forwarded") or "").split(",") if part.strip()]
+    if elements:
+        pairs = (pair.strip().partition("=") for pair in elements[-1].split(";"))
+        found.append(next((_address(value) for key, _, value in pairs if key.strip().lower() == "for"), None))
+    return found[0] if found and found[0] is not None and all(item == found[0] for item in found) else None
+
+
+def _url_host(url: str | None) -> str:
+    return (urlsplit(url).hostname or "").lower() if (url or "").strip() else ""
 
 
 def public_hosts(settings) -> frozenset[str]:
@@ -140,7 +155,7 @@ def public_hosts(settings) -> frozenset[str]:
     what it is; ``public_url`` is the phone's address, public unless it is a Tailscale name or one of the owner's own networks."""
     names = set()
     for url, always in ((settings.server.connect_url, True), (settings.server.public_url, False)):
-        name = (urlsplit(url).hostname or "").lower() if (url or "").strip() else ""
+        name = _url_host(url)
         if not name:
             continue
         own = name == "localhost" or name.endswith(NOT_PUBLIC) or ((address := _address(name)) is not None and not address.is_global)
@@ -149,28 +164,49 @@ def public_hosts(settings) -> frozenset[str]:
     return frozenset(names)
 
 
-def reached_by(scheme: str, client: str | None, headers, public: frozenset[str] | set[str] = frozenset()) -> str:
-    """How a device reached June, in words for the owner, from the connection itself: ``this machine``, ``Tailscale``, ``home
-    Wi-Fi``, ``https`` (an address that isn't public, over https) or ``the internet``. The last is for a request that came in
-    through the server's public address (a tunnel, or a proxy on this machine that forwards an outside address), whatever the
-    scheme, and for one whose way in the server can't tell: the line that tells the owner that anyone, anywhere, may be behind it."""
+def tailnet_names(settings) -> frozenset[str]:
+    """The server's own name on a tailnet, as the owner set it: the host of ``public_url`` when it is a Tailscale name, which is what
+    ``tailscale serve`` answers to. A proxy on this machine is believed to speak for a tailnet only under this name."""
+    name = _url_host(settings.server.public_url)
+    return frozenset({name}) if name.endswith(".ts.net") else frozenset()
+
+
+def reached_by(
+    scheme: str, peer: str | None, headers, public: frozenset[str] | set[str] = frozenset(), tailnet: frozenset[str] | set[str] = frozenset(),
+) -> str:
+    """How a device reached June, in words for the owner: ``this machine``, ``Tailscale``, ``home Wi-Fi``, ``https`` (an address
+    that isn't public, over https) or ``the internet``. This line on the card is the one meant to warn, and the device asking to be
+    let in is the one party with a reason to lie in it, so the answer comes from how the connection arrived and never from what a
+    device says about itself:
+
+    - the address on the socket (``peer``), and the scheme as the server sees it;
+    - when the socket's other end is this machine (a proxy), the LAST address that proxy passed on, which is the one it saw;
+    - the server's own configuration: ``public`` (its public names) and ``tailnet`` (its own name on a tailnet).
+
+    A header, or a name in ``Host``, can only make the answer ``the internet``. Anything that came through a proxy, and can't be
+    placed, is ``the internet``: wrongly alarming is the mistake that costs nothing. The one thing a proxy's word buys is
+    ``Tailscale``, for an address of a tailnet's range that arrived under the server's own tailnet name."""
     from .routes.proposals import TAILSCALE  # late: the routes import this module; the address ranges are kept in one place
 
-    outside = forwarded_address(headers)
-    name = (headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
-    if (outside is not None and outside.is_global) or name in public or "tailscale-funnel-request" in headers:
-        return "the internet"
-    address = outside if outside is not None else _address(client)
-    proxied = outside is not None or any(header in headers for header in PROXY_HEADERS)
-    if address is None:
-        return "this machine" if client is None and not proxied else "the internet"  # a local socket; else it can't tell
-    if any(address in network for network in TAILSCALE):
-        return "Tailscale"
+    host = (headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
+    if host in public or "tailscale-funnel-request" in headers:
+        return INTERNET  # asked for by its public name, or Funnel's own mark: a device can only be more suspect for sending these
+    address = _address(peer)
+    proxied = any(header in headers for header in PROXY_HEADERS)
+    if address is None:  # a socket the server can't read (a test client, say): local only when nothing shows or says otherwise
+        return "this machine" if peer is None and not proxied and not public else INTERNET
     if address.is_loopback:
         if not proxied:
-            return "this machine"
-        # A proxy on this machine that names no outside address: Tailscale's own says so, any other we can't read.
-        return "Tailscale" if "tailscale-user-login" in headers or name.endswith(".ts.net") else "the internet"
+            # A local client. With a public address set it might also be a tunnel that carries the whole port and tells nothing.
+            return INTERNET if public else "this machine"
+        address = seen_by_the_proxy(headers)
+        if address is None or address.is_loopback:
+            return INTERNET
+    in_a_tailnet = any(address in network for network in TAILSCALE)
+    if proxied:
+        return "Tailscale" if in_a_tailnet and host in tailnet else INTERNET
+    if in_a_tailnet:
+        return "Tailscale"
     if address.is_global:
-        return "the internet"
+        return INTERNET
     return "https" if scheme in ("https", "wss") else "home Wi-Fi"

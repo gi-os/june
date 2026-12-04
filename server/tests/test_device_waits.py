@@ -7,6 +7,7 @@ alone, as it always did. ``test_a_device_that_waits_opens_nothing_anywhere`` wal
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import hashlib
 import ipaddress
@@ -14,6 +15,7 @@ import re
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import HTTPConnection
 from starlette.websockets import WebSocketDisconnect
 
 import contract
@@ -224,53 +226,142 @@ HOME = "203.0.113.7"  # the documentation address the public-repo check allows: 
 ON_A_TAILNET = str(TAILSCALE[0].network_address + 9)  # an address of Tailscale's range, made from the range rather than written out
 OWN_NAME = "box" + ".local"  # a name only the owner's own network answers to, built from parts for the same reason
 TAILNET_NAME = "june.tailnet" + ".ts" + ".net"  # built from parts: the public repository's check flags a tailnet name written out
+OTHER_NAME = "june.example"
+OWN = frozenset({TAILNET_NAME})  # the server's own name on a tailnet, as its config has it
 
 
 @pytest.mark.parametrize(
     ("scheme", "client", "headers", "words"),
     [
-        # straight to the server
+        # straight to the server: the address on the socket decides
         ("http", "127.0.0.1", {}, "this machine"), ("https", "127.0.0.1", {}, "this machine"), ("http", None, {}, "this machine"),
+        ("http", "::1", {}, "this machine"), ("http", "::ffff:127.0.0.1", {}, "this machine"),
         ("http", HOME, {}, "home Wi-Fi"), ("https", HOME, {}, "https"),  # https is for an address that isn't public
+        ("http", ON_A_TAILNET, {}, "Tailscale"), ("https", ON_A_TAILNET, {}, "Tailscale"),
         ("http", OUTSIDE, {}, "the internet"), ("https", OUTSIDE, {}, "the internet"),
-        # through a proxy on this machine
+        ("http", "testclient", {}, "the internet"),  # a socket the server can't read
+        # through a proxy on this machine: the LAST address it passed on is the one it saw, and a private one is not believed either
         ("https", "127.0.0.1", {"x-forwarded-for": OUTSIDE}, "the internet"),  # a tunnel that forwards an outside address
-        ("http", "127.0.0.1", {"x-forwarded-for": f"{OUTSIDE}, {HOME}"}, "the internet"),  # whatever the scheme
-        ("https", "127.0.0.1", {"cf-connecting-ip": OUTSIDE}, "the internet"),
+        ("http", "::1", {"x-forwarded-for": OUTSIDE}, "the internet"),
         ("https", "127.0.0.1", {"forwarded": f'for="{OUTSIDE}";proto=https'}, "the internet"),
-        ("https", "127.0.0.1", {"x-forwarded-for": HOME}, "https"),  # a proxy that forwards an address on a private network
+        ("https", "127.0.0.1", {"cf-connecting-ip": OUTSIDE}, "the internet"),  # a header that is only one address says nothing to rely on
         ("https", "127.0.0.1", {"x-forwarded-proto": "https"}, "the internet"),  # a proxy that names no address: it can't tell
-        ("https", "127.0.0.1", {"tailscale-user-login": "somebody"}, "Tailscale"),  # Tailscale's own proxy on this machine
+        ("https", "127.0.0.1", {"x-forwarded-for": HOME}, "the internet"),
+        ("https", HOME, {"x-forwarded-for": HOME}, "the internet"),  # a proxy on another machine is not believed
+        # a device on the internet can write the first entries of the list, never the last: it can't talk the card down
+        ("https", "127.0.0.1", {"x-forwarded-for": f"{HOME}, {OUTSIDE}"}, "the internet"),
+        ("https", "127.0.0.1", {"x-forwarded-for": f"{ON_A_TAILNET}, {OUTSIDE}", "host": TAILNET_NAME}, "the internet"),
+        ("https", "127.0.0.1", {"forwarded": f"for={ON_A_TAILNET}, for={OUTSIDE}", "host": TAILNET_NAME}, "the internet"),
+        ("https", "127.0.0.1", {"x-forwarded-for": f"{HOME}, unknown"}, "the internet"),  # a last entry that is not an address
+        ("https", "127.0.0.1", {"forwarded": f"for={HOME}, for=_hidden"}, "the internet"),  # an earlier element is not the last
+        ("https", "127.0.0.1", {"x-forwarded-for": "127.0.0.1"}, "the internet"),  # a proxy that saw this machine tells nothing
+        ("https", "127.0.0.1", {"x-forwarded-for": HOME, "forwarded": f"for={OUTSIDE}"}, "the internet"),  # two proxies that disagree
+        # Tailscale through a proxy on this machine (`tailscale serve`): an address of its range, under the server's own name
         ("https", "127.0.0.1", {"host": TAILNET_NAME, "x-forwarded-for": ON_A_TAILNET}, "Tailscale"),
-        ("https", "127.0.0.1", {"tailscale-user-login": "somebody", "tailscale-funnel-request": "?1"}, "the internet"),  # Funnel
-        # the server can't tell
-        ("http", "testclient", {}, "the internet"),
+        ("https", "::1", {"host": f"{TAILNET_NAME}:443", "x-forwarded-for": f"{ON_A_TAILNET}:5000"}, "Tailscale"),
+        ("https", "127.0.0.1", {"host": TAILNET_NAME, "forwarded": f'for="{ON_A_TAILNET}"'}, "Tailscale"),
+        ("https", ON_A_TAILNET, {"host": TAILNET_NAME, "x-forwarded-for": ON_A_TAILNET}, "Tailscale"),  # the address a trusted proxy was given
+        ("https", "127.0.0.1", {"host": OTHER_NAME, "x-forwarded-for": ON_A_TAILNET}, "the internet"),  # not the server's own name
+        ("https", "127.0.0.1", {"x-forwarded-for": ON_A_TAILNET}, "the internet"),  # no name at all
+        ("https", "127.0.0.1", {"host": TAILNET_NAME, "x-forwarded-for": HOME}, "the internet"),  # its name, but not a tailnet's address
+        ("https", "127.0.0.1", {"host": TAILNET_NAME, "x-forwarded-for": ON_A_TAILNET, "tailscale-funnel-request": "?1"}, "the internet"),
+        # a Tailscale header a device made up proves nothing
+        ("https", "127.0.0.1", {"tailscale-user-login": "somebody", "host": OTHER_NAME}, "the internet"),
+        ("https", "127.0.0.1", {"tailscale-user-login": "somebody"}, "the internet"),
+        ("https", "127.0.0.1", {"tailscale-user-login": "somebody", "x-forwarded-for": ON_A_TAILNET, "host": OTHER_NAME}, "the internet"),
+        ("https", HOME, {"tailscale-user-login": "somebody", "host": OTHER_NAME}, "the internet"),
+        ("https", ON_A_TAILNET, {"tailscale-user-login": "somebody", "host": OTHER_NAME}, "the internet"),
     ],
 )
-def test_how_a_device_reached_june_is_worked_out_from_where_the_request_came_in(scheme, client, headers, words):
-    assert waiting.reached_by(scheme, client, headers) == words
+def test_how_a_device_reached_june_is_worked_out_from_how_the_connection_arrived(scheme, client, headers, words):
+    assert waiting.reached_by(scheme, client, headers, tailnet=OWN) == words
 
 
-def test_how_it_reached_june_includes_tailscale_by_its_address():
-    inside = ON_A_TAILNET
-    assert waiting.reached_by("http", inside, {}) == "Tailscale" and waiting.reached_by("https", inside, {}) == "Tailscale"
+def test_a_device_can_only_make_its_way_in_look_worse():
+    """Whatever a device adds to its request, the answer is never less careful than without it (the one exception is the
+    server's own tailnet name from its config, which a device can't set)."""
+    careful = {"the internet": 4, "https": 3, "home Wi-Fi": 2, "Tailscale": 1, "this machine": 0}
+    forged = [
+        {"x-forwarded-for": address} for address in (HOME, ON_A_TAILNET, "127.0.0.1", OUTSIDE, f"{HOME}, {OUTSIDE}", "unknown")
+    ] + [{"forwarded": f"for={HOME}"}, {"x-real-ip": HOME}, {"cf-connecting-ip": HOME}, {"true-client-ip": ON_A_TAILNET},
+         {"tailscale-user-login": "somebody"}, {"via": "1.1 proxy"}, {"x-forwarded-proto": "https"}, {"host": OTHER_NAME}]
+    for client in ("127.0.0.1", "::1", HOME, ON_A_TAILNET, OUTSIDE, None):
+        for scheme in ("http", "https"):
+            plain = waiting.reached_by(scheme, client, {}, tailnet=OWN)
+            for headers in forged:
+                said = waiting.reached_by(scheme, client, headers, tailnet=OWN)
+                assert careful[said] >= careful[plain], (scheme, client, headers, plain, said)
+
+
+def config_with(public: str, connect: str):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(server=SimpleNamespace(public_url=public, connect_url=connect))
 
 
 def test_a_request_to_the_servers_public_address_is_the_internet_whatever_the_scheme_and_where_it_comes_from():
-    from types import SimpleNamespace
-
-    server = lambda public, connect: SimpleNamespace(server=SimpleNamespace(public_url=public, connect_url=connect))  # noqa: E731
-    names = waiting.public_hosts(server("https://june.example", "https://tunnel.example/path"))
+    names = waiting.public_hosts(config_with("https://june.example", "https://tunnel.example/path"))
     assert names == {"june.example", "tunnel.example"}
     # The phone's address on a tailnet, or on the owner's own network, is not public; the Claude app's tunnel always is.
-    assert waiting.public_hosts(server(f"https://{TAILNET_NAME}", "")) == frozenset()
-    assert waiting.public_hosts(server(f"http://{OWN_NAME}:8787", "https://claude.tunnel.example")) == {"claude.tunnel.example"}
-    assert waiting.public_hosts(server(f"http://{HOME}:8787", "")) == frozenset()
-    assert waiting.public_hosts(server("", "")) == frozenset()
+    assert waiting.public_hosts(config_with(f"https://{TAILNET_NAME}", "")) == frozenset()
+    assert waiting.public_hosts(config_with(f"http://{OWN_NAME}:8787", "https://claude.tunnel.example")) == {"claude.tunnel.example"}
+    assert waiting.public_hosts(config_with(f"http://{HOME}:8787", "")) == frozenset()
+    assert waiting.public_hosts(config_with("", "")) == frozenset()
     for scheme in ("http", "https"):
         assert waiting.reached_by(scheme, "127.0.0.1", {"host": "june.example"}, names) == "the internet"
         assert waiting.reached_by(scheme, HOME, {"host": "tunnel.example:443"}, names) == "the internet"
     assert waiting.reached_by("https", HOME, {"host": TAILNET_NAME}, names) == "https"  # not that one
+    # With a public address set, a local client that says nothing might be a tunnel that carries the whole port.
+    assert waiting.reached_by("http", "127.0.0.1", {}, names) == "the internet"
+    assert waiting.reached_by("http", None, {}, names) == "the internet"
+    assert waiting.reached_by("http", "127.0.0.1", {}, frozenset()) == "this machine"
+    # A name that is both the phone's tailnet name and the tunnel's (Funnel) is public: no address of a tailnet changes that.
+    funnel = config_with(f"https://{TAILNET_NAME}", f"https://{TAILNET_NAME}")
+    both = {"host": TAILNET_NAME, "x-forwarded-for": ON_A_TAILNET}
+    assert waiting.reached_by("https", "127.0.0.1", both, waiting.public_hosts(funnel), waiting.tailnet_names(funnel)) == "the internet"
+
+
+def test_the_servers_own_name_on_a_tailnet_is_the_one_its_owner_set():
+    assert waiting.tailnet_names(config_with(f"https://{TAILNET_NAME}", "")) == {TAILNET_NAME}
+    assert waiting.tailnet_names(config_with(f"https://{TAILNET_NAME}:8443/x", "")) == {TAILNET_NAME}
+    assert waiting.tailnet_names(config_with("https://june.example", f"https://{TAILNET_NAME}")) == frozenset()  # the tunnel's is not
+    assert waiting.tailnet_names(config_with(f"http://{OWN_NAME}", "")) == frozenset()
+    assert waiting.tailnet_names(config_with("", "")) == frozenset()
+
+
+def test_the_card_says_how_a_device_reached_june_from_the_connection_not_from_what_it_sends(settings):
+    """Through the real route, with the proxy on this machine the tests' client stands for: a device that pairs with forged
+    headers is read as it arrived, and the card says so in the one line meant to warn."""
+    named = dataclasses.replace(settings, server=dataclasses.replace(settings.server, public_url=f"https://{TAILNET_NAME}"))
+    cases = [
+        ({}, "this machine"),
+        ({"host": TAILNET_NAME, "x-forwarded-for": ON_A_TAILNET}, "Tailscale"),  # what `tailscale serve` sends
+        ({"host": OTHER_NAME, "x-forwarded-for": ON_A_TAILNET}, "the internet"),
+        ({"host": TAILNET_NAME, "x-forwarded-for": f"{ON_A_TAILNET}, {OUTSIDE}"}, "the internet"),  # the first entry is the device's own
+        ({"x-forwarded-for": f"{HOME}, {OUTSIDE}"}, "the internet"),
+        ({"tailscale-user-login": "somebody"}, "the internet"),
+        ({"tailscale-user-login": "somebody", "x-forwarded-for": ON_A_TAILNET, "host": OTHER_NAME}, "the internet"),
+    ]
+    with TestClient(create_app(named), client=("127.0.0.1", 50000)) as server:
+        phone = pair(server, "iPhone", Phone())
+        for headers, words in cases:
+            body = {"code": PAIR_CODE, "device_name": "iPad", "keys": Phone().keys()}
+            device = Device(server, ok(server.post("/v1/pair", json=body, headers=headers), contract.PAIR))
+            seen = {item["label"]: item["value"] for item in phone.proposal(request_for(phone, device))["details"]}
+            assert seen["Reached June by"] == words, (headers, seen["Reached June by"])
+            assert phone.delete(f"/v1/devices/{device.id}").status_code == 204  # turned down: the next one has room
+    elsewhere = settings.server.data_dir.parent / "tunnel-data"  # a server of its own: the first phone on the one above would make this one wait
+    tunnel = dataclasses.replace(
+        settings, server=dataclasses.replace(settings.server, connect_url="https://tunnel.example", data_dir=elsewhere),
+    )
+    with TestClient(create_app(tunnel), client=("127.0.0.1", 50000)) as server:
+        phone = pair(server, "iPhone", Phone())
+        for headers in ({"host": "tunnel.example"}, {}):  # by the tunnel's name, or by a socket that tells nothing: both can't be told apart
+            body = {"code": PAIR_CODE, "device_name": "iPad", "keys": Phone().keys()}
+            device = Device(server, ok(server.post("/v1/pair", json=body, headers=headers), contract.PAIR))
+            seen = {item["label"]: item["value"] for item in phone.proposal(request_for(phone, device))["details"]}
+            assert seen["Reached June by"] == "the internet", headers
+            assert phone.delete(f"/v1/devices/{device.id}").status_code == 204
 
 
 def test_one_push_goes_out_in_fixed_words_with_no_name_and_no_code(server):
@@ -650,6 +741,15 @@ def test_a_device_that_waits_opens_nothing_anywhere(server):
                 assert response.json()["error"]["message"] == WAITING
                 checked.add((method, path))
     assert len(checked) > 100
+    # Removing another device is turned away by the rule above and not for want of a device or by luck of the path: the other one is
+    # there, the rule itself says no to that method and path, and it is still there afterwards.
+    other = waiting_devices[1]
+    here = {"type": "http", "method": "DELETE", "path": f"/v1/devices/{other.id}", "root_path": "", "query_string": b"", "app": server.app,
+            "headers": [(b"authorization", f"Bearer {waiting_devices[0].token}".encode())]}
+    problem = waiting.refusal(HTTPConnection(here), "DELETE", f"/v1/devices/{other.id}")
+    assert problem is not None and (problem.status, problem.code, problem.message) == (403, "not_approved", WAITING)
+    assert refused(waiting_devices[0].delete(f"/v1/devices/{other.id}")) and server.app.state.devices.by_id(other.id) is not None
+    assert [name for name in names(phone) if name in ("iPad", "Widget", "Coding tool")] == ["iPad", "Widget", "Coding tool"]
     # A route whose own code forgets to ask who is calling is still refused: this is the one place that decides.
     server.app.router.add_api_route("/v1/brand-new", lambda: {"ok": True}, methods=["GET"])
     assert probe(server, "GET", "/v1/brand-new", me).status_code == 200  # an approved device reaches it (the author's own business)
@@ -682,6 +782,36 @@ def test_what_needs_no_device_really_needs_none(server):
     for method, path in sorted(found):  # and nothing that does ask for a device is on the list
         if not waiting.public(method, path) and (method, path) not in waiting.WAITING_MAY:
             assert demands_a_device(probe(server, method, path)) or path in ("/mcp",) or path.startswith("/v1/web/"), (method, path)
+
+
+def test_a_public_route_answers_a_waiting_device_exactly_as_it_answers_no_one(web):
+    """``waiting.PUBLIC`` is for what needs no device. A route that needs none but uses one when it is there would give a waiting
+    device more than anyone: each is called with no token, with a waiting device's token and with a waiting browser's cookie, and
+    the three answers (status, body and the cookies set) must be the same."""
+    Phone10(web)
+    ipad, browser = pair(web, "iPad", Phone()), pair_browser(web, "Work laptop")
+    assert status(ipad)["state"] == "waiting" and refused(browser.get("/v1/today"))
+    found, _ = routes_of(web.app)
+    public = sorted((method, path) for method, path in found if waiting.public(method, path))
+    assert len(public) >= 12 and ("POST", "/v1/web/session") in public and ("GET", "/web/{name}") in public
+    nobody = Browser(web)
+    bodies = {  # bodies that get past the checks of their shape, so the route's own code answers
+        ("POST", "/v1/pair"): {"code": "0" * 6, "device_name": "Probe"},
+        ("POST", "/v1/web/session"): {"assertion": {name: "AAAA" for name in ("credential_id", "authenticator_data", "client_data_json", "signature")}},
+    }
+    for method, path in public:
+        sent = bodies.get((method, path), {} if method in ("POST", "PUT", "PATCH") else None)
+        answers = []
+        for who, headers in ((nobody, None), (nobody, ipad._auth()), (browser, None)):
+            response = who.request(method, filled(path), sent, headers=headers)
+            text = re.sub(r'"challenge":"[^"]+"', '"challenge":"(new each time)"', response.text)  # the one thing that differs by design
+            answers.append((response.status_code, text, response.headers.get_list("set-cookie")))
+        assert answers[0] == answers[1] == answers[2], (method, path, [answer[:1] for answer in answers])
+    # The same for the web client's own files, by name (the route above only has a name that is not there).
+    for name in ("/web/", "/web/app.js", "/web/style.css"):
+        answers = [who.request("GET", name, None, headers=headers) for who, headers in ((nobody, None), (nobody, ipad._auth()), (browser, None))]
+        assert answers[0].status_code == 200, name
+        assert [(answer.status_code, answer.text) for answer in answers] == [(answers[0].status_code, answers[0].text)] * 3, name
 
 
 def test_a_waiting_browsers_cookie_opens_nothing_either(web):
