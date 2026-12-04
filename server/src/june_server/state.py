@@ -155,6 +155,7 @@ from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .taint import LinkFilter, Outside, pages_outside, said_by_owner
+from .saving import Saver
 from .threads import MAIN, Chat
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -169,6 +170,17 @@ MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she ca
 MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
 MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
+DISK_CARD = "card_disk_full"  # a change couldn't be saved, or there is no room left to save one (saving.py)
+DISK_TITLES = {"waiting": "June couldn't save a change", "full": "The disk is full", "nearly": "The disk is nearly full"}
+DISK_WORDS = {  # what June says in the chat each time what is wrong with saving changes (the card holds the full sentence)
+    "waiting": "I couldn't save a change. It is on now, but a restart would undo it. I'll save it as soon as I can.",
+    "full": "The disk is full. A change you make now may not be saved. Free some space on the server's disk.",
+    "nearly": "The disk is nearly full. Free some space on the server's disk, so changes keep saving.",
+    "saved": "Saved. What you changed is on the disk now, so a restart keeps it.",
+    "room": "There is room on the disk again.",
+}
+SAVE_LOOK_SECONDS = 2.0  # how often what couldn't be saved is tried again, while any of it waits: no request is needed
+SAVE_RESERVE_SECONDS = 30.0  # and, when nothing waits, how often the reserve is looked after
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
 
@@ -304,6 +316,10 @@ class State:
         self.cards.on_extra = self._charged_more
         # A config file means a real home server: your data or nothing, never sample data.
         self.real = settings.source is not None
+        # One way to write a change that matters, for every store that does (saving.py): app.py hands it to them.
+        self.saver = Saver(settings.server.data_dir if self.real else None)
+        self.saver.on_news = self._disk_news
+        self._saver_job: asyncio.Task | None = None
         # Held while June runs, so `june places apply` and `undo` (they change the importer's notes on disk) can't run next to her.
         self._data_lock = hold_data_folder(settings.server.data_dir) if self.real else None
         for ref in sample.IMAGES.values():
@@ -556,6 +572,9 @@ class State:
         self.brain_watch.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
+        if self.real:
+            self.saver.start()  # the reserve
+            self._saver_job = asyncio.create_task(self._keep_trying())
 
     _RESTART_WORDS = {
         "failed": "I restarted before that finished. It may or may not have happened. Check before asking again.",
@@ -631,6 +650,12 @@ class State:
         if style_job is not None:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
+        saver_job, self._saver_job = self._saver_job, None
+        if saver_job is not None:
+            saver_job.cancel()
+            await asyncio.gather(saver_job, return_exceptions=True)
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.saver.retry)  # one last try: space freed just before a restart still saves what waited
         await self.notifier.stop()
         await self.brain_watch.stop()  # its late answers are chat turns: before the chat stops
         await self.chat.stop()
@@ -2160,6 +2185,34 @@ class State:
             self.changes.task_done(task)
         if (jobs := getattr(self, "jobs", None)) is not None:
             jobs.task_ended(task)  # a run of a job that failed after it started
+
+    async def _keep_trying(self) -> None:
+        """What couldn't be written is tried again every couple of seconds while any of it waits, so it is saved by itself once
+        there is room, with no request and no other save needed; and the reserve is looked after every half minute (saving.py)."""
+        quiet = 0.0
+        while True:
+            await asyncio.sleep(SAVE_LOOK_SECONDS)
+            quiet += SAVE_LOOK_SECONDS
+            if not self.saver.pending and quiet < SAVE_RESERVE_SECONDS:
+                continue
+            quiet = 0.0
+            try:
+                await asyncio.to_thread(self.saver.retry)
+            except Exception:
+                log.exception("Couldn't try to save again")
+
+    def _disk_news(self, kind: str, words: str) -> None:
+        """What is wrong with saving came, changed or went (saving.py): a card on Today while it lasts, and a line in the chat each time."""
+        if kind in DISK_TITLES:
+            self.today.put(
+                Card(id=DISK_CARD, kind="home_lab", tag="Home lab", pebble="clay", title=DISK_TITLES[kind], body=words, actions=[], sources=[], created_at=clock.now())
+            )
+        else:
+            self.today.remove(DISK_CARD)
+        self.keep(
+            Message(id=f"msg_checkin_disk_{uuid4().hex}", role="june", text=DISK_WORDS[kind], created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model=""),
+            MAIN,
+        )
 
     def _proposal_changed(self, proposal: Proposal) -> None:
         if getattr(self, "notifier", None) is not None:  # not yet, while the sample proposals are being added

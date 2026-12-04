@@ -186,10 +186,10 @@ def test_a_new_install_whose_first_app_signs_is_signed_only_from_its_first_pairi
 def test_a_first_phone_that_signs_isnt_paired_if_signed_only_cant_be_saved(server, monkeypatch):
     """Signed only must never be on now and off after a restart: if signing.json can't be written, the pairing fails
     and nothing changes."""
-    def full_disk(path, text):
+    def full_disk(path, text, mode=0o600):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(signing, "write_private", full_disk)
+    monkeypatch.setattr("june_server.saving.put", full_disk)  # every write the saver makes fails
     phone = Phone()
     body = {"code": PAIR_CODE, "device_name": "iPhone", "keys": phone.keys()}
     fails(server.post("/v1/pair", json=body), 503, "unavailable")
