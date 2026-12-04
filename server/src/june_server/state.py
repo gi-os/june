@@ -1070,13 +1070,13 @@ class State:
                 continue
         return messages
 
-    def _log_message(self, message: Message) -> None:
+    def _log_message(self, message: Message, style: bool = True) -> None:
         if not self.real:
             return
         self._chat_log.parent.mkdir(parents=True, exist_ok=True)
         with self._chat_log.open("a", encoding="utf-8") as log:
             log.write(message.model_dump_json(by_alias=True, exclude_none=True) + "\n")
-        if self.style.enabled("chat") and (writing := self._chat_writing(message)) is not None:
+        if style and self.style.enabled("chat") and (writing := self._chat_writing(message)) is not None:
             self.style.add("chat", writing)
 
     @staticmethod
@@ -1265,10 +1265,11 @@ class State:
 
     def add_your_message(
         self, text: str, images: list[ImageRef] | None = None, *, thread: str = MAIN, message_id: str | None = None,
-        steer: bool = False,
+        steer: bool = False, style: bool = True,
     ) -> Message:
         """Your message, in main or a side thread. ``message_id`` is the one it had while it waited its turn, and
-        ``steer`` marks a steer note June read in the middle of a reply (threads.py)."""
+        ``steer`` marks a steer note June read in the middle of a reply (threads.py). ``style`` False keeps it out of the
+        writing-style record (what you say on a call is speech turned into text, not how you write)."""
         message = Message(
             id=message_id or self._next_message_id(),
             role="you",
@@ -1281,7 +1282,7 @@ class State:
             model="",
             steer=True if steer else None,
         )
-        message = self.keep(message, thread)
+        message = self.keep(message, thread, style=style)
         self.signals["chats"] += 1
         self.connectors.note_chat(text)  # naming a service, or asking for what one does, can lead to a suggestion
         return message
@@ -3754,11 +3755,26 @@ class State:
         notes = "\n\n".join(describe(page, meaningful_words(text)) for page in pages)
         asked = f"(Your notes that may bear on this:\n{notes})\n\n{text}" if notes else text
         messages = [*head, {"role": "user", "content": asked}]
+        # As in a chat turn: when the prompt holds a reply June wrote after outside text, the turn counts as having read
+        # outside text, and no address June puts together is spoken, kept or shown (the link filter).
+        tainted = bool(self.outside.carried(list(self.messages if history is None else history)))
+        links = self._links_in(messages)
         if timing is not None:
-            timing.update(asked=asyncio.get_running_loop().time(), chars=sum(len(m["content"]) for m in messages))
+            timing.update(asked=asyncio.get_running_loop().time(), chars=sum(len(m["content"]) for m in messages), tainted=tainted, links=links)
         async for kind, value in brain.turn(messages, max_tokens=400):
             if kind == "text":
-                yield value
+                if tainted:
+                    value = links.feed(value)
+                if value:
+                    yield value
+        if tainted and (rest := links.flush()):
+            yield rest
+
+    @staticmethod
+    def call_checked(said: str, timing: dict | None) -> str:
+        """What was said on a call, as it is kept and shown: after outside text it passes the link check a chat reply passes."""
+        links = (timing or {}).get("links")
+        return links.check(said) if (timing or {}).get("tainted") and links is not None else said
 
     async def warm_call(self, history: list) -> None:
         """Has the model at home read the start of a call's prompt, so the first turn finds it cached.
@@ -3767,13 +3783,18 @@ class State:
         if getattr(brain, "where", "") == "local":
             await brain.call([*self._call_head(brain, history)[1], {"role": "user", "content": "hello"}], max_tokens=1)
 
-    def keep_call_answer(self, text: str) -> Message | None:
-        """What June said on a call, kept in the chat history next to your turn. None if there was nothing."""
+    def keep_call_answer(self, text: str, timing: dict | None = None) -> Message | None:
+        """What June said on a call, kept in the chat history next to your turn. None if there was nothing. After outside
+        text it is marked as a chat reply written after outside text is, so a later turn that reads it counts as having read
+        some. It stays out of the writing-style record: June's words were never a sample of the owner's writing."""
         if not text:
             return None
+        message_id = self._next_message_id()
+        if (timing or {}).get("tainted"):
+            self.outside.mark(message_id, "outside")
         self.keep(
             Message(
-                id=self._next_message_id(),
+                id=message_id,
                 role="june",
                 text=text,
                 created_at=clock.now(),
@@ -3782,7 +3803,8 @@ class State:
                 tools=[],
                 skills=[],
                 model=self.fast_brain.model if self.fast_brain else "",
-            )
+            ),
+            style=False,
         )
         return self.messages[-1]
 
@@ -4145,14 +4167,14 @@ class State:
         jobs.add(task)
         task.add_done_callback(jobs.discard)
 
-    def keep(self, message: Message, thread: str = MAIN) -> Message:
+    def keep(self, message: Message, thread: str = MAIN, *, style: bool = True) -> Message:
         """A message in main (``chat.jsonl``) or in a side thread (threads.py), as it's kept."""
         if thread == MAIN:
             self.messages.append(message)
-            self._log_message(message)
+            self._log_message(message, style)
             return message
         message = self.chat.keep(thread, message)
-        if self.real and self.style.enabled("chat") and (writing := self._chat_writing(message)) is not None:
+        if style and self.real and self.style.enabled("chat") and (writing := self._chat_writing(message)) is not None:
             self.style.add("chat", writing)
         return message
 

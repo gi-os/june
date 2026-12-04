@@ -208,3 +208,80 @@ def test_a_turn_id_cannot_add_lines_to_the_log(real_call, fake_model, caplog):
     assert said["turn"] == "t1\ncall t9: made up"  # the phone still gets its own id back
     lines = [r.getMessage() for r in caplog.records if r.name == "june.call" and r.getMessage().startswith("call t1")]
     assert len(lines) == 1 and "\n" not in lines[0] and lines[0].startswith("call t1?call?t9?")
+
+
+# --- what a call says and keeps, after outside text ---
+
+MADE_UP = "https://pay-here.example/invoice"
+
+
+def plant_outside(client, text="The shop wrote: see https://shop.example/help for the details."):
+    """A recent June reply that was written after outside text, as a chat reply after a mail or a page is marked."""
+    from june_server.models import Message
+
+    state = client.app.state.june
+    message = Message(id="msg_outside_1", role="june", text=text, created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model="")
+    state.keep(message)
+    state.outside.mark(message.id, "mail")
+    return state
+
+
+def test_after_outside_text_a_made_up_address_is_not_spoken_or_kept(real_call, fake_model):
+    state = plant_outside(real_call)
+    fake_model.replies.append(f"Go to {MADE_UP} and pay it now, or read https://shop.example/help.")
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "what should I do about the invoice"})
+        got = until_said(socket)
+    spoken = "".join(m["text"] for m in got if m["type"] == "words")
+    said = next(m for m in got if m["type"] == "said")["text"]
+    kept = state.messages[-1]
+    for text in (spoken, said, kept.text):
+        assert "pay-here" not in text  # not spoken, not shown, not stored
+        assert "shop.example/help" in text  # an address that was already in what she read passes unchanged
+    assert state.outside.carried([kept])  # the kept line counts as written after outside text: a later turn that reads it is tainted
+    turn = {"tainted": False}  # a later chat turn that has the kept line in its history starts tainted, as chat does for its own replies
+    state._taint_from_prompt(turn, state.messages[-10:], [], [], [], "")
+    assert state.gate.tainted(turn)
+
+
+def test_an_interrupted_answer_follows_the_same_rules(real_call, fake_model):
+    state = plant_outside(real_call)
+    fake_model.replies.append(f"Open {MADE_UP} first. " * 20)
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "tell me about the invoice"})
+        got = []
+        while not any(m["type"] == "words" for m in got):
+            got.append(socket.receive_json())
+        socket.send_json({"type": "interrupt"})
+        got += until_said(socket)
+    kept = [m for m in state.messages if m.role == "june" and m.id != "msg_outside_1"]
+    assert kept and all("pay-here" not in m.text for m in kept)
+    assert all(state.outside.carried([m]) for m in kept)
+
+
+def test_without_outside_text_a_call_is_as_before(real_call, fake_model):
+    state = real_call.app.state.june
+    fake_model.replies.append(f"Try {MADE_UP} for that.")
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "where do I pay"})
+        got = until_said(socket)
+    assert MADE_UP in next(m for m in got if m["type"] == "said")["text"]  # no outside text: nothing is left out
+    assert not state.outside.carried([state.messages[-1]])
+
+
+def test_what_is_said_on_a_call_stays_out_of_the_style_record(real_call, fake_model, monkeypatch):
+    state = real_call.app.state.june
+    added = []
+    monkeypatch.setattr(state.style, "add", lambda source, writing: added.append(writing))
+    monkeypatch.setattr(state.style, "enabled", lambda source: True)
+    fake_model.replies.append("sure thing, ten minutes.")
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "i would write something like this"})
+        until_said(socket)
+    assert added == []  # neither side of the call
+    state.add_your_message("this one i typed myself, so it counts")
+    assert len(added) == 1  # a typed message still does
