@@ -54,7 +54,6 @@ struct MediaCardView: View {
                         let pos = position(start: start, length: len, now: context.date)
                         VStack(alignment: .leading, spacing: 4) {
                             ProgressView(value: Double(pos), total: Double(len))
-                                .tint(Color.clay)
                                 .accessibilityHidden(true)
                             HStack {
                                 Text(clock(pos)); Spacer(); Text(clock(len))

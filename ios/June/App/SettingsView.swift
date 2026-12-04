@@ -163,7 +163,6 @@ struct SettingsView: View {
                         Toggle("Never send \(category.lowercased())", isOn: Binding(
                             get: { privacy.privacy?.neverSend.contains(category) ?? false },
                             set: { on in Task { await privacy.setNeverSend(category, on) } }))
-                            .tint(.clay)
                             .disabled(privacy.privacy == nil)
                     }
                     ForEach(privacy.privacy?.remembered ?? []) { consent in
@@ -200,14 +199,12 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Use sample data", isOn: $store.useSampleData)
-                        .tint(.clay)
                 } footer: {
                     Text("Shows made-up data so you can look around without a server.")
                 }
 
                 Section {
                     Toggle("Show call timings", isOn: $showCallTimings)
-                        .tint(.clay)
                 } footer: {
                     Text("Shows how long each step of June's answer takes during a call.")
                 }
@@ -330,7 +327,6 @@ struct WorkPrivacyControls: View {
         Toggle("Keep my action items", isOn: Binding(
             get: { space.keepActionItems },
             set: { value in Task { await privacy.setSpace(.init(id: space.id, keepActionItems: value)) } }))
-            .tint(.clay)
         if let error = privacy.errorMessage {
             Text(error).font(.footnote).foregroundStyle(Color.clayText)
         }

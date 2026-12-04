@@ -18,7 +18,7 @@ final class CheckInUITests: XCTestCase {
         XCTAssertTrue(reply.waitForExistence(timeout: 15), "No check-in on Today")
         reply.tap()
 
-        let checkIn = app.staticTexts["June: The GPU box is still offline. Want the SSH steps before tonight?"]
+        let checkIn = app.staticTexts["June: The model server is still offline. Want the SSH steps before tonight?"]
         XCTAssertTrue(checkIn.waitForExistence(timeout: 10), "Check-in didn't load")
         let shown = NSPredicate(format: "hittable == true")
         XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: shown, evaluatedWith: checkIn)], timeout: 5), .completed,

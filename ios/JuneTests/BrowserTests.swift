@@ -426,7 +426,7 @@ struct BrowserBannerTests {
         #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.doneLine == nil)
         // The button is the same: handing back is one tap whether or not the check looks done.
         help.done = true
-        #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.buttonTitle == "Let June continue")
+        #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.buttonTitle == "Hand back")
         // Once it is handed back, "done" says nothing more.
         #expect(make(.needsYou, handoff: asked, help: help, back: 100, at: 102)?.doneLine == nil)
     }
@@ -556,7 +556,7 @@ struct BrowserBannerTests {
         #expect(banner.kind == .needsYou)
         #expect(banner.heading == "June needs you")
         #expect(banner.note == "Solve the check on example.com")
-        #expect(banner.buttonTitle == "Let June continue")
+        #expect(banner.buttonTitle == "Hand back")
         #expect(banner.idleLine == nil)
     }
 
@@ -565,14 +565,13 @@ struct BrowserBannerTests {
         #expect(banner.kind == .yours)
         #expect(banner.heading == "You have it")
         #expect(banner.note == "Solve the check on example.com")
-        #expect(banner.buttonTitle == "Let June continue")
+        #expect(banner.buttonTitle == "Hand back")
         #expect(banner.idleLine == nil)
     }
 
     @Test func aBrowserYouTookYourselfSaysHandBack() throws {
         let banner = try #require(make(.yours, input: 0, at: 10))
         #expect(banner.note == nil)
-        #expect(!banner.asked)
         #expect(banner.buttonTitle == "Hand back")
     }
 
@@ -733,14 +732,14 @@ struct BrowserModelTests {
         #expect(await eventually { model.connected })
 
         var banner = try #require(model.banner(at: clock.date))
-        #expect(banner.kind == .needsYou && banner.note == "Solve the check on example.com" && banner.buttonTitle == "Let June continue")
+        #expect(banner.kind == .needsYou && banner.note == "Solve the check on example.com" && banner.buttonTitle == "Hand back")
 
         // Your tap takes the browser; the server's `yours` has no note. June's words and the button stay.
         model.send(.tap(x: 5, y: 5))
         maker.made[0].push(.state(.yours, note: nil))
         #expect(await eventually { maker.made[0].sent == [.tap(x: 5, y: 5)] })
         banner = try #require(model.banner(at: clock.date))
-        #expect(banner.kind == .yours && banner.note == "Solve the check on example.com" && banner.buttonTitle == "Let June continue")
+        #expect(banner.kind == .yours && banner.note == "Solve the check on example.com" && banner.buttonTitle == "Hand back")
         #expect(banner.idleLine == nil)
 
         // Left alone, it says so near the end of the idle time.
