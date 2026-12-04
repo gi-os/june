@@ -128,6 +128,7 @@ from .budgets import Budgets, metered
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
 from . import cards as one_time
 from .cards import CardError
+from .browser import BrowserMissing
 from .grants import Grants
 from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
@@ -2225,6 +2226,8 @@ class State:
             if self.browser.state == "needs_you":
                 return "June asked them for help in the browser and they haven't handed it back. Don't use it yet.", None, None, None
             return "They have the browser right now. Don't use it until they hand it back.", None, None, None
+        except BrowserMissing:
+            return "June's browser isn't installed on the home server. Tell them it needs setting up (june install-browser).", None, None, None
         except Exception as problem:
             log.warning("The browser didn't start: %s", problem)
             if _in_a_container():

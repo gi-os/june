@@ -169,6 +169,11 @@ PAYMENT_FRAMES = (
 )
 
 
+class BrowserMissing(RuntimeError):
+    """Chromium for June's browser isn't installed on this machine. Said at once (``june install-browser`` fixes it), not
+    after Playwright has been started and has failed to find it, which took about a minute on a busy server."""
+
+
 class BrowserBusy(Exception):
     """You have the browser right now."""
 
@@ -267,6 +272,10 @@ class PlaywrightBackend(Backend):
                 raise RuntimeError(self.rooms.refusal)
             await self._start_in_room(async_playwright)
             return
+        from .checks import chromium_installed
+
+        if not chromium_installed():
+            raise BrowserMissing("Chromium for June's browser isn't installed on this machine")
         self._egress = BrowserEgress()
         proxy = await self._egress.start()
         self._playwright = await async_playwright().start()
