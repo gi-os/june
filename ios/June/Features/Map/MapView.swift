@@ -465,7 +465,7 @@ struct MapView: View {
         place(50, 412, scale: s) {
             PaperCard {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("GPU box setup").serif(22, relativeTo: .title2)
+                    Text("Model server setup").serif(22, relativeTo: .title2)
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach($checklist) { $entry in
                             Button {

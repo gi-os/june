@@ -69,7 +69,7 @@ struct BrowserBanner: Equatable, Sendable {
     var note: String?
     /// While you have the browser and have not touched it for a while: whole seconds until June takes it back.
     var takesBackIn: Int?
-    /// True when June asked for you, so the button says what it does for her.
+    /// True when June asked for you.
     var asked: Bool
     /// Whose page it is, where the browser is now. It is shown the whole time you have the browser, because a page that
     /// looks like a check is the easiest way to get you to type into it.
@@ -131,11 +131,10 @@ struct BrowserBanner: Equatable, Sendable {
         }
     }
 
-    /// The one button, which hands the browser back. Its words are the app's own ("Let June continue" when she asked,
-    /// "Hand back" when you took it).
+    /// The one button, which hands the browser back. It says "Hand back" in both states, since it is one action.
     var buttonTitle: String? {
         switch kind {
-        case .needsYou, .yours: asked ? "Let June continue" : "Hand back"
+        case .needsYou, .yours: "Hand back"
         case .carryingOn: nil
         }
     }

@@ -419,7 +419,7 @@ final class MockState: @unchecked Sendable {
         let checkIn = MockJuneAPI.checkInMessage
         let checkIns = MockJuneAPI.checkInDemo ? [
             Card(id: "card_checkin_morning", kind: .other, tag: "From June", pebble: .mist,
-                 title: "The GPU box is still offline.", body: "Want the SSH steps before tonight?",
+                 title: "The model server is still offline.", body: "Want the SSH steps before tonight?",
                  actions: [Action(id: "act_checkin_reply_\(checkIn.id)", label: "Reply", kind: .link, target: "june://chat")],
                  sources: [], createdAt: checkIn.createdAt)
         ] : []
@@ -798,10 +798,10 @@ extension MockJuneAPI {
         let planning = Meeting(
             id: "mtg_planning", title: "Home lab planning", startsAt: at(key, 10), endsAt: at(key, 10, 30),
             location: "Video call", people: [.init(name: "Sam", pageId: nil), .init(name: "Alex", pageId: nil)],
-            prep: .init(summary: "You want to move the model to the GPU box and keep the Mac mini as a backup.",
+            prep: .init(summary: "You want to move the model to the model server and keep the Mac mini as a backup.",
                         docs: [.init(title: "Home lab plan", source: src("Home lab plan")),
                                .init(title: "Budget", source: src("Budget"))],
-                        openItems: ["Ethernet for the Mac mini", "Where the GPU box sits"]),
+                        openItems: ["Ethernet for the Mac mini", "Where the model server sits"]),
             notes: nil, recording: .none)
         let checkin = Meeting(
             id: "mtg_checkin", title: "Weekly check-in", startsAt: at(key, 8, 30), endsAt: at(key, 9),

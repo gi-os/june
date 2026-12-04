@@ -353,7 +353,7 @@ final class AccessibilityAuditTests: XCTestCase {
         let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Message June")).firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 15), "No message field")
         field.tap()
-        field.typeText("Can you check the GPU box tonight?")
+        field.typeText("Can you check the model server tonight?")
         app.buttons["Send"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "queuedBubble").firstMatch.waitForExistence(timeout: 15),
                       "The message didn't show as queued")

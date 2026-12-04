@@ -34,13 +34,13 @@ final class MockThreadsState: @unchecked Sendable {
     private func seed() {
         locked {
             let at = MockJuneAPI.at("2026-11-24", 9, 5)
-            threads = [ChatThread(id: "thr_sample", title: "About: GPU box setup",
+            threads = [ChatThread(id: "thr_sample", title: "About: Model server setup",
                                   from: .init(kind: .message, id: "msg_3", title: "Last Tuesday. SSH was off"),
                                   createdAt: at, updatedAt: at.addingTimeInterval(120), count: 2)]
             messages["thr_sample"] = [
                 Message(id: "msg_t1", role: .you, text: "Which address did it have?", createdAt: at,
                         memory: [], tools: [], skills: [], model: nil),
-                Message(id: "msg_t2", role: .june, text: "It moved to the one ending in .42. I saved it on the GPU box page.",
+                Message(id: "msg_t2", role: .june, text: "It moved to the one ending in .42. I saved it on the model server page.",
                         createdAt: at.addingTimeInterval(60), memory: [], tools: [], skills: [], model: "local-model"),
             ]
         }
