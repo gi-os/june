@@ -321,6 +321,7 @@ _PASSWORD = re.compile(
 # manager", "password from the app") is left alone; anything else after the word is masked, and so is any token with a digit or a
 # symbol in it: a question can't be told apart by shape alone, and this would rather mask too much than too little.
 _A_MASK = re.compile(r"\[[a-z -]{3,30} removed\]")  # a mask already there: its own word "password" is not a password
+_ROUND_MASK = re.compile(r"\([a-z -]{3,30} removed\)")  # a mask in round brackets, as a cleaned label shows it
 _PASSWORD_BARE = re.compile(rf"(?i)(?<!\[)\b(?:password|passwd|pwd|passphrase)s?\b[ \t]+([^\s\"'`<>]{{3,}})")
 _ABOUT_PASSWORDS = frozenset(
     """
@@ -385,6 +386,8 @@ def _secret_spans(text: str) -> list[_Span]:
         if not _NOT_SECRET_VALUE.match(found.group(group)) and not _A_MASK.match(text, found.start(group)):
             spans.append(_trimmed(text, found.span(group), "password"))
     for found in _PASSWORD_BARE.finditer(text):
+        if found.start() and text[found.start() - 1] == "(" and _ROUND_MASK.match(text, found.start() - 1):
+            continue  # the word "password" inside a mask in round brackets: the mask is not a password
         token = found.group(1).rstrip(".,!?;:)")
         if len(token) < 3 or token[0] in "([{/<$%#@-" or _NOT_SECRET_VALUE.match(token) or token.casefold() in _ABOUT_PASSWORDS:
             continue

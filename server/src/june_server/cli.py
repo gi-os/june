@@ -47,6 +47,7 @@ USAGE = """june: set up and run June, your home AI.
   june memory review     facts from outside waiting for you, from people you never wrote to or reading like an order
   june memory personal   what June kept before she stopped keeping anything personal (june memory personal --help)
   june places plan       look at the place pages and print counts; apply and undo clean them up (june places --help)
+  june sources plan      count the source labels in the wiki's history that quote a private detail; apply --yes rewrites it
   june app               make, check, run and install app packages (june app --help)
 
 Start with june setup.
@@ -313,7 +314,7 @@ def june(argv: list[str] | None = None) -> None:
         return main(argv)
     if argv[0] == "serve":
         return main(argv[1:])
-    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections", "memory", "places", "app"):
+    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections", "memory", "places", "sources", "app"):
         return main(argv)
     print(f"june: {argv[0]!r} is not a command.\n\n{USAGE}", end="", file=sys.stderr)
     raise SystemExit(2)
@@ -354,6 +355,12 @@ def main(argv: list[str] | None = None) -> None:
         from .places import run as places
 
         if code := places(argv[1:]):
+            raise SystemExit(code)
+        return None
+    if argv[:1] == ["sources"]:
+        from .memory.sourcelabels import run as sources
+
+        if code := sources(argv[1:]):
             raise SystemExit(code)
         return None
     if argv[:1] == ["app"]:

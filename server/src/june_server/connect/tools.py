@@ -19,6 +19,7 @@ from ..brain import _FROM, ModelError, describe, looks_broken, meaningful_words,
 from ..importer import clean, clean_fact, take_out_secrets
 from ..inbox.hidden import recalled
 from ..memory.pagefile import Page
+from ..memory.pagefile import source_title
 from ..memory.personal import REFUSED, left_out, stays_personal
 from ..memory.review import counts_as, held, summary_counts_as, summary_held, title_counts_as
 from ..memory.store import NoSuchPage, WikiError
@@ -86,7 +87,7 @@ def _page_text(page: Page) -> str:
     shown = [fact for fact in sorted(page.facts, key=lambda fact: fact.date, reverse=True) if not held(fact)]
     plain = []
     for fact in shown:
-        source = f" [{fact.source.kind}: {fact.source.title}]" if fact.source else ""
+        source = f" [{fact.source.kind}: {source_title(fact.source.title, fact.source.kind)}]" if fact.source else ""
         if counts_as(fact) == "yours":
             by = ", set by the owner" if fact.set_by == "you" else ", the owner said so"
             plain.append(f"- {fact.date.isoformat()}: {fact.text}{source}{by}")

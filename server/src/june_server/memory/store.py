@@ -417,6 +417,9 @@ class WikiStore:
                 wanted.parent.mkdir(parents=True, exist_ok=True)
                 self._git("mv", str(path.relative_to(self.root)), str(wanted.relative_to(self.root)))
             path = wanted
+        for fact in page.facts:  # the one place a page is written: no caller can put a label in a file as it came
+            if fact.source is not None:
+                fact.source = pagefile.Source(fact.source.kind, fact.source.id, pagefile.source_title(fact.source.title, fact.source.kind))
         text = pagefile.render(page)  # refuses a page that would not read back
         path.parent.mkdir(parents=True, exist_ok=True)
         scratch = path.with_suffix(".tmp")
@@ -436,6 +439,30 @@ class WikiStore:
     def pages(self) -> list[Page]:
         self._fresh()
         return [copy.deepcopy(page) for page in self._pages.values()]
+
+    def clean_source_titles(self) -> int:
+        """Rewrite the pages whose source labels ``pagefile.source_title`` changes (a label written when fewer things were
+        taken out of one), as one commit with a plain message. Returns how many labels changed; nothing is written, and
+        nothing committed, when none do. The history of the wiki still holds the old labels (see ``memory/sourcelabels.py``)."""
+        known: dict[tuple[str, str], str] = {}
+
+        def cleaned(source) -> str:
+            key = (source.kind, source.title)
+            if key not in known:
+                known[key] = pagefile.source_title(source.title, source.kind)
+            return known[key]
+
+        with self._lock:
+            dirty = [page.id for page in self.peek_pages() if any(f.source and cleaned(f.source) != f.source.title for f in page.facts)]
+            if not dirty:
+                return 0
+            count = 0
+            with self.batch("Take private details out of source labels"):
+                for page_id in dirty:
+                    page = self.get(page_id)
+                    count += sum(1 for f in page.facts if f.source and cleaned(f.source) != f.source.title)
+                    self._write(page)  # the writer cleans each label
+            return count
 
     def find(self, name: str) -> Page | None:
         """The page with this title or alias, whatever its case."""
