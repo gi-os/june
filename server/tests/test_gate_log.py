@@ -236,7 +236,8 @@ def test_an_approved_loosening_is_logged_by_the_phone_that_approved_it(server):
 
 
 def read(path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text().splitlines()]
+    """The lines of a log file. No file is no lines: a server that wrote nothing has not made one (and a reader must not)."""
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
 def test_an_approval_line_holds_the_proposal_the_device_and_the_key(tmp_path):
