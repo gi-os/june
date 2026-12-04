@@ -117,6 +117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     sweep_waiting()  # what ran out while the server was off
     # Removed while the server was off (june devices revoke): its grants end now.
     app.state.june.grants.device_here = lambda device_id: app.state.devices.digest_of(device_id) is not None
+    app.state.june.meetings.device_here = lambda device_id: app.state.devices.digest_of(device_id) is not None  # a recording from a device removed while it was joined or the server was off is held
     for stale, count in app.state.june.grants.end_unless(lambda device_id: app.state.devices.digest_of(device_id) is not None).items():
         told("a device removed earlier", count, stale)
     # An approval from a removed device that hasn't started doesn't run.
