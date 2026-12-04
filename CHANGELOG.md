@@ -4,7 +4,7 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 ## Unreleased
 
-Nothing yet.
+- **A new device that nobody lets in is removed after a day.** A device that waits for one of your phones to let it in is removed when its request runs out, as when you say no to it: it is told "This device wasn't approved. Pair again.", what it had open ends, and What June Did says "Removed <name>: it wasn't approved within a day". The card for the request says who was paired and when, and that Deny removes it.
 
 ## 0.7.0 (2026-12-03)
 

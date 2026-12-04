@@ -8,11 +8,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from . import CONTRACT_VERSION, __version__, connector_page, errors, hardening, pair_page, routes
+from . import CONTRACT_VERSION, __version__, connector_page, errors, hardening, pair_page, routes, signing
 from .config import Settings, load_settings
 from .connect import Connect
 from .brain_watch import CARD_ID
-from .devices import Devices
+from .devices import Devices, RemovalNotSaved
 from .probe import Probes
 from .push import Note
 from .redact import install_access_path_only, install_log_redaction
@@ -82,6 +82,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.web_sessions.end_device(device_id)  # a browser's sign-ins
 
     app.state.devices.on_removed = device_removed
+
+    def expire_waiting(record: dict) -> bool:
+        """A device that waits to be let in, looked at: when its request ran out unanswered it is removed (``revoke_id``,
+        the one removal, so its streams, grants and sign-ins end as for any other), its token is remembered to say why when
+        it comes back, and What June Did says so, with nothing to undo. True if it was removed."""
+        why = signing.ran_out(app.state.june.proposals, record)
+        if not why:
+            return False
+        digest = app.state.devices.digest_of(record["id"])
+        try:
+            removed = app.state.devices.revoke_id(record["id"])
+        except RemovalNotSaved:  # gone from memory, so its token is refused; the removal has said it could not be saved
+            removed = record
+        if removed is None:
+            return False  # someone removed it first
+        if digest:
+            app.state.devices.remember_not_approved(digest)
+        reason = "it wasn't approved within a day" if why == "time" else "June restarted before it was approved"
+        app.state.june.activity.record("removed", f"Removed {record['device_name']}: {reason}", on_her_own=True, key=f"device-expired:{record['id']}")
+        return True
+
+    def sweep_waiting() -> None:
+        """Every device that waits to be let in, looked at, for the ones that nobody asks about: no stream, no call."""
+        for record in app.state.devices.records():
+            if not record["let_in"]:
+                expire_waiting(record)
+
+    app.state.devices.check_waiting = expire_waiting  # on use of its token
+    app.state.june.sweep_devices = sweep_waiting  # and on every look of the schedule (schedule.py)
+    sweep_waiting()  # what ran out while the server was off
     # Removed while the server was off (june devices revoke): its grants end now.
     app.state.june.grants.device_here = lambda device_id: app.state.devices.digest_of(device_id) is not None
     for stale, count in app.state.june.grants.end_unless(lambda device_id: app.state.devices.digest_of(device_id) is not None).items():

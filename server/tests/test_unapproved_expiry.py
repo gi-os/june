@@ -1,0 +1,162 @@
+"""A device nobody lets in is removed when its request runs out (issue 593).
+
+Once a device that signs is paired, a new device waits for it to say yes. When that request ran out with no answer the
+device used to stay paired: a token that worked for everything except approving, no card, nothing asking again. Now it
+is removed as when its owner says no: its token answers 401 and says why, what it held open ends, and What June Did says
+so. The clock is moved, as the break-it tester did."""
+
+from __future__ import annotations
+
+import datetime as dt
+import threading
+
+import pytest
+from fastapi.testclient import TestClient
+
+import contract
+from helpers import fails, ok, until
+from june_server import clock, signing, streams
+from june_server.app import create_app
+from phone import Phone
+from test_real_server import real_settings  # noqa: F401 (fixture)
+from test_signed_approvals import Device, finished, pair, server  # noqa: F401 (the fixture)
+
+pytestmark = pytest.mark.timeout(60, method="thread")  # an open stream that is not ended would hang the run
+
+REMOVED = "Removed iPad: it wasn't approved within a day"
+
+
+@pytest.fixture(autouse=True)
+def quick_ticks(monkeypatch):
+    monkeypatch.setattr(streams, "TOKEN_CHECK", 0.2)
+
+
+def later(monkeypatch, hours):
+    """The server's clock, this many hours on from now."""
+    start = clock.now()
+    monkeypatch.setattr(clock, "now", lambda: start + dt.timedelta(hours=hours))
+
+
+def titles(device):
+    """What June Did says about devices removed for not being approved (the sample server's feed has other items too)."""
+    found = [item["title"] for item in ok(device.get("/v1/activity"), contract.ACTIVITY_PAGE)["items"]]
+    return [title for title in found if title.startswith("Removed ") and "approved" in title]
+
+
+def names(device):
+    return [item["name"] for item in ok(device.get("/v1/devices"), [contract.DEVICE])]
+
+
+class Open:
+    """Today's stream, opened by a device in another thread, with what it got."""
+
+    def __init__(self, client, token):
+        self.lines, self.ended = [], threading.Event()
+        threading.Thread(target=self._run, args=(client, token), daemon=True).start()
+
+    def _run(self, client, token):
+        try:
+            with client.stream("GET", "/v1/today/stream", headers={"Authorization": f"Bearer {token}"}) as response:
+                assert response.status_code == 200
+                for line in response.iter_lines():
+                    self.lines.append(line)
+        except Exception:  # noqa: BLE001 - the stream ends when the device is removed
+            pass
+        finally:
+            self.ended.set()
+
+
+def test_a_device_nobody_lets_in_is_removed_when_its_request_runs_out(server, monkeypatch):
+    phone = pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    asked = ipad.paired["proposal_id"]
+    assert ipad.paired["can_approve"] is False and asked
+    stream = Open(server, ipad.token)
+    until(lambda: stream.lines)  # open, and it has had its first batch
+    later(monkeypatch, 25)  # nobody answered in a day
+
+    refused = fails(ipad.get("/v1/proposals"), 401, "unauthorized")
+    assert refused["error"]["message"] == signing.NOT_APPROVED == "This device wasn't approved. Pair again."
+    assert stream.ended.wait(10)  # what it had open ended
+    assert names(phone) == ["iPhone"]
+    assert phone.proposal(asked)["status"] == "expired"
+    assert titles(phone) == [REMOVED]
+    entry = next(item for item in ok(phone.get("/v1/activity"), contract.ACTIVITY_PAGE)["items"] if item["title"] == REMOVED)
+    assert "undo" not in entry  # nothing to undo
+    # It says so again when it comes back, and a token that was never paired gets the old words.
+    assert fails(ipad.get("/v1/proposals"), 401, "unauthorized")["error"]["message"] == signing.NOT_APPROVED
+    stranger = Device(server, {"device_id": "dev_none", "token": "never-paired"})
+    assert fails(stranger.get("/v1/proposals"), 401, "unauthorized")["error"]["message"] == "Missing or unknown device token"
+
+
+def test_it_is_removed_when_nobody_calls_too(server, monkeypatch):
+    """A device that never uses its token again is not left paired: the schedule's look (and the start) sweep them."""
+    phone = pair(server, "iPhone", Phone())
+    pair(server, "iPad", Phone())
+    later(monkeypatch, 25)
+    june = server.app.state.june
+    june.sweep_devices()
+    assert names(phone) == ["iPhone"] and titles(phone) == [REMOVED]
+    june.sweep_devices()
+    assert titles(phone) == [REMOVED]  # said once
+
+
+def test_a_request_answered_in_time_keeps_the_device(server, monkeypatch):
+    phone = pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    asked = ipad.paired["proposal_id"]
+    june = server.app.state.june
+    later(monkeypatch, 23)
+    june.sweep_devices()
+    assert names(phone) == ["iPhone", "iPad"] and titles(phone) == []  # not yet: it still has an hour
+    assert ok(phone.approve(asked), contract.PROPOSAL)["status"] == "approved"
+    assert finished(phone, asked)["status"] == "done"
+    later(monkeypatch, 40)
+    june.sweep_devices()
+    assert names(phone) == ["iPhone", "iPad"] and titles(phone) == []  # let in, so it is not waiting for anything
+    assert ipad.get("/v1/proposals").status_code == 200  # and its token works
+
+
+def test_asking_again_with_new_keys_replaces_the_request_and_does_not_end_the_device(server, monkeypatch):
+    phone = pair(server, "iPhone", Phone())
+    waiting = pair(server, "Old Mac")  # no keys: it waits for the phone
+    first = waiting.paired["proposal_id"]
+    waiting.phone = Phone()
+    second = ok(waiting.put("/v1/devices/keys", waiting.phone.keys()), contract.DEVICE)["proposal_id"]
+    assert second != first and phone.proposal(first)["status"] == "expired"  # the old request is over, the device is not
+    june = server.app.state.june
+    later(monkeypatch, 1)
+    june.sweep_devices()
+    assert names(phone) == ["iPhone", "Old Mac"] and titles(phone) == []  # it waits on the new request
+    later(monkeypatch, 25)
+    june.sweep_devices()
+    assert names(phone) == ["iPhone"] and titles(phone) == ["Removed Old Mac: it wasn't approved within a day"]
+
+
+def test_the_card_and_the_push_say_who_and_when(server):
+    phone = pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    summary = phone.proposal(ipad.paired["proposal_id"])["summary"]
+    assert summary.startswith("iPad was paired today at ") and " and is waiting for your OK." in summary
+    assert "Approve lets it approve things for you. Deny removes it." in summary
+
+
+def test_a_device_that_waits_is_told_to_wait(server):
+    pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    tablet = pair(server, "iPad mini")  # no keys, but a device signs now
+    assert fails(ipad.approve("prop_table", key="tap"), 403, "signature_required")["error"]["message"] == signing.WAITING
+    assert fails(tablet.approve_unsigned("prop_table"), 403, "signature_required")["error"]["message"] == "Waiting for approval on your other phone."
+
+
+def test_a_restart_ends_the_request_and_the_device_that_waited_on_it_goes_too(real_settings):
+    """June restarting ends every waiting request (proposals.py), so nothing could ever let the device in."""
+    local = ("127.0.0.1", 50000)
+    with TestClient(create_app(real_settings), client=local) as first:
+        phone = pair(first, "iPhone", Phone())
+        pair(first, "iPad", Phone())
+        assert names(phone) == ["iPhone", "iPad"]
+    with TestClient(create_app(real_settings), client=local) as second:
+        again = Device(second, phone.paired, phone.phone)
+        assert names(again) == ["iPhone"]
+        assert titles(again) == ["Removed iPad: June restarted before it was approved"]

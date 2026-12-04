@@ -10,6 +10,7 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.requests import HTTPConnection
 
+from . import signing
 from .config import Settings
 from .deps_token import bearer_token  # noqa: F401 - routes import it from here
 from .errors import ApiError
@@ -62,7 +63,7 @@ def require_device(
         raise ApiError(
             401,
             "unauthorized",
-            "Missing or unknown device token",
+            signing.NOT_APPROVED if devices.was_not_approved(token) else "Missing or unknown device token",
             headers={"WWW-Authenticate": "Bearer"},
         )
     scope = devices.scope_of(token)
