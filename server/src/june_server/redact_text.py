@@ -47,6 +47,7 @@ import threading
 import time
 from pathlib import Path
 
+from .redact import NOTICE_VALUES
 from .redact import redact as _full
 from .redact import scan as _scan
 
@@ -72,7 +73,7 @@ _BIG_FALLBACK = 20_000  # without a helper process, a text longer than this is w
 
 # What a password is called.
 PASSWORDS = (
-    r"passwords?|passphrases?|passwd|pwd|pw|credentials?|login details|login information|log-in details|sign-in details",  # English
+    r"passwords?|passphrases?|passwd|pwd|psw|pswd|mdp|pw|credentials?|login details|login information|log-in details|sign-in details",  # English
     r"[\wäöüß]*(?:passwort|kennwort)(?:e|er|s)?|zugangsdaten|anmeldedaten",  # German, and its compounds (Einmalpasswort)
     r"mots? de passe|identifiants?",  # French
     r"contrase[ñn]as?|clave de acceso",  # Spanish
@@ -139,14 +140,16 @@ BACKUPS_NO_SPACES = (
 # Words that join a label to its value: "code is", "Passwort lautet", "mot de passe est", "密码是", "has been set to".
 JOINERS = (
     r"is|are|was|were|ist|sind|war|lautet|lauten|est|sont|était|es|son|era|é|são|eram|è|sono|zijn|jest|są|är|это|является|هو|هي",
-    r"(?:has |have )?been (?:set|changed|reset|updated) to|(?:set|changed|reset|updated) to|equals?",
+    r"(?:has |have )?been (?:set|changed|reset|updated) to|(?:set|changed|reset|updated) to|(?:has|have) changed to|(?:has |have )?been (?:generated|created|issued|assigned)|equals?",
     r"now|jetzt|maintenant|ahora|agora|ora|nu|teraz|сейчас",
+    r"(?:will|shall|should|would|must|can|could|may|might)(?: \w+)? be|is going to be|(?:will|can|may) become|becomes|remains?",  # future and modal forms
+    r"wird sein|sera|será|sarà|zal zijn",
 )
 JOINERS_NO_SPACES = "是|为|為|は|を|이|가|은|는|입니다"
 
 # --- shared pieces ----------------------------------------------------------------------------------------------------
 
-_DIGITS = r"\d(?:[ -]?\d){3,9}(?!\d)"  # 4 to 10 digits, in groups ("482 913", "482-913")
+_DIGITS = r"\d(?:[ _-]?\d){3,9}(?!\d)"  # 4 to 10 digits, in groups ("482 913", "482-913", "482_913")
 _NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}\b)"
 
 # "Postal code", "ZIP code" and the like name a number that is no credential.
@@ -163,9 +166,10 @@ _SPACED = r"(?<!\w)(?:" + _WORDS + r")(?!\w)"
 _PASSWORD_WORD = r"(?:" + _SPACED + "|" + "|".join(PASSWORDS_NO_SPACES) + r")"
 _PREPS = r"for|to|of|on|at|with|von|für|fur|zu|zum|zur|pour|de|du|para|per|di|voor|van|dla|do|för|для|от"
 _PHRASE = (  # "password for the portal is", "Passwort für Ihr Konto lautet", "the password you asked for:"
-    r"(?:[ \t]+(?:" + _PREPS + r")(?:[ \t]+[^\s:=]{1,25}){1,5}?|[ \t]+(?:you|i|we)[ \t]+(?:asked|requested|wanted|needed|need)[ \t]+for)?"
+    r"(?:[ \t]+(?:" + _PREPS + r")(?:[ \t]+[^\s:=]{1,40}){1,8}?|[ \t]+(?:you|i|we)[ \t]+(?:asked|requested|wanted|needed|need)[ \t]+for)?"
+    r"(?:[ \t]*,[^,:=\n]{1,40},)?"  # a short aside between commas
 )
-_QUALIFIER = r"(?:[ \t]+(?:" + "|".join(QUALIFIERS) + r")(?!\w)|[ \t]*\([^)\n]{1,24}\))?"  # "temporary", "(temporary)"
+_QUALIFIER = r"(?:[ \t]+(?:" + "|".join(QUALIFIERS) + r")(?!\w)|[ \t]*\([^)\n]{1,40}\))?"  # "temporary", "(temporary)"
 _IS = r"(?:" + "|".join(JOINERS[:1]) + r")"
 # The joiners, each one a non-space token with the spaces after it, so no space can be matched two ways (the run of spaces
 # in front belongs to the first alternative only).
@@ -181,7 +185,7 @@ _TO_PARAGRAPH_END = r"(?:[^\r\n。！？]|\r?\n(?![ \t]*(?:\r?\n|$)))*"
 # Codes with letters: "code is A7K2-9QXM"
 _CODE_WORDS = re.compile(
     r"(?i)\b(" + _NOT_A_LABEL + r"code|passcode|otp|pin|recovery key|backup code)(\s*(?:(?:" + _IS + r"|:|=)(?!\w)\s*){1,3})"
-    r"([A-Z0-9]{3,10}(?:-[A-Z0-9]{3,10})*)\b" + _SAME_SENTENCE
+    r"([A-Z0-9]{3,20}(?:-[A-Z0-9]{3,20})*)\b" + _SAME_SENTENCE
 )
 
 _CODE_NAMES = "|".join(CODES)
@@ -199,29 +203,89 @@ _GAP = (
     r"|(?<![A-Za-z.-])\d{1,3}(?=[A-Za-z])"  # a name that starts with one: 1Password
     r"|\.(?!\s|$)"  # a full stop that is not a sentence end
     r"|[^\d.!?\[\]]"  # anything else but a number, a sentence end or a marker
-    r")){0,40}?"
+    r")){0,90}?"
 )
 _CODE_AFTER = re.compile(
-    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)" + _GAP + r")[\[(<]?(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")" + _SAME_SENTENCE
+    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)" + _GAP + r")(?:[\[(<{][ \t]*){0,2}(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")(?:[ \t]*[\])>}]){0,2}" + _SAME_SENTENCE
 )
 # "482913 is your verification code", "G-482913 is your Google code"
 _CODE_BEFORE = re.compile(
     r"(?i)(?:\b[A-Z]-)?" + _NOT_A_DATE + r"\b" + _DIGITS + r"(?=[^\n]{0,30}\b(?:is|as)\b[^\n]{0,25}\b(?:code|passcode|pin|otp|verification)\b)"
 )
 
-# "Use 482913 to confirm your sign-in", "Enter 482913 manually", "Gebruik 482913 als bevestigingscode": a verb for giving a code, the
-# digits, and what they are given to.
-_USE_CODE = re.compile(
-    r"(?i)(?<!\w)(?:use|enter|type|input|submit|paste|gebruik|utilisez|usa|nutze|benutze)[ \t]+(?:the[ \t]+)?(?:[A-Z]-)?(" + _DIGITS + r")"
-    r"(?=[ \t]+(?:to[ \t]+(?:verify|confirm|sign|log|continue|activate|complete|unlock|authenticate|reset|proceed|finish|access|approve)"
-    r"|manually|below|here|in[ \t]+the|into|as[ \t]+(?:your[ \t]+|uw[ \t]+)?(?:\w+[ \t]+)?(?:code|bevestigingscode)|als[ \t]+\w+|pour|para|zum))"
+# "Use 482913 to confirm your sign-in", "Gebruik 482913 als bevestigingscode", "Utilisez 482913 pour vous connecter": a verb for giving a
+# code and the digits, in a sentence that is about signing in or a code. A plain number after "enter" in a sentence about a budget
+# or a calendar is left alone.
+_GIVE = (
+    r"use|enter|type|input|submit|paste|key in|"  # English
+    r"utilisez|saisissez|entrez|tapez|utilise|saisis|entre|"  # French
+    r"usa|utiliza|introduce|ingresa|escribe|"  # Spanish (usa is also Italian)
+    r"nutze|nutzen sie|benutze|benutzen sie|verwende|verwenden sie|gib|geben sie|tippe|"  # German
+    r"utilizza|inserisci|digita|"  # Italian
+    r"gebruik|voer|typ"  # Dutch
 )
+_USE_CODE = re.compile(r"(?i)(?<!\w)(?:" + _GIVE + r")[ \t]+(?:the[ \t]+|el[ \t]+|le[ \t]+|den[ \t]+)?(?:[A-Z]-)?(" + _DIGITS + r")(?!\w)")
+# What says a sentence is about signing in. Strong words count for any number of digits; weak ones (verify, confirm, account) only for a
+# six-digit number, the length of a code, so a budget, a donation or an order figure is not taken for one.
+_SIGNIN = re.compile(
+    r"(?i)sign[- ]?in|log[- ]?in|login|otp|2fa|authenti|\bcode\b|\bpin\b|passcode|unlock|activat|"
+    r"connexion|se connecter|c[oó]digo|acceso|anmeld|einlogg|freischalt|codice|accesso|accedi|accedere|inlog|inloggen|aanmeld"
+)
+_SIGNIN_WEAK = re.compile(r"(?i)sign|verif|confirm|account|bestätig|bevestig|iniciar|loggen|conferm|compte|cuenta|konto|conto")
+_SIGNIN_NOT_CODE = re.compile(r"(?i)sign[- ]?in|log[- ]?in|login|otp|2fa|authenti|passcode|unlock|activat")  # for a number that could be a year
+# "Enter 482913 to continue": these endings say what the number is for on their own (not for a year: "enter 2026 to continue").
+_STRONG_END = re.compile(
+    r"(?i)\bto[ \t]+(?:continue|proceed|finish|complete|access|reset|approve|log)\b|\bpour[ \t]+(?:continuer|vous connecter|acc[eé]der|valider)\b"
+    r"|\bpara[ \t]+(?:continuar|acceder)\b|\bum[ \t]+fortzufahren\b|\bzum[ \t]+anmelden\b|\bom[ \t]+(?:door te gaan|in te loggen)\b|\bper[ \t]+(?:continuare|accedere)\b"
+)
+_SENTENCE_END = re.compile(r"[.!?\n]")
+_WINDOW = 300  # characters each side of a match that are looked at: the cost of a match never depends on the length of the text
+
+
+def _near(text: str, start: int, end: int) -> str:
+    """The sentence a match is in and the one before and the one after it, at most ``_WINDOW`` characters each side."""
+    before, after = text[max(0, start - _WINDOW) : start], text[end : end + _WINDOW]
+    ends = list(_SENTENCE_END.finditer(before))
+    first = ends[-2].end() if len(ends) >= 2 else 0
+    ends = list(_SENTENCE_END.finditer(after))
+    last = ends[1].end() if len(ends) >= 2 else len(after)
+    return before[first:] + text[start:end] + after[:last]
+
+
+# Where the number is for something that is not a notice or a sentence: weak endings count for the five to eight digits of a code only.
+_WEAK_END = re.compile(
+    r"(?i)^[ \t]*(?:manually|below|here|in the app|in the box|into the box|in the form|into the form|in the field)\b"
+    r"|^[ \t]*(?:in|into)[ \t]+(?:the|this|your)[ \t]+(?:\w+[ \t]+){0,2}(?:to (?:continue|proceed|finish|complete|access|reset|approve))\b"
+)
+
+
+def _given_code(match: re.Match) -> str:
+    """The digits of "use 482913 ..." when it is about signing in or a code. Four digits (or a year) need a plain sign-in word in the
+    sentence, the one before or the one after; five to eight also pass on what follows ("to continue", "below"); six also on a
+    weak sign-in word (verify, confirm, account)."""
+    text, digits = match.string, re.sub(r"\D", "", match.group(1))
+    window = _near(text, match.start(), match.end())
+    if re.fullmatch(r"(?:19|20)\d{2}", digits):
+        said = _SIGNIN_NOT_CODE.search(window)
+    elif len(digits) < 5:
+        said = _SIGNIN.search(window)
+    else:
+        tail = text[match.end() : match.end() + 80].split(".")[0]
+        said = _STRONG_END.search(tail) or _WEAK_END.match(tail) or _SIGNIN.search(window) or (len(digits) == 6 and _SIGNIN_WEAK.search(window))
+    return match.group(0).replace(match.group(1), CODE, 1) if said else match.group(0)
+
+
 # One digit to a line, a code split over table cells or list items: "Your code:" then 4, 8, 2... each by itself.
 _SPREAD = re.compile(
-    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)(?:\s*[:：=-])?\s*)((?:\d\s+){3,9}\d)(?!\d)"
+    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)(?:\s*" + _IS + r"(?!\w))?(?:\s*[:：=-])?\s*)((?:\d[\s,;|•·*]+){3,9}\d)(?!\d)"
 )
-# A link that carries a short code of its own: ?c=482913
-_CODE_PARAM = re.compile(r"(?i)[?&](?:c|cd|code|otp|pin|passcode|v|vc|vcode)=\d{4,10}(?![\w])")
+# A link that carries a short code of its own: ?code=482913 is one. A plain name (?c=, ?v=, ?t=) or any name with six digits is one only
+# when the link or the words just before it are about signing in: a cache-buster, a video time or an order number is not a code.
+_CODE_PARAM = re.compile(
+    r"(?i)[?&](?:code|otp|pin|passcode|vcode|verification|verify|nonce|auth)=\d{4,10}(?![\w])"
+    r"|/(?:verify|verification|code|otp|login|signin|sign-in|activate|auth)[\w-]*/\d{4,10}(?![\w])"
+)
+_PLAIN_PARAM = re.compile(r"(?i)[?&](?:c|cd|v|vc|k|t|n|key)=\d{4,10}(?![\w])|[?&][\w.-]{1,30}=\d{6}(?![\w])")
 
 # --- passwords --------------------------------------------------------------------------------------------------------
 
@@ -229,7 +293,69 @@ _CODE_PARAM = re.compile(r"(?i)[?&](?:c|cd|code|otp|pin|passcode|v|vc|vcode)=\d{
 # settings" join nothing.
 _PASSWORD = re.compile(r"(?i)(" + _PASSWORD_WORD + _QUALIFIER + _PHRASE + _JOIN + r")(" + _TO_PARAGRAPH_END + r")")
 # "pass: x" (and only with a colon: "pass" alone is a boarding pass, a mountain pass...)
-_PASS_COLON = re.compile(r"(?i)((?<![\w-])pass[ \t]*[:=][ \t]*)(" + _TO_PARAGRAPH_END + r")")
+# It is a password, and the rest of the paragraph goes, at the start of a line, after a slash or a bar ("login: name / pass: x"), or
+# right after a word that makes it a sign-in one. After any other word ("Netflix pass:", "the pass:") only what has the shape of a
+# password goes: a boarding, ski or parking pass keeps its gate, its seat and its dates.
+_PASS_COLON = re.compile(
+    r"(?im)((?:(?<![\w-])(?:login|log-in|log in|user|username|wi-?fi|account|temp|temporary|admin|new|old)[ \t]+|[/|,;][ \t]*)"
+    r"pass[ \t]*[:=][ \t]*)(" + _TO_PARAGRAPH_END + r")"
+)
+# "Set the password to x": after a verb for setting it, only what has the shape of a password goes ("change your password to something stronger" keeps its words).
+_PASSWORD_TO = re.compile(
+    r"(?i)(?<!\w)((?:set|change|reset|update)[ \t]+(?:(?:your|the|my|a|new|temporary|wi-?fi)[ \t]+){0,3}" + _PASSWORD_WORD + r"[ \t]+to[ \t]+)(" + _TO_PARAGRAPH_END + r")"
+)
+_PASS_ANY = re.compile(r"(?i)((?<![\w-])pass[ \t]*[:=][ \t]*)(" + _TO_PARAGRAPH_END + r")")
+# At the start of a line it is a password when a login, user or account line is just above it; a "Pass: 3 days" line of an itinerary is not.
+_PASS_LINE = re.compile(r"(?im)^([ \t>*•·-]*pass[ \t]*[:=][ \t]*)(" + _TO_PARAGRAPH_END + r")")
+_LOGIN_ABOVE = re.compile(r"(?i)log-?in|user|e-?mail|account|wi-?fi|sign-?in")
+
+
+def _pass_line(match: re.Match) -> str:
+    near = match.string[max(0, match.start() - 200) : match.start()]
+    return match.group(1) + (PASSWORD if _LOGIN_ABOVE.search(near) and match.group(2).strip() else _mask_shaped(match.group(2)))
+
+# --- the shape of a password ---
+# After a notice ("changed yesterday", "is too short") ordinary words stand, never a value: a token with a letter and a digit, or a
+# symbol, and six characters or more is a value, and the words, dates and times around it are left as they are.
+_SYMBOLS = frozenset("#$%^&*!@+=~|\\/<>?_")
+_PLAIN = re.compile(r"\d{1,2}[:.]\d{2}(?::\d{2})?(?:[ap]m)?|v?\d+(?:\.\d+)+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)  # a time, a version, an address
+_EDGES = "\"'`.,;:!?()[]<>“”‘’«»"
+
+
+def _shaped(token: str) -> bool:
+    token = token.strip(_EDGES)
+    if len(token) < 6 or "://" in token or _PLAIN.fullmatch(token):
+        return False
+    letters, digits = any(c.isalpha() for c in token), any(c.isdigit() for c in token)
+    return (letters and digits) or (any(c in _SYMBOLS for c in token) and (letters or digits))
+
+
+def _mask_shaped(text: str) -> str:
+    """The tokens of ``text`` that have the shape of a password, masked; everything else as it was."""
+
+    def one(found: re.Match) -> str:
+        word = found.group()
+        core = word.strip(_EDGES)
+        if not _shaped(core):
+            return word
+        start = word.index(core)
+        return word[:start] + PASSWORD + word[start + len(core) :]
+
+    return re.sub(r"\S+", one, text)
+
+
+# A value that is only a notice about the password ("changed yesterday", "expired", "too short", "attached"), or where it is kept
+# ("in the shared sheet"), is not a password: "Your password was changed yesterday. If this wasn't you, call us." keeps its warning.
+# The first word is looked at whole, so "Updated-Tiger-91" is a value.
+_STATUS = NOTICE_VALUES
+
+
+def _status(rest: str) -> bool:
+    words = rest.split(None, 2)
+    first = words[0].strip(".,;:!?\"'()[]").casefold() if words else ""
+    return first in _STATUS or (first == "the" and len(words) > 1 and words[1].casefold() == "same")
+
+
 # The value on the next line: the word ends a line after something that joins it ("Your password:"), or stands alone on one.
 _LABEL_WORDS = r"(?:(?:your|the|new|temporary|temp|initial|one[- ]time|wi-?fi|account|login|ihr|ihre|votre|su|tu)[ \t]+)*"
 _PASSWORD_NEXT = re.compile(
@@ -240,7 +366,7 @@ _PASSWORD_NEXT = re.compile(
 # The value first: "tango-61 is your new password", "Use tango-61 as your password". A word that is only a word ("it", "that") is
 # not a value, a token with a digit or a symbol, or any other word, is.
 _PASSWORD_BEFORE = re.compile(
-    r"(?i)(?<!\S)(\S{3,})(\s+(?:is|as|was)\s+(?:your|the|my|his|her|their|our)\s+(?:(?:new|temporary|temp|initial|one[- ]time|wi-?fi|login|account)\s+)*" + _SPACED + ")"
+    r"(?i)(?<!\S)(\S{3,})(\s+(?:is|as|was|should be|will be|must be)\s+(?:your|the|my|his|her|their|our)\s+(?:(?:new|temporary|temp|initial|one[- ]time|wi-?fi|login|account)\s+)*" + _SPACED + ")"
 )
 _NOT_A_VALUE = frozenset("it that this there here what which who something one nothing everything the a an".split())
 
@@ -262,8 +388,39 @@ _LINK_WORDS = re.compile(
     r"one-?time|session|sso|invite|claim|secure|password|credential|key=|sig=|code=",
     re.IGNORECASE,
 )
+# "Your password is below:" or "...is on the fridge:" and the value in the paragraph after a blank line.
+_PASSWORD_LABELLED = re.compile(
+    r"(?im)^(?P<head>[^\r\n]*?" + _PASSWORD_WORD + _QUALIFIER + _PHRASE + _JOIN + r"[^\r\n:]{0,120}:[ \t]*)$"
+    r"(?P<gap>(?:[ \t]*\r?\n)+)(?P<next>[ \t]*[^\s](?:[^\r\n]|\r?\n(?![ \t]*(?:\r?\n|$)))*)"
+)
+
+
+def _password_labelled(match: re.Match) -> str:
+    following = match.group("next")
+    if following.lstrip().startswith(_OWN_MARKERS):
+        return match.group(0)
+    head = match.group("head")
+    value = _mask_shaped(following) if re.search(r"[.!?][ \t]", head) else PASSWORD  # a notice with a warning, or a label and its value
+    return head + match.group("gap") + value
+
+
 _OPAQUE = re.compile(r"[A-Za-z0-9_~-]{24,}")  # a long token in a path or query
 _SPACE_RUN = re.compile(r"[ \t 　]{16,}")  # no wording needs more than a few spaces: a run is folded to one
+
+
+_GIVE_VERB = re.compile(r"(?i)(?<!\w)(?:" + _GIVE + r")(?!\w)")
+
+
+def _plain_code_link(match: re.Match, rest: str) -> bool:
+    """A plain short parameter (?c=482913) is a code when the link or the words around it (100 characters each side) are about signing
+    in or giving a code. Four digits need a plain sign-in word: ?c=2026 is a year."""
+    found = _PLAIN_PARAM.search(rest)
+    if not found:
+        return False
+    around = rest + " " + match.string[max(0, match.start() - 100) : match.end() + 100]
+    if len(re.sub(r"\D", "", found.group())) == 4 and not found.group().lower().startswith(("?code", "&code")):
+        return bool(_SIGNIN_NOT_CODE.search(around))
+    return bool(_SIGNIN.search(around) or _GIVE_VERB.search(around))
 
 
 def _link(match: re.Match) -> str:
@@ -272,7 +429,8 @@ def _link(match: re.Match) -> str:
     while url and url[-1] in ".,;:!?":
         url, trail = url[:-1], url[-1] + trail
     rest = url.split("://", 1)[1]
-    return (LINK if _LINK_WORDS.search(rest) or _OPAQUE.search(rest) or _CODE_PARAM.search(rest) else url) + trail
+    plain = _plain_code_link(match, rest)
+    return (LINK if _LINK_WORDS.search(rest) or _OPAQUE.search(rest) or _CODE_PARAM.search(rest) or plain else url) + trail
 
 
 def _code_words(match: re.Match) -> str:
@@ -284,19 +442,48 @@ def _code_words(match: re.Match) -> str:
 
 def _after(match: re.Match) -> str:
     """A code after its word, and any more digit groups in the same sentence ("also written 482 913")."""
+    if len(match.group(1)) > 55 and len(re.sub(r"\D", "", match.group(2))) < 6:
+        return match.group(0)  # a short number far from the word is not its code
     return match.group(1) + CODE + _MORE_DIGITS.sub(CODE, match.group(3))
+
+
+# What joins the word to a value without saying it is one, and words that mostly speak about passwords in general: after these only
+# what has the shape of a password goes ("Passwords must be unique", "Your login details are correct" keep their words).
+_SOFT = re.compile(
+    r"(?i)\b(?:passwords|credentials|login details|login information|log-in details|sign-in details|identifiants|zugangsdaten|anmeldedaten)\b"
+    r"|\b(?:(?:will|shall|should|would|must|can|could|may|might)(?: \w+)? be|becomes?|remains?|is going to be)[ \t]*$"
+)
+
+
+def _colon_value(rest: str) -> str | None:
+    """After a notice, what comes after a colon in the same sentence ("is on the fridge: x y z") is the value: all of it."""
+    sentence = re.split(r"[.!?]", rest, 1)[0]
+    if ":" in sentence:
+        cut = rest.index(":") + 1
+        if rest[cut:].strip():
+            return rest[:cut] + re.sub(r"\S(?:.*\S)?", PASSWORD, rest[cut:], count=1, flags=re.S)
+    return None
 
 
 def _password(match: re.Match) -> str:
     rest = match.group(2).strip()
     if not rest or rest.startswith(_OWN_MARKERS):
         return match.group(0)  # nothing there, or already masked
+    if _SOFT.search(match.group(1)):
+        return match.group(1) + _mask_shaped(match.group(2))
+    if _status(rest):
+        return match.group(1) + (_colon_value(match.group(2)) or _mask_shaped(match.group(2)))  # a notice: a value after a colon, or what has the shape of one
     lead = match.group(2)[: len(match.group(2)) - len(match.group(2).lstrip("\r\n"))]  # a value that starts on the next line
     return match.group(1) + lead + PASSWORD
 
 
 def _password_next(match: re.Match) -> str:
-    return match.group(0) if match.group("next").lstrip().startswith(_OWN_MARKERS) else match.group("head") + match.group("gap") + PASSWORD
+    following = match.group("next").lstrip()
+    if following.startswith(_OWN_MARKERS):
+        return match.group(0)
+    if _status(following):
+        return match.group("head") + match.group("gap") + _mask_shaped(match.group("next"))
+    return match.group("head") + match.group("gap") + PASSWORD
 
 
 def _password_before(match: re.Match) -> str:
@@ -388,12 +575,16 @@ def _redact(text: str) -> str:
     text = _URL.sub(_link, text)
     text = _PASSWORD.sub(_password, text)
     text = _PASS_COLON.sub(_password, text)
+    text = _PASSWORD_TO.sub(lambda m: m.group(1) + _mask_shaped(m.group(2)), text)
+    text = _PASS_LINE.sub(_pass_line, text)
+    text = _PASS_ANY.sub(lambda m: m.group(1) + _mask_shaped(m.group(2)), text)
     text = _PASSWORD_NEXT.sub(_password_next, text)
+    text = _PASSWORD_LABELLED.sub(_password_labelled, text)
     text = _PASSWORD_BEFORE.sub(_password_before, text)
     text = _backup_codes(text)
     text = _CODE_WORDS.sub(_code_words, text)
     text = _CODE_AFTER.sub(_after, text)
-    text = _USE_CODE.sub(lambda m: m.group(0).replace(m.group(1), CODE, 1), text)
+    text = _USE_CODE.sub(_given_code, text)
     text = _SPREAD.sub(lambda m: m.group(1) + CODE, text)
     text = _CJK_AFTER.sub(lambda m: m.group(1) + m.group(2) + CODE, text)
     text = _CODE_BEFORE.sub(CODE, text)
