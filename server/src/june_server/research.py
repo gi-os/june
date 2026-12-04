@@ -493,6 +493,13 @@ class Research:
 
         return self.tasks.create_real((title or asked.said or "Research")[:120], AGENT, model, work)
 
+    def _refused(self, asked: Asked, fail) -> None:
+        """The one place a question that must not leave (a secret in it, or only the owner's own things) stops. It is
+        logged with the kinds only, never its words. This is where a task that can ask the owner would show the question
+        as it would go out and wait for an answer, instead of failing; today it fails and nothing leaves."""
+        self.gate.sentinel.record(KIND, AGENT, f"refused: {', '.join(asked.left_out) or 'no question'}")
+        fail(asked.why)
+
     async def _work(self, run, asked: Asked, brain, trigger: str, source: str, said: str, ask, still=None) -> None:
         turn: dict = {"run": run, "task": run.task.id, "agent": AGENT, "trigger": trigger or "you", "source": source, "owner_said": said}
 
@@ -501,8 +508,7 @@ class Research:
             run.emit("status", {"status": "failed"})
 
         if asked.refused:
-            self.gate.sentinel.record(KIND, AGENT, f"refused: {', '.join(asked.left_out) or 'no question'}")
-            return fail(asked.why)
+            return self._refused(asked, fail)
         if brain is None:
             return fail("There's no model to do research with right now.")
         run.emit("step", {"summary": f"Looking up: {asked.question[:200]}"})
