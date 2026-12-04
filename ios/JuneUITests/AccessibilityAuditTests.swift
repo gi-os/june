@@ -166,9 +166,16 @@ final class AccessibilityAuditTests: XCTestCase {
     }
 
     /// The part of the screen that is audited: the list between the bars, without the strip where older content
-    /// fades out (`fadedTop`).
+    /// fades out (`fadedTop`), or the right page of a wide layout on its own (`rightPage`).
     @MainActor
-    private func visibleArea(_ app: XCUIApplication, fadedTop: CGFloat) -> CGRect {
+    private func visibleArea(_ app: XCUIApplication, fadedTop: CGFloat, rightPage: Bool = false) -> CGRect {
+        if rightPage {
+            let window = app.windows.firstMatch.frame
+            var top = window.minY
+            let bar = app.navigationBars.firstMatch
+            if bar.exists { top = max(top, bar.frame.maxY) }
+            return CGRect(x: window.midX, y: top, width: window.width / 2, height: window.maxY - top)
+        }
         var visible = app.windows.firstMatch.frame
         // A screen with no list (the map of places) is audited whole: asking for the frame of a scroll view that is not
         // there fails the test.
@@ -197,25 +204,28 @@ final class AccessibilityAuditTests: XCTestCase {
         let label: String
     }
 
-    /// Audits long screens at each of `stops`, and screens that fit as they open.
+    /// Audits long screens at each of `stops`, and screens that fit as they open. `rightPage`: on a wide layout only the page
+    /// on the right (the screen on the left has its own test); on a phone the whole screen, as before.
     @MainActor
     private func audit(_ app: XCUIApplication, screen: String, stops: [Stop] = [], fadedTop: CGFloat = 0,
-                       endMarker: XCUIElement? = nil) throws {
+                       endMarker: XCUIElement? = nil, rightPage: Bool = false) throws {
         // The tab screens open from their launch arguments, so a retry can start the app again. A sheet is opened by the test.
         let relaunches = !ignoresHiddenScreen
+        let rightPage = rightPage && app.buttons["Desk"].firstMatch.exists
         if stops.isEmpty {
-            try audit(app, screen: screen, stop: nil, fadedTop: fadedTop, relaunches: relaunches)
+            try audit(app, screen: screen, stop: nil, fadedTop: fadedTop, relaunches: relaunches, rightPage: rightPage)
         }
         for stop in stops {
-            try audit(app, screen: screen, stop: stop, fadedTop: fadedTop, relaunches: relaunches, endMarker: endMarker)
+            try audit(app, screen: screen, stop: stop, fadedTop: fadedTop, relaunches: relaunches, endMarker: endMarker,
+                      rightPage: rightPage)
         }
     }
 
     @MainActor
     private func audit(_ app: XCUIApplication, screen: String, stop: Stop?, fadedTop: CGFloat, relaunches: Bool,
-                       endMarker: XCUIElement? = nil) throws {
+                       endMarker: XCUIElement? = nil, rightPage: Bool = false) throws {
         // Only a part of the screen is audited when a list scrolls or fades at an edge; short screens are audited whole.
-        let partial = stop != nil || fadedTop > 0
+        let partial = stop != nil || fadedTop > 0 || rightPage
         var agreed: Set<Found>?
         var finished = 0
         var timeouts = 0
@@ -223,8 +233,9 @@ final class AccessibilityAuditTests: XCTestCase {
             // The list is put in place once. Every later audit runs on the screen the one before it left, which no longer needs to move.
             if stop == .end, finished == 0 { scrollToEnd(app, endMarker: endMarker) }
             settle(app)
-            let area = visibleArea(app, fadedTop: fadedTop)
+            let area = visibleArea(app, fadedTop: fadedTop, rightPage: rightPage)
             let onScreen = partial ? labels(in: area, of: app) : []
+            let window = app.windows.firstMatch.frame.insetBy(dx: -1, dy: -1)
             let before = look(app)
             let started = Date()
             var found = Set<Found>()
@@ -235,6 +246,9 @@ final class AccessibilityAuditTests: XCTestCase {
                     let label = issue.element?.label ?? ""
                     // Scrolling shows the scroll indicator, which the audit reports with no element; so is the screen under a sheet.
                     if self.ignoresHiddenScreen || partial, issue.element == nil { return true }
+                    // An element the screen's edge cuts off is measured against the black outside the screen (a row of filters that
+                    // scrolls sideways has its last chip cut), so its text can read as too light when it is not.
+                    if issue.auditType == .contrast, let frame = issue.element?.frame, !frame.isEmpty, !window.contains(frame) { return true }
                     // Wide layouts only: Dynamic Type reports on the system tab bar (no element) and on the right page's text
                     // (system text styles, the same views as on the phone, where the check passes).
                     if issue.auditType == .dynamicType, app.buttons["Desk"].firstMatch.exists {
@@ -351,7 +365,9 @@ final class AccessibilityAuditTests: XCTestCase {
         waitForTabs(app)
         let badge = app.staticTexts["All of this stays on your devices"]
         XCTAssertTrue(badge.waitForExistence(timeout: 15))
-        try audit(app, screen: "Learned", stops: [.start, .end], endMarker: badge)
+        // At the end of the list the header has scrolled up under the status bar, where the system blurs it and the status bar's
+        // icons sit on it: that strip is left out, as on Days.
+        try audit(app, screen: "Learned", stops: [.start, .end], fadedTop: 100, endMarker: badge)
         let tabs = app.tabBars.firstMatch
         if tabs.exists {
             scrollToEnd(app, endMarker: badge)
@@ -419,7 +435,8 @@ final class AccessibilityAuditTests: XCTestCase {
         XCTAssertTrue(app.buttons["Mark Pay the water bill done"].waitForExistence(timeout: 15))
         expandSheet(app)
         ignoresHiddenScreen = true
-        try audit(app, screen: "Reminders")
+        // On a wide layout the left page is Today, audited by testToday; its cards under the ask bar's glass are not Reminders'.
+        try audit(app, screen: "Reminders", rightPage: true)
     }
 
     @MainActor

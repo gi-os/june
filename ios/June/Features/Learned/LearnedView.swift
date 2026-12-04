@@ -57,10 +57,11 @@ struct LearnedView: View {
         let count = selected?.changes.count ?? 0
         return VStack(alignment: .leading, spacing: 6) {
             Text("Learned").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
-            Text("While you slept").font(.footnote).foregroundStyle(Color.ink3)
+            // Small text on the wash over the painting: ink, so it stays readable where the painting shows through.
+            Text("While you slept").font(.footnote).foregroundStyle(Color.ink)
             HStack(spacing: 12) {
                 Text(Self.changesLine(count))
-                    .font(.footnote).foregroundStyle(Color.ink3)
+                    .font(.footnote).foregroundStyle(Color.ink)
                 Spacer(minLength: 0)
                 NavigationLink {
                     WritingStyleView()

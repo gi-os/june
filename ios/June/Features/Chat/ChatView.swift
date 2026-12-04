@@ -385,14 +385,15 @@ private struct MessageView: View {
         row
             .contextMenu {
                 if canThread {
-                    Button { ask() } label: { Label(threads.existing(.message, message.id) == nil ? "Ask about this" : "Open thread",
-                                                    systemImage: "text.bubble") }
+                    Button { ask() } label: { Label(askName, systemImage: "text.bubble") }
                 }
             }
-            .accessibilityAction(named: threads.existing(.message, message.id) == nil ? "Ask about this" : "Open thread") {
-                if canThread { ask() }
-            }
     }
+
+    /// What a screen reader offers on a message that can start a thread. It is set on the message's own text and photos, not on the
+    /// whole row: on the row it also sat on the small lines under a message (the tools it ran), which the accessibility audit
+    /// reads as controls too small to hit (issue 674).
+    private var askName: String { threads.existing(.message, message.id) == nil ? "Ask about this" : "Open thread" }
 
     private func ask() {
         Task {
@@ -441,6 +442,7 @@ private struct MessageView: View {
                                                                           bottomTrailingRadius: 6, topTrailingRadius: 18,
                                                                           style: .continuous))
                         .accessibilityLabel(failed ? "You, not sent: \(message.text)" : "You: \(message.text)")
+                        .accessibilityAction(named: askName) { if canThread { ask() } }
                 } else if failed {
                     Text("Photo not sent").font(.caption).foregroundStyle(Color.ink2)
                 }
@@ -474,6 +476,7 @@ private struct MessageView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(message.text.isEmpty && queuedPosition != nil
                                         ? QueueText.line(position: queuedPosition ?? 1) : "June: \(message.text)")
+                    .accessibilityAction(named: askName) { if canThread { ask() } }
                 if cutOff {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
@@ -533,6 +536,7 @@ extension MessageView {
                     .buttonStyle(.plain)
                     .accessibilityLabel(image.alt ?? "Photo")
                     .accessibilityHint("Opens the photo")
+                    .accessibilityAction(named: askName) { if canThread { ask() } }
                 }
             }
         }
