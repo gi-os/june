@@ -1,4 +1,9 @@
 # Copy to config/june.local.toml and fill in. The local file is never committed.
+#
+# On/off settings are true or false, without quotes. A quoted "false" is refused when the server starts,
+# and so is a number in quotes or out of range. A setting June doesn't know is refused in [privacy],
+# [zones], [actions], [outlook], [push], [checkins], [worker] and [server] (a typo there leaves a setting
+# at its default), and reported as a warning at start in the others. `june doctor` shows the same lines.
 
 [server]
 # Where the June API listens (on the home server). 127.0.0.1 is this machine only, which is all
@@ -82,6 +87,12 @@ search_url = "https://html.duckduckgo.com/html/?q={query}"
 # key_id = "ABC123DEFG"            # the key's 10-character id
 # team_id = "TEAM123456"           # your team's 10-character id
 # bundle_id = "com.example.june"   # the app's bundle id
+
+[browser]
+# How long a Desk task waits for you when June needs you in her browser (a person check, a one-time code), in hours,
+# from a quarter of an hour to 24. If it would end inside your quiet hours, it waits until an hour after they end. One
+# reminder goes out an hour before it gives up.
+wait_for_you_hours = 12
 
 [actions]
 # The most that approved proposals may spend in one day, as a decimal string

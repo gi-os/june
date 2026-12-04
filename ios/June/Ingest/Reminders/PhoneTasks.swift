@@ -209,7 +209,7 @@ actor PhoneTaskRunner {
             case .eventAdd: return try await addEvent(task.event)
             case .eventChange: return try await changeEvent(task.event)
             case .eventRemove: return try await removeEvent(task.event)
-            case .unknown: return fail("This phone can't do that yet.")
+            case .unknown: return fail("This phone cannot do that yet.")
             }
         } catch let error as CalendarStoreError {
             return fail(error.report)

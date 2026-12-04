@@ -434,10 +434,10 @@ struct Night: Codable, Hashable, Identifiable, Sendable {
             var parts: [String] = []
             if checked > 0 {
                 parts.append(flagged == 0 ? "Never sounded like a bot · \(checked) checked"
-                                          : "Sounded like a bot \(flagged) of \(checked) times · \(rewritten) rewritten")
+                                          : "Sounded like a bot \(flagged) of \(checked) \(checked == 1 ? "time" : "times") · \(rewritten) rewritten")
             }
             if let tf = testFlagged, let tq = testQuestions, tq > 0 {
-                parts.append(parts.isEmpty ? "Sounded like a bot \(tf) of \(tq) times on the test set"
+                parts.append(parts.isEmpty ? "Sounded like a bot \(tf) of \(tq) \(tq == 1 ? "time" : "times") on the test set"
                                            : "\(tf) of \(tq) on the test set")
             }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -540,6 +540,9 @@ enum JuneAPIError: Error, LocalizedError, Sendable, Equatable {
     case invalid(field: String, message: String)
     case badResponse
 
+    /// What a person reads when the server's answer cannot be understood.
+    static let unreadableAnswer = "Could not read the server's answer. Update June on this phone, or try again."
+
     /// The server no longer accepts this phone's token.
     var isUnauthorized: Bool {
         if case .server(_, let code, _) = self { return code == "unauthorized" }
@@ -554,7 +557,7 @@ enum JuneAPIError: Error, LocalizedError, Sendable, Equatable {
         case .server(_, _, let message):
             isUnauthorized ? "Pair this phone in Settings." : message
         case .invalid(_, let message): message
-        case .badResponse: "Could not read the response."
+        case .badResponse: Self.unreadableAnswer
         }
     }
 }

@@ -141,6 +141,7 @@ from .life import REMINDER_DONE, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
+from june_keys.client import KeysClient
 from .app_packages import Packages
 from .app_packages.catalog import CHECKOUT as CATALOG, Catalog
 from .app_packages.hooks import StateHooks
@@ -152,7 +153,7 @@ from .research import Research
 from .rooms import Rooms
 from .redact import fence
 from .sentinel import Sentinel
-from .push import Note, Notifier
+from .push import Note, Notifier, remind_at, wait_ends
 from .memory.pagefile import Source as PageSource
 from .jobs import Jobs
 from .schedule import Schedule
@@ -351,7 +352,8 @@ class State:
             ("mcp.call", "mcp.trusted"), f"{connector_id}/", "sign-in changed", suffix=f"@{account_id}"
         )
         # A work Microsoft 365 account, read only (outlook/, issue 391): a connector with no MCP server, signed in on Microsoft's page.
-        self.outlook = Outlook(settings, data if self.real else None, keys_on=Zones.load(settings.source).keys_on)
+        zoned = Zones.load(settings.source)
+        self.outlook = Outlook(settings, data if self.real else None, keys=KeysClient(zoned.keys_socket) if zoned.keys_on else None)
         self.outlook.ask_to_connect = self._ask_to_connect  # a new sign-in waits for the owner's OK, as a connector's does
         self.outlook.gate = self.gate
         self._connect_asks: set[asyncio.Task] = set()
@@ -513,6 +515,7 @@ class State:
         self.worker = Worker(self)
         # What June did, as a log with Undo, and push notifications (see activity.py, changes.py, push.py).
         self.activity = ActivityLog(settings.server.data_dir / "activity.jsonl" if self.real else None)
+        self.activity.on_undo("photos.restore", self.worker.restore_photo_notes)  # the Undo of what the worker took back from photos
         if not self.real:
             sample_activity.seed(self.activity)
         self.changes = Changes(self)
@@ -649,8 +652,11 @@ class State:
 
     def styled_draft(self, draft: Draft) -> Draft:
         note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
-        # Whether Send works for it now: an email only while sending mail is switched on (Autonomy).
-        return draft.model_copy(update={"style_note": note, "can_send": self._mail_on() if draft.kind == "email" else True})
+        # Whether Send works for it now: an email only while sending mail is switched on (Autonomy), and nothing at all on a
+        # server where no mail or text is delivered yet (``Drafts.sends``, false on a real server today). The app hides Send
+        # then, instead of offering one that asks for an approval and ends "Not sent".
+        works = self.drafts.sends and (self._mail_on() if draft.kind == "email" else True)
+        return draft.model_copy(update={"style_note": note, "can_send": works})
 
     def _mail_on(self) -> bool:
         """Whether sending mail is switched on. A server with no autonomy settings attached (a test's own Sentinel) has no switch."""
@@ -725,9 +731,10 @@ class State:
         (``_connect_card`` writes it). Neither carries more than the service's name."""
         async def undo_connection(args: dict) -> None:
             if str(args.get("id", "")) in self.outlook:
-                if self.outlook.sign_in_id() is None or self.outlook.sign_in_id() != args.get("sign_in"):
+                about = args.get("sign_in")
+                # Named, and checked again once it holds the lifecycle lock: a sign-in that replaced it is left alone.
+                if not isinstance(about, str) or not about or await self.outlook.sign_out(about) is None:
                     raise ApiError(409, "conflict", "This can't be undone any more")
-                await self.outlook.sign_out()
                 return
             if not await self.connectors.undo_connection(str(args.get("id", "")), str(args.get("account") or "main"), args.get("sign_in")):
                 raise ApiError(409, "conflict", "This can't be undone any more")  # signed out, or in again, since
@@ -1047,7 +1054,8 @@ class State:
             return str(problem)
         if getattr(brain, "where", "local") == "cloud":
             return str(problem) or "Could not reach Claude."  # short, plain, and never holds the key
-        return "Could not reach the model on the GPU box."
+        # The box answered, unless it is out of reach: what it said is what they are told (``ModelError.why``).
+        return (problem if isinstance(problem, ModelError) else ModelError(str(problem))).said()
 
     # --- chat ---
 
@@ -1226,7 +1234,7 @@ class State:
                 except Exception as problem:  # an image that can't be read stays home
                     log.warning("Left out an image Claude couldn't be shown: %s", type(problem).__name__)
             if shown:
-                prompt[-1] = {"role": "user", "content": [*shown, {"type": "text", "text": text}]}
+                prompt[-1] = {"role": "user", "content": [*shown, {"type": "text", "text": prompt[-1]["content"]}]}  # as shortened
         if images and not text.strip() and isinstance(prompt[-1]["content"], str):
             # A picture with no words, and it stays home: Claude still gets a turn to answer.
             prompt[-1] = {"role": "user", "content": "(They sent a picture with no words. It stays at home, so you can't see it.)"}
@@ -1717,8 +1725,10 @@ class State:
 
     def _ask_to_connect(self, connector) -> None:
         """A service is signed in to and not yet June's to use: ask the owner (the ``mcp.connect`` proposal, tier auth)."""
+        # The sign-in the card is about, named now (Outlook): its OK, its No and its Undo act on that one alone.
+        about = connector.sign_in_id() if connector is self.outlook else None
         try:
-            task = asyncio.get_running_loop().create_task(self._connect_card(connector))
+            task = asyncio.get_running_loop().create_task(self._connect_card(connector, about))
         except RuntimeError:  # no loop to ask on: it stays connecting until they connect again
             return
         self._connect_asks.add(task)
@@ -1765,7 +1775,7 @@ class State:
         self.proposals.add(proposal, outcome="Allowed", action=run, intent=intents.parts("policy.change", source_id, content))
         return proposal
 
-    async def _connect_card(self, connector) -> None:
+    async def _connect_card(self, connector, about: str | None = None) -> None:
         name, session = connector.settings.name, connector.generation
         turn = {"task": "connect_" + secrets.token_hex(4), "owner_said": ""}
         decision = await self.gate.check("mcp.connect", connector.id, f"Connect {name}", turn=turn, says="")
@@ -1788,13 +1798,13 @@ class State:
             if connector.generation != session:  # signed out, or in again, while the card waited: not the sign-in it was about
                 return False, f"{name} was signed in again, so this wasn't connected."
             try:
-                await self.gate.do(decision, hands.connect(connector), target=connector.id, approval=proposal.id)
+                await self.gate.do(decision, hands.connect(connector, about), target=connector.id, approval=proposal.id)
             except (Refused, RuntimeError) as stop:
                 return False, str(stop) or f"{name} isn't signed in any more."
             self.connectors.suggestions.done(connector.id)
             self.record_change(  # under the proposal's own key: the log's entry for the finished card is this one, not a second
                 "connected", f"Connected {name}", detail=does, key=f"proposal:{proposal.id}",
-                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "account": connector.account_id, "sign_in": connector.sign_in_id()}),
+                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "account": connector.account_id, "sign_in": about or connector.sign_in_id()}),
             )
             return True, f"Connected {name}."
 
@@ -1804,7 +1814,7 @@ class State:
             def go() -> None:
                 if connector.generation == session:
                     async def declined() -> None:
-                        await connector.decline()
+                        await (connector.decline(about) if about is not None else connector.decline())
                         if connector.id in self.connectors:
                             self.connectors._save_accounts(connector.id)  # what it asks for after a restart follows the sign-in put back
 
@@ -2296,6 +2306,11 @@ class State:
             return self._not_done(decision.reason)
         if self.gate.tainted(turn):  # June's words after outside text: no address she put together, and it carries the taint
             note = (turn or {}).get("links", LinkFilter()).check(note)
+        if approver is not None:
+            # A Desk task's wait is worked out before anything is asked: a setting that can't make one leaves no request
+            # without a task waiting on it.
+            asked_at = clock.now()
+            ends = wait_ends(asked_at, self.settings.browser.wait_for_you, self.notifier.store.settings.quiet)
         if reason == "person_check" and site:
             self.sites.checked(site, clock.today())  # so June can say up front, next time, that this site usually asks
         note = self.browser.ask_for_help(note, reason, site)
@@ -2316,7 +2331,8 @@ class State:
                 None,
                 None,
             )
-        # A Desk task waits for you, then goes on from the page you left.
+        # A Desk task waits for you, then goes on from the page you left: up to ``[browser] wait_for_you_hours``, past
+        # your quiet hours, with one reminder before it gives up. It keeps nothing new while it waits.
         said = f"{note}, so I need you in the browser." if note == help_title(self.browser.help) else f"I need you in the browser: {note[0].lower() + note[1:]}"
         self._june_says(said, outside=(turn or {}).get("tainted") or None)
         run = (turn or {}).get("run")
@@ -2324,10 +2340,14 @@ class State:
         if waiting:
             self.browser_waits.add(waiting)  # its alert is the browser's own: no second one for the task (push.py)
         if run is not None:
-            run.emit("status", {"status": "needs_you"})
+            run.emit("status", {"status": "needs_you", "waiting_for": "browser", "until": iso(ends)})
+        reminder = asyncio.get_running_loop().call_later(
+            max(0.0, (remind_at(asked_at, ends) - asked_at).total_seconds()), self.notifier.remind_browser, ends
+        )
         try:
-            handed_back = await self.browser.wait_for_you(BROWSER_HELP_WAIT)
+            handed_back = await self.browser.wait_for_you(max(0.0, (ends - clock.now()).total_seconds()))
         finally:
+            reminder.cancel()
             self.browser_waits.discard(waiting)
             if run is not None:
                 run.emit("status", {"status": "working"})
@@ -2337,6 +2357,7 @@ class State:
                 self.browser.hold_off(site, "person_check")
                 return f"Nobody took over in time, so {site} still checks for a person. Stop, and say in your summary that this site needs them.", line, None, None
             return "They didn't take over in time. Stop, and say in your summary what you needed.", line, None, None
+        self._come_back_cold(turn)
         try:
             backend = await self.browser.use()
             found = await self._check_on(backend)
@@ -2356,6 +2377,16 @@ class State:
             return "They have the browser again. Stop, and say in your summary what's left.", line, None, None
         finally:
             self.browser.done()
+
+    def _come_back_cold(self, turn: dict | None) -> None:
+        """A Desk task that waited for them in the browser comes back cold (issue 410, security read 3): the page was in
+        someone else's hands. Its grants from before aren't used, it spends and sends only with their OK, and the rest of
+        it counts as having read outside text."""
+        if not turn or not turn.get("task"):
+            return
+        self.grants.end_task(turn["task"])
+        self.gate.cold(turn["task"])
+        self.gate.taint(turn, "page")
 
     async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None):
         """One browser step, through the gate. ``read_before`` says the turn had read outside text before it. Every page
@@ -3638,6 +3669,7 @@ class State:
             await self._work(run, brain, title, prompt, trigger, source)
         finally:
             self.grants.end_task(run.task.id)
+            self.gate.thawed(run.task.id)
 
     async def _work(self, run, brain, title: str, prompt: str, trigger: str, source: str) -> None:
         asked = f"{title}\n\n{prompt}".strip()

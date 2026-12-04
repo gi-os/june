@@ -5,6 +5,7 @@ are real-world facts. The flows use the fake browser from test_browser.py."""
 
 import ast
 import asyncio
+import datetime as dt
 import glob
 import json
 import os
@@ -497,7 +498,7 @@ def test_after_you_leave_a_check_june_cant_reload_it_or_ask_again(checking):
 
 def test_a_desk_task_nobody_helps_stops_and_says_the_site_needs_you(checking, monkeypatch):
     client, june, fake = checking
-    monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.05)
+    monkeypatch.setattr(state_module, "wait_ends", lambda now, seconds, quiet: now + dt.timedelta(seconds=0.05))
     fake.signals = CHECK_PAGE
     result, *_ = tool(client, june, "browser_open", yes, url=SHOP)
     assert result.startswith("Nobody took over in time, so shop.example still checks for a person")

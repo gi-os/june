@@ -12,6 +12,7 @@ pretending to connect, and there are no invented questions or profile items.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import time
@@ -47,6 +48,28 @@ LEAVES = {"mail": "mail", "messages": "message", "notes": "note", "photos": "pho
 
 
 MOST_ITEM_BYTES = 64_000
+
+# What each phone source sends (the ``kind`` of its items), the kinds that sit in time and so need an ``at``, and the
+# years an ``at`` may be in. A time outside them is "no date" in disguise (Apple's distantPast is the year 1) or a
+# mistake, and one that near the edge of what a date can hold can't even be shown in the server's time zone.
+SOURCE_KINDS = {
+    "calendar": "event", "contacts": "contact", "photos": "photo", "health": "workout", "location": "visit", "reminders": "reminder",
+}  # fmt: skip
+DATED_KINDS = ("event", "photo", "workout", "visit")
+EARLIEST = dt.datetime(1900, 1, 1, tzinfo=dt.timezone.utc)
+LATEST = dt.datetime(2200, 1, 1, tzinfo=dt.timezone.utc)
+
+
+def usable(source: str, item: IngestItem) -> bool:
+    """Whether June can do anything with this item: it is the kind its source sends, it has a time when it sits in time,
+    and the time is in the years above. Not asked of a deletion: that is always taken, for what it removes may have been
+    kept before these rules."""
+    if item.kind != SOURCE_KINDS.get(source):
+        return False
+    if item.at is None:
+        return item.kind not in DATED_KINDS
+    moment = item.at if item.at.tzinfo is not None else item.at.replace(tzinfo=dt.timezone.utc)
+    return EARLIEST <= moment < LATEST
 
 
 class _Refuse(Exception):
@@ -234,6 +257,8 @@ class Onboarding:
                     kept.pop(item.id, None)  # gone on the phone, gone here
                     taken.append(item)
                 else:
+                    if not usable(body.source, item):
+                        raise _Refuse("invalid")  # the phone is told, and the count is not made larger by what can't be used
                     if item.image_id:
                         try:
                             self._uploads.get(item.image_id)
