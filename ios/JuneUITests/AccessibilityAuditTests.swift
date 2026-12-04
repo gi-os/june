@@ -68,6 +68,12 @@ final class AccessibilityAuditTests: XCTestCase {
         ("Reminders", "Show me"), ("Reminders", "Promise"), ("Reminders", "You said you'd reply"),
     ]
 
+    /// MapKit's own views on the two map screens, by their whole label: the attribution link ("Legal", too small to hit) and
+    /// the count on a cluster of pins (a fixed-size label on the pin's tint, reported for contrast and Dynamic Type).
+    private let mapKitsOwn: [(screen: String, label: String)] = [
+        ("Places map", "Legal"), ("Places map", "2"), ("Place card", "Legal"), ("Place card", "2"),
+    ]
+
     /// Where a long screen is audited: as it opens, or scrolled to the end of its list.
     private enum Stop { case start, end }
 
@@ -228,6 +234,7 @@ final class AccessibilityAuditTests: XCTestCase {
                         if elementMinX >= app.windows.firstMatch.frame.midX { return true }
                     }
                     if self.ignored.contains(where: { $0.screen == screen && label.contains($0.label) }) { return true }
+                    if self.mapKitsOwn.contains(where: { $0.screen == screen && $0.label == label }) { return true }
                     if partial, !onScreen.contains(label) { return true }
                     // Two elements can share a label (two Promise cards), so the one reported is judged by where it is.
                     if partial, let frame = issue.element?.frame, !frame.isEmpty, !area.contains(frame) { return true }

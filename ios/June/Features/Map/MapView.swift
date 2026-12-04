@@ -175,23 +175,29 @@ struct MapView: View {
     }
 
     private func placeCard(_ place: MapPlace) -> some View {
-        PaperCard {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(place.name).font(.headline).foregroundStyle(Color.ink)
-                    Text(PlacesText.detail(place)).font(.footnote).foregroundStyle(Color.ink3)
+        let text = VStack(alignment: .leading, spacing: 2) {
+            Text(place.name).font(.headline).foregroundStyle(Color.ink)
+            Text(PlacesText.detail(place)).font(.footnote).foregroundStyle(Color.ink3)
+        }
+        .accessibilityElement(children: .combine)
+        let open = Button("Open") { store.openPage(place.pageId) }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.clay)
+            .accessibilityLabel("Open page \(place.name)")
+        let close = Button { selectedPlaceID = nil } label: {
+            Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(Color.ink3)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("Close")
+        return PaperCard {
+            // One row while the text and both buttons fit. At larger text sizes the buttons go under the text, which then
+            // has the whole width (beside them it was squeezed and cut off).
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 12) { text; Spacer(minLength: 8); open; close }
+                VStack(alignment: .leading, spacing: 8) {
+                    text
+                    HStack(spacing: 12) { open; Spacer(minLength: 8); close }
                 }
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 8)
-                Button("Open") { store.openPage(place.pageId) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.clay)
-                    .accessibilityLabel("Open page \(place.name)")
-                Button { selectedPlaceID = nil } label: {
-                    Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(Color.ink3)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityLabel("Close")
             }
             .padding(.leading, 16).padding(.trailing, 4).padding(.vertical, 8)
         }
