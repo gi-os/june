@@ -1265,8 +1265,8 @@ def test_signing_out_ends_the_grants_for_its_tools_and_signing_in_again_does_too
 
     state = june.app.state.june
     sign_in(june, acme)
-    grant = state.grants.add(kind="mcp.call", target=f"{ACME}/create_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
-    other = state.grants.add(kind="mcp.call", target="con_other/create_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
+    grant = state.grants.add(made_by="terminal", kind="mcp.call", target=f"{ACME}/create_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
+    other = state.grants.add(made_by="terminal", kind="mcp.call", target="con_other/create_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
     june.delete(f"/v1/sources/{ACME}")
     until(lambda: not state.grants.get(grant.id).active)
     assert state.grants.get(other.id).active  # another service's grants are not touched

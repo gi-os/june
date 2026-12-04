@@ -241,17 +241,23 @@ def test_a_grant_of_a_device_removed_while_the_server_was_off_ends_at_the_next_s
         _, device_id = pair(first)
         grant = make_grant(first, device_id)
         keep = make_grant(first, next(d["id"] for d in first.get("/v1/devices").json() if d["this_device"]))
-        # No device at all (made from the terminal, by a job, or before the id was recorded): the clean-up leaves it alone.
-        deviceless = first.app.state.june.grants.add(kind="browser.type", target="shop.example", mode="until", until=grant_until(), origin="https://shop.example")
-        assert deviceless.device_id is None
+        # Made in a way that never had a device: decided by how it was made, not by a missing id.
+        terminal = first.app.state.june.grants.add(made_by="terminal", kind="browser.type", target="shop.example", mode="until", until=grant_until(), origin="https://shop.example")
+        job = first.app.state.june.grants.add(made_by="job", kind="browser.type", target="shop.example", mode="until", until=grant_until(), origin="https://shop.example", trigger="schedule", source="job_a")
+        # A device's grant that names no device (a version that did not record it, or any gap): it ends and asks again.
+        unnamed = first.app.state.june.grants.add(kind="browser.type", target="shop.example", mode="until", until=grant_until(), origin="https://shop.example")
+        legacy = first.app.state.june.grants.add(kind="browser.type", target="other.example", mode="until", until=grant_until(), origin="https://other.example", approved_by="dev_old")
+        legacy.made_by = ""  # an older file has no such field
+        assert terminal.device_id is None and job.device_id is None and unnamed.device_id is None
     Devices(settings.server.data_dir).revoke_id(device_id)  # server off: only the file changes
     with TestClient(create_app(real), client=("127.0.0.1", 50000)) as second:
         second.headers["Authorization"] = f"Bearer {token}"
         grants = second.app.state.june.grants
         assert not grants.get(grant.id).active and grants.get(keep.id).active
-        assert grants.get(deviceless.id).active and grants.get(deviceless.id) is not None  # only a recorded device that is gone ends one
+        assert grants.get(terminal.id).active and grants.get(job.id).active  # made from the terminal or by a job: no device to lose
+        assert not grants.get(unnamed.id).active and not grants.get(legacy.id).active  # a device's, with no device behind it: ends
         titles = [item["title"] for item in second.get("/v1/activity").json()["items"]]
-        assert titles.count("Removed a device removed earlier") == 1
+        assert titles.count("Removed a device removed earlier") == 3  # one for each device that is gone, and one for grants that named none
 
 
 # --- what it approved and that had not started ---

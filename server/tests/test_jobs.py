@@ -284,7 +284,7 @@ def test_a_change_june_asks_for_is_always_a_proposal(client):
 
 def test_a_proposal_for_a_job_that_changed_since_does_not_apply(client):
     job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
-    june(client).grants.add(kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    june(client).grants.add(made_by="job", kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "A new plan"}).json()["proposal"]
     june(client).schedule.items[0].prompt = "Edited in between"
     assert approve(client, proposal["id"])["status"] == "failed"
@@ -351,11 +351,11 @@ def test_run_now_says_a_reminder_and_leaves_its_time_alone(client):
 def test_stopping_pauses_a_job_and_ends_its_grants_and_removing_takes_it_off(client):
     state = june(client)
     job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
-    grant = state.grants.add(kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    grant = state.grants.add(made_by="job", kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     stopped = client.post(f"/v1/jobs/{job['id']}/stop").json()
     assert stopped["paused"] is True and "grant_ids" not in stopped and state.grants.get(grant.id).ended_at is not None
     assert client.get("/v1/jobs").json()[0]["paused"] is True  # still listed
-    state.grants.add(kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    state.grants.add(made_by="job", kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     assert client.delete(f"/v1/jobs/{job['id']}").status_code == 204
     assert client.get(f"/v1/jobs/{job['id']}").status_code == 404 and client.get("/v1/jobs").json() == []
     assert state.grants.active() == [] and did(client)[-1]["kind"] == "removed"
@@ -514,7 +514,7 @@ def test_putting_a_removed_job_back_brings_back_its_runs_and_budget(client):
 def test_undo_from_what_june_did_goes_through_the_gate_and_ends_grants(client):
     state = june(client)
     job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
-    grant = state.grants.add(kind="file.write", target="a", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    grant = state.grants.add(made_by="job", kind="file.write", target="a", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     made = [e for e in did(client) if e["kind"] == "scheduled"][-1]
     state.gate.sentinel.pause()
     try:

@@ -257,7 +257,7 @@ def test_a_desk_task_types_under_its_grant_without_asking(browsing):
     def use(name, **args):
         return client.portal.call(june._use_tool, call(name, **args), "asked", approver, turn)
 
-    june.grants.add(kind="browser.type", target="https://shop.example", mode="task", task_id="task_shop")
+    june.grants.add(made_by="terminal", kind="browser.type", target="https://shop.example", mode="task", task_id="task_shop")
     use("browser_open", url="https://shop.example/messages")
     use("browser_type", ref="e4", text="see you at 7")
     assert asked == [] and fake.typed == [("e4", "see you at 7", False)]
@@ -270,7 +270,7 @@ def test_a_desk_task_types_under_its_grant_without_asking(browsing):
 
 def test_the_grants_routes(client):
     june = client.app.state.june
-    made = june.grants.add(kind="browser.click", target=SHOP, mode="until", until=SOON, title="Click on shop.example")
+    made = june.grants.add(made_by="terminal", kind="browser.click", target=SHOP, mode="until", until=SOON, title="Click on shop.example")
     listed = client.get("/v1/grants").json()
     assert [g["id"] for g in listed] == [made.id]
     assert listed[0]["scope"] == "until" and listed[0]["target"] == "shop.example" and listed[0]["trigger"] == "you"
