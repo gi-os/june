@@ -45,6 +45,7 @@ class TaskRun:
         self.tick = asyncio.Event()
         self.halted = ""  # why the task must stop at its next step, said from outside its own loop (an order nothing had held)
         self.steers: list[Steer] = []  # the owner's notes the agent hasn't read yet
+        self.gave_up = ""  # what the task stopped waiting for ("you in the browser", "your OK"): it ends failed, not done
 
     def emit(self, name: str, data: dict, when: dt.datetime | None = None) -> None:
         if name == "status" and data.get("status") in TERMINAL and self.steers:
