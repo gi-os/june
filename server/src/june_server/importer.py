@@ -142,6 +142,19 @@ PLACES_MODE = "_places_mode"
 _PER_DAY = re.compile(r"^group:(photos|location)@.*@\d{4}-\d{2}-\d{2}$")  # the notes of a fact for a place and a day
 
 
+def _alone(key: str, reminders: dict[str, dict]) -> bool:
+    """Whether what an entry of the books made came from where only the owner writes: their photos and visits
+    (``group:photos@…``, ``photos:…``, and what the worker read from them, ``~photos:…``), or a reminder in a list
+    the phone says is theirs alone."""
+    if key.startswith("group:"):
+        return key[len("group:") :].split("@", 1)[0] in PLACED
+    source, _, item_id = key.removeprefix(DERIVED).partition(":")
+    if source in PLACED:
+        return True
+    data = (reminders.get(item_id) or {}).get("data") if source == "reminders" else None
+    return isinstance(data, dict) and data.get("shared") is False
+
+
 def _local(raw) -> dt.datetime | None:
     """An item's time from the JSON it's kept as, in the server's timezone."""
     if not raw:
@@ -206,6 +219,23 @@ class Importer:
 
     def items(self, source: str) -> dict[str, dict]:
         return self._load(self.folder / f"{source}.json", {})
+
+    def written_alone(self) -> set[str]:
+        """The facts only the owner can have written (issue 534), by id: made only from their own photos and visits, or
+        from reminders in lists the phone says are not shared (``data.shared`` false). An invite, a shared list or one
+        the phone can't vouch for, a contact card, a note and a mail can all hold someone else's words, and so can
+        anything these books don't know of."""
+        with self._lock:
+            reminders = self.items("reminders")
+            alone: dict[str, bool] = {}
+            for key, made in self._made.items():
+                if key.startswith("_") or not isinstance(made, list):
+                    continue
+                own = _alone(key, reminders)
+                for entry in made:
+                    if isinstance(entry, list) and len(entry) == 2:
+                        alone[entry[1]] = alone.get(entry[1], True) and own
+            return {fact_id for fact_id, own in alone.items() if own}
 
     def mark_done(self, source: str, item_id: str) -> dict | None:
         """An item (a reminder) is done: June says so now, and the phone sends it the same way when it has done it

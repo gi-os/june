@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from . import clock, intents
+from . import clock, intents, taint
 from .errors import ApiError, not_found
 from .intents import Parts
 from .models import Action, ApprovedBy, Card, Draft, DraftPatch, DraftSaved, Money, Proposal, ProposalDetail, ProposalEdit
@@ -226,6 +226,7 @@ class Proposals:
         latest = clock.now() + (LIFETIME_WITH_COST if proposal.cost else LIFETIME)
         if proposal.expires_at is None or proposal.expires_at > latest:
             proposal.expires_at = latest
+        self._mark_notes(proposal)
         made = intent or intents.from_proposal(proposal)
         self._parts[proposal.id] = made
         self._sign_up(proposal)
@@ -263,6 +264,20 @@ class Proposals:
         if found is None:
             raise not_found("Content")
         return found
+
+    @staticmethod
+    def _mark_notes(proposal: Proposal) -> None:
+        """A card raised in a turn where notes from outside came up by themselves (issue 534): it says so when they were
+        all the outside text the turn had (``outside_note``: approved in the app, never from a notification), and each
+        value it would act on that is in such a note and not in the owner's words says where it came from
+        (``from_note``). What a card shows is its own; only these two marks are added, outside what the phone signs."""
+        turn = taint.RECALLED.get()
+        if not turn or not turn.get("notes"):
+            return
+        proposal.outside_note = proposal.outside_note or taint.note_of(turn)
+        said = str(turn.get("owner_said", turn.get("asked", "")) or "")
+        for detail in proposal.details:
+            detail.from_note = detail.from_note or taint.from_note(detail.value, turn["notes"], said)
 
     def always_signed(self, proposal_id: str) -> bool:
         """Whether every approval of this proposal must be signed, from any device (an outside app's sign-in)."""

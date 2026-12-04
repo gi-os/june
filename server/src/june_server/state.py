@@ -151,10 +151,11 @@ from .redact import fence
 from .sentinel import Sentinel
 from .push import Note, Notifier
 from .memory.pagefile import Source as PageSource
+from .memory.review import held
 from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
-from .taint import LinkFilter, Outside, pages_outside, said_by_owner
+from .taint import RECALLED, LinkFilter, Outside, fact_outside, note_kind, pages_outside, said_by_owner
 from .threads import MAIN, Chat
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -1364,11 +1365,28 @@ class State:
         taint.py and ``brain.recalled_outside``."""
         if self.outside.carried(window):
             self.gate.taint(turn, "earlier")
-        if recalled_outside(pages, fitting, text) or pages_outside(pages):
+        alone = self._alone()
+        if recalled_outside(pages, fitting, text, alone) or pages_outside(pages, alone):
             # What goes in the prompt isn't all theirs. A page with any outside fact counts even when none of its facts
             # is shown: its title and its summary came from the same place.
             self.gate.taint(turn, "memory")
+            self._note_recalled(turn, pages, alone)
         turn.setdefault("touched", set()).update(self.notifier.categories_of(pages, meaningful_words(text)))  # what a reminder set later may be made of
+
+    def _alone(self):
+        """Their own data that only they can have written (``Importer.written_alone``): recall counts it as theirs."""
+        importer = getattr(self, "importer", None)
+        ids = importer.written_alone() if importer is not None else set()
+        return lambda fact: fact.id in ids
+
+    @staticmethod
+    def _note_recalled(turn: dict, pages, alone) -> None:
+        """Keep the notes from outside that came up in this turn by themselves, where each came from and its words, for
+        the cards the turn raises (``Proposals.add`` finds them through ``taint.RECALLED``, set around each tool call).
+        Notes held back as orders never come up."""
+        notes = turn.setdefault("notes", [])
+        for page in pages:
+            notes += [(note_kind(fact), fact.text) for fact in page.facts if fact_outside(fact, alone) and not held(fact)]
 
     @staticmethod
     def _links_in(messages: list[dict]) -> LinkFilter:
@@ -1400,11 +1418,14 @@ class State:
     async def _use_tool(
         self, call: dict, asked: str, approver=None, turn: dict | None = None
     ) -> tuple[str, ToolLine | None, SkillChip | None, Proposal | None]:
-        """Run one tool the model asked for (``_tool``), with what it belongs to set for the gate's grants."""
+        """Run one tool the model asked for (``_tool``), with what it belongs to set for the gate's grants, and the turn
+        for the cards it may raise (``taint.RECALLED``, read by ``Proposals.add``): set for this call only."""
         token = ACTING.set(acting(turn)) if turn and turn.get("task") else None
+        recalled = RECALLED.set(turn)
         try:
             return await self._tool(call, asked, approver, turn)
         finally:
+            RECALLED.reset(recalled)
             if token is not None:
                 ACTING.reset(token)
 
@@ -1448,8 +1469,10 @@ class State:
             if name == "search_memory":
                 query = str(args.get("query", ""))
                 found = self.shield(recall(self.memory, query), turn.get("withheld", ()))
-                if recalled_outside(found, (), query) or pages_outside(found):
+                alone = self._alone()
+                if recalled_outside(found, (), query, alone) or pages_outside(found, alone):
                     self.gate.taint(turn, "lookup")  # notes that aren't all theirs, read in this turn
+                    self._note_recalled(turn, found, alone)
                 turn.setdefault("touched", set()).update(self.notifier.categories_of(found, meaningful_words(query)))  # what a reminder set later may be made of
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None

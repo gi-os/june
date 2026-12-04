@@ -26,6 +26,7 @@ wasn't, unchanged, in the owner's words or in what she read) is left out, so a l
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import json
 import logging
@@ -65,10 +66,14 @@ def text_hash(*parts: str) -> str:
 # --- wiki facts ---------------------------------------------------------------------------------
 
 
-def fact_outside(fact) -> bool:
-    """Whether a wiki fact is outside text: anything but the owner's own words."""
+def fact_outside(fact, alone=None) -> bool:
+    """Whether a wiki fact is outside text: anything but the owner's own words, except their own data that only they can
+    have written, when ``alone(fact)`` says so (their photos and visits, a reminder in a list of theirs alone: see
+    ``Importer.written_alone``)."""
     origin = getattr(fact, "origin", None)
     if origin is not None:
+        if origin == "your_data" and alone is not None and alone(fact):
+            return False
         return origin != OWN_ORIGIN
     if getattr(fact, "set_by", "june") == "you":
         return False
@@ -78,10 +83,64 @@ def fact_outside(fact) -> bool:
     return getattr(source, "kind", "") not in OWN_SOURCE_KINDS
 
 
-def pages_outside(pages: Iterable) -> bool:
+def pages_outside(pages: Iterable, alone=None) -> bool:
     """Whether any of these wiki pages holds outside text. A page's summary is written from all its facts, so one
-    outside fact anywhere on the page counts, shown or not."""
-    return any(fact_outside(fact) for page in pages for fact in getattr(page, "facts", ()))
+    outside fact anywhere on the page counts, shown or not. ``alone`` as for ``fact_outside``."""
+    return any(fact_outside(fact, alone) for page in pages for fact in getattr(page, "facts", ()))
+
+
+# --- notes from outside that come up by themselves (issue 534) -------------------------------------------
+
+# The turn a tool call belongs to, for the cards it raises: set around each tool call (``State._use_tool``) and read where
+# a card is made (``Proposals.add``), which looks at the notes from outside that came up in it (``State._note_recalled``).
+RECALLED: contextvars.ContextVar[dict | None] = contextvars.ContextVar("june_recalled", default=None)
+# Outside text that is only notes June recalled, or found in her own notes: the turn read nothing else.
+ONLY_RECALLED = frozenset({"memory", "lookup"})
+# What the card names as where a note came from, by the kind of its source.
+NOTE_KINDS = {
+    "mail": "mail", "message": "messages", "calendar": "calendar", "web": "web", "chat": "claude", "task": "reminders",
+    "note": "notes", "photo": "photos", "meeting": "meetings", "file": "files", "app": "apps",
+}  # fmt: skip
+
+_NUMBER = re.compile(r"\d(?:[ -]?\d){3,}")  # four digits or more, maybe in groups
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_NAME = re.compile(r"\b[A-Z][\w'’-]+(?: [A-Z][\w'’-]+)+")  # two or more words with capitals: "Sam Rivera"
+
+
+def note_kind(fact) -> str:
+    source = getattr(fact, "source", None)
+    return NOTE_KINDS.get(getattr(source, "kind", ""), "notes")
+
+
+def note_of(turn: dict | None) -> str | None:
+    """For a card raised in ``turn``: the kind of the first note from outside that came up by itself, when that is all
+    the outside text the turn had in front of it (nothing read in it, no earlier reply); else None."""
+    if not turn or not turn.get("notes"):
+        return None
+    sources = set(turn.get("sources") or ())
+    if not sources and isinstance(turn.get("tainted"), str):
+        sources = {turn["tainted"]}
+    return turn["notes"][0][0] if sources and sources <= ONLY_RECALLED else None
+
+
+def _values(text: str) -> set[str]:
+    """The values in some words that a card could act on: numbers (by their digits), addresses, links and full names."""
+    text = text or ""
+    found = {re.sub(r"[ -]", "", number) for number in _NUMBER.findall(text)}
+    found |= {address.lower() for address in _EMAIL.findall(text)}
+    found |= {url.lower().rstrip("/") for url in urls(text)}
+    return found | set(_NAME.findall(text))
+
+
+def from_note(value: str, notes, said: str) -> str | None:
+    """Where a value on a card came from, when it is in a note from outside that came up and not in what the owner
+    wrote: the kind of that note's source. None when there is no such value."""
+    wanted = _values(value) - _values(said)
+    if wanted:
+        for kind, text in notes:
+            if wanted & _values(text):
+                return kind
+    return None
 
 
 # --- links ----------------------------------------------------------------------------------------
