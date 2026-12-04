@@ -46,7 +46,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     docs = settings.server.docs
     app = FastAPI(
         title="June",
-        summary=f"June's home server. Implements API contract v{CONTRACT_VERSION} with sample data.",
+        summary=f"June's home server. Implements API contract v{CONTRACT_VERSION}" + (" with sample data." if settings.source is None else "."),
         version=__version__,
         lifespan=lifespan,
         docs_url="/docs" if docs else None,
@@ -65,6 +65,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.devices.on_revoke = app.state.june.notifier.store.unregister  # unpairing drops the phone's push token
     app.state.june.notifier.paired = app.state.devices.paired  # and a phone removed some other way is never pushed to
     app.state.june.notifier.digest_of = app.state.devices.digest_of
+    # One way to write a change that matters (saving.py), for each store that writes one: a failed write is a 503 that says so,
+    # never a 200 or a 500, and what took power away is tried again until it is saved.
+    app.state.saver = app.state.june.saver
+    for store in (
+        app.state.sentinel, app.state.sentinel.autonomy, app.state.devices, app.state.devices.moving, app.state.june.privacy,
+        app.state.june.grants, app.state.june.notifier.store,
+    ):
+        if store is not None:
+            store.saver = app.state.saver
     app.state.june.brain_watch.status = app.state.probes  # one story about the model box: the watch's looks feed /status
     app.state.june.brain_watch.on_news = lambda key, title, body: app.state.june.notifier.notify(  # and a push when it is gone or back
         Note(kind="needs_you", key=f"brain:{key}", title=title, body=body, link="june://chat", card_id=CARD_ID)

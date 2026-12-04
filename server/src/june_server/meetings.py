@@ -49,6 +49,7 @@ MAX_RECORDING_BYTES = 500 * 1024 * 1024  # in one request
 RECORDING_TYPE = "audio/mp4"
 KEEP = dt.timedelta(hours=24)  # an upload with no new part, and audio that couldn't be read, are kept this long
 WAIT_SECONDS = 60.0  # between looks at whether June may start (she's paused, or held)
+SWEEP_EVERY = 600  # seconds between sweeps for what has run out (``Meetings.sweep``)
 
 _ID = re.compile(r"^mtg_(\d{4})(\d{2})(\d{2})_\d+$")
 
@@ -546,7 +547,12 @@ class Meetings:
         gate = getattr(self.state, "gate", None)
         if gate is None:
             return
-        while (why := gate.holds("model.background", "meeting")) is not None:
+        while True:
+            # While she is paused the gate is not asked: every ask writes a line in her log, and a pause can last for
+            # weeks. Whether she is paused is a look at two small files, so it can go on every minute and leave no trace.
+            why = "paused" if gate.paused else gate.holds("model.background", "meeting")
+            if why is None:
+                break
             self._progress(record, stage, None, "Waiting for June to be switched on" if why == "paused" else "Waiting for June to be free")
             await asyncio.sleep(self.wait_seconds)
         self._progress(record, stage, 0)
@@ -697,8 +703,11 @@ class Meetings:
 
     async def _sweep_forever(self) -> None:
         while True:
-            await asyncio.sleep(600)
-            self.sweep()
+            await asyncio.sleep(SWEEP_EVERY)
+            try:
+                self.sweep()
+            except Exception:  # a full disk or a permission error is one bad sweep, not the end of them
+                log.exception("Couldn't clear out old recordings")
 
     async def stop(self) -> None:
         sweeper, self._sweeper = self._sweeper, None
