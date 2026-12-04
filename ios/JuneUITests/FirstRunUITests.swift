@@ -32,7 +32,8 @@ final class FirstRunUITests: XCTestCase {
         element(app, "welcomeLookAround").tap()
         XCTAssertTrue(app.buttons["Days"].firstMatch.waitForExistence(timeout: 10), "No tabs after Look around")
         XCTAssertFalse(app.staticTexts["Welcome to June"].exists, "The welcome stayed up")
-        XCTAssertTrue(app.staticTexts["Good morning."].waitForExistence(timeout: 10), "Today shows no sample data")
+        let greeting = app.staticTexts.matching(NSPredicate(format: "label IN %@", ["Still up?", "Good morning.", "Good afternoon.", "Good evening."])).firstMatch
+        XCTAssertTrue(greeting.waitForExistence(timeout: 10), "Today shows no sample data")
     }
 
     @MainActor

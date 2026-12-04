@@ -117,7 +117,8 @@ final class JuneUITests: XCTestCase {
         guard tab(app, "Desk").waitForExistence(timeout: 3) else { throw XCTSkip("Not a wide layout") }
 
         XCTAssertTrue(app.buttons["Approve"].waitForExistence(timeout: 10), "The proposal didn't open on the right")
-        XCTAssertTrue(app.staticTexts["Good morning."].exists, "Today should stay on the left")
+        let greeting = app.staticTexts.matching(NSPredicate(format: "label IN %@", ["Still up?", "Good morning.", "Good afternoon.", "Good evening."])).firstMatch
+        XCTAssertTrue(greeting.exists, "Today should stay on the left")
         app.navigationBars.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Tap anything on the left and it opens here."].waitForExistence(timeout: 5),
                       "Done didn't empty the right page")
