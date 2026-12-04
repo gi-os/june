@@ -334,7 +334,8 @@ class Commands:
                 command, workspace=self.workspace, folder=inside, env=self._git_env(), timeout=TIMEOUT_SECONDS, turn=turn
             )
         except (WorkroomError, WorkroomUnavailable) as problem:
-            return 126, f"The workroom didn't run it: {problem}"
+            log.warning("The workroom didn't run a command: %s", problem)  # what a tool printed stays here, not on the card
+            return 126, getattr(problem, "plain", str(problem))
         except OSError as problem:  # a file in the workspace that couldn't be read to take in
             return 126, f"The workroom didn't run it: {problem.strerror or type(problem).__name__}"
         if len(output) > MOST_OUTPUT:

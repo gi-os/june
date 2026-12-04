@@ -90,7 +90,7 @@ OAuth on the tunnel: registration is open on purpose. Limit it further by allowi
 **Today:** June is an MCP *server* (`/mcp`); the client side is not on `main` yet. Skills are text files June writes herself, scanned for keys and passwords, versioned in git, removable in Learned. They are not code.
 
 **Missing:**
-- The Claude Code device token is a full app token (see [stolen token](#2-a-stolen-phone-or-token)). Scope it.
+- A Claude Code paired the old way, as an app device with no keys, is still a full app token (see [stolen token](#2-a-stolen-phone-or-token)) until signed only is on. One paired with `"scope":"mcp"` (see [mcp.md](mcp.md)) reaches only `/mcp` and cannot approve.
 - MCP reads from a server in `[[mcp.servers]]` ignore `privacy.never_send` and `cloud: never`. A connector's tools follow them (its id can go in `never_send`; see [connectors.md](connectors.md)).
 - For the MCP *client*: an allow-list of servers, each added by the owner (`mcp.connect` always asks); tool descriptions hashed at approval and re-approved when they change (tool poisoning, "rug pull"); no server gets another's secrets; no stdio server runs outside the sandbox. Done: results are fenced and redacted, and each call passes the gate as `mcp.call` (asks), or `mcp.trusted` for a tool the owner set to run at once.
 - A skill from outside (`skill.install`) always asks, and shows its full text.
