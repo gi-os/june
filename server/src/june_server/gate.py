@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import dataclasses
+import functools
 import shlex
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -442,9 +443,10 @@ def sign_in(work) -> Hand:
     return Hand("sign in to a service", work)
 
 
-def connect(connector) -> Hand:
-    """Say yes to a service June signed in to (``connectors.Connector.approve``): after this its tools are hers to use."""
-    return Hand("connect a service", connector.approve)
+def connect(connector, about: str | None = None) -> Hand:
+    """Say yes to a service June signed in to (``connectors.Connector.approve``): after this its tools are hers to use.
+    ``about`` names the sign-in the OK is for, for a connector that checks it (Outlook): any other is left alone."""
+    return Hand("connect a service", connector.approve if about is None else functools.partial(connector.approve, about))
 
 
 def mcp_call(hub, server: str, tool: str, arguments: dict, session: int | None = None, account: str | None = None) -> Hand:

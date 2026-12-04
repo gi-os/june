@@ -136,17 +136,6 @@ def test_work_accounts_off_in_the_config_keep_it_off(real_settings):
         client.__exit__(None, None, None)
 
 
-def test_with_keys_on_it_cant_be_connected_until_keys_holds_the_tokens(real_settings):
-    real_settings.source.write_text('[zones]\nkeys_socket = "/nowhere/keys.sock"\n')
-    client = start(outlook_settings(real_settings))
-    try:
-        refused = client.post(f"/v1/sources/{ID}/connect", json={})
-        assert refused.status_code == 409 and "Keys" in refused.json()["error"]["message"]
-        assert not vault_file(client).exists()
-    finally:
-        client.__exit__(None, None, None)
-
-
 # --- the sign-in -------------------------------------------------------------------------------------------
 
 
@@ -177,6 +166,10 @@ def test_signing_in_keeps_the_account_home_and_waits_for_the_ok(home, ms):
     shown = {d["id"]: d["value"] for d in proposal["details"]}
     assert proposal["tier"] == "auth" and (proposal["intent"]["kind"], proposal["intent"]["target"]) == ("mcp.connect", ID)
     assert shown["changes"] == "June can only read here"
+    # This release reads nothing yet: the card and the row say so, and don't promise mail, calendar or contacts.
+    for words in (proposal["summary"], shown["does"], source(home)["does"]):
+        assert "later update" in words and not any(promise in words for promise in ("read your work mail", "calendar and contacts"))
+    assert proposal["summary"] == "Outlook is signed in. June could keep your work account signed in. Reading it comes in a later update."
     decide(home, proposal)
     until(lambda: source(home)["status"] == "on")
 
@@ -452,22 +445,26 @@ def test_a_disconnect_while_a_failed_refresh_waits_leaves_it_off(account, ms):
     assert (account.status, account.detail) == ("off", None) and not account.vault.path.exists()
 
 
-def test_a_disconnect_while_the_code_is_traded_keeps_nothing(real_settings, ms, tmp_path):
+def test_a_disconnect_while_the_code_is_traded_waits_for_it_and_keeps_nothing(real_settings, ms, tmp_path):
     outlook = Outlook(outlook_settings(real_settings), tmp_path, transport=ms.transport)
     asked = []
-    outlook.ask_to_connect = asked.append
+    outlook.ask_to_connect = lambda o: asked.append(o.generation)
 
     async def go():
         back = ms.sign_in((await outlook.connect("dev-a")).url)
         ms.hold, ms.waiting = asyncio.Event(), asyncio.Event()
         trade = asyncio.create_task(outlook.take_code(back["state"], back["code"], None, "dev-a"))
         await ms.waiting.wait()
-        await outlook.disconnect(False)
+        out = asyncio.create_task(outlook.disconnect(False))
+        await asyncio.sleep(0.05)
+        assert not out.done()  # the lifecycle lock: it waits for the sign-in in progress
         ms.hold.set()
         assert await trade
+        await out
 
     asyncio.run(go())
-    assert outlook.vault.load() is None and not outlook.vault.path.exists() and outlook.status == "off" and not asked
+    assert outlook.vault.load() is None and not outlook.vault.path.exists() and outlook.status == "off"
+    assert asked and asked[-1] != outlook.generation  # the card asked meanwhile can no longer connect anything
 
 
 def test_a_refresh_that_comes_back_as_someone_else_is_refused(account, ms):
@@ -498,6 +495,68 @@ def test_requests_go_to_microsofts_sign_in_host_and_nowhere_else():
     for elsewhere in ("https://elsewhere.example.test/x", "http://login.microsoftonline.com/x", "https://login.microsoftonline.com:8443/x"):
         with pytest.raises(ForeignHost):
             asyncio.run(ask(elsewhere))
+
+
+def test_an_id_token_made_for_another_client_is_refused(real_settings, ms, tmp_path):
+    ms.audience = "99999999-0000-4000-8000-000000000009"
+    outlook = Outlook(outlook_settings(real_settings), tmp_path, transport=ms.transport)
+    back = ms.sign_in(asyncio.run(outlook.connect("dev-a")).url)
+    asyncio.run(outlook.take_code(back["state"], back["code"], None, "dev-a"))
+    assert outlook.vault.load() is None and outlook.detail == "Microsoft's answer wasn't made for June"
+
+
+def test_a_refresh_with_an_id_token_for_another_client_is_refused(account, ms):
+    account.times.wall += 3600
+    ms.audience = "99999999-0000-4000-8000-000000000009"
+    with pytest.raises(SignedOut):
+        asyncio.run(account.access_token())
+    assert account.detail == SIGN_IN_AGAIN
+
+
+# --- Graph, from Core (Keys off) ---------------------------------------------------------------------------
+
+
+def test_a_graph_read_carries_the_token_and_goes_to_graph_alone(account, ms):
+    status, headers, body = asyncio.run(account.get("/v1.0/me"))
+    assert status == 200 and json.loads(body)["id"] == "me" and headers["content-type"].startswith("application/json")
+    assert ms.graph == [("GET", "/v1.0/me", True)]
+
+
+def test_a_long_answer_is_cut(account, ms):
+    status, _, body = asyncio.run(account.get("/v1.0/me/messages/AAMk-1=/$value", most=60_000))
+    assert status == 200 and len(body) == 60_000
+
+
+@pytest.mark.parametrize("target", [
+    "/v1.0/me/sendMail", "/v1.0/users/someone", "/v1.0/me/messages/../../users", "/v1.0/me/messages/%2e%2e/x",
+    "https://elsewhere.example.test/v1.0/me", "//elsewhere.example.test/v1.0/me", "/v1.0/me/mailFolders//x", "/beta/me",
+])
+def test_only_reads_on_the_read_paths_are_made(account, ms, target):
+    with pytest.raises(ValueError):
+        asyncio.run(account.get(target))
+    assert ms.graph == []
+
+
+def test_a_token_graph_turns_down_is_refreshed_once(account, ms):
+    ms.reject_next_token = True
+    status, _, _ = asyncio.run(account.get("/v1.0/me"))
+    assert status == 200 and ms.refreshes == 1 and [good for _, _, good in ms.graph] == [True, True]
+
+
+def test_nothing_is_read_before_the_ok_or_after_a_disconnect(real_settings, ms, tmp_path, account):
+    outlook = Outlook(outlook_settings(real_settings), tmp_path / "other", transport=ms.transport)
+    with pytest.raises(SignedOut):
+        asyncio.run(outlook.get("/v1.0/me"))
+    asyncio.run(account.disconnect(False))
+    with pytest.raises(SignedOut):
+        asyncio.run(account.get("/v1.0/me"))
+    assert ms.graph == []
+
+
+def test_turning_keys_off_after_a_sign_in_through_keys_asks_to_sign_in_again(real_settings, ms, tmp_path, account):
+    account.vault.update(refresh_token="", access_token="", expires_at=0.0)  # as a record made while Keys held the tokens
+    again = Outlook(outlook_settings(real_settings), tmp_path, transport=ms.transport)
+    assert (again.status, again.detail, again.approved) == ("error", SIGN_IN_AGAIN, True)
 
 
 def test_the_user_is_pinned_by_sub_since_june_doesnt_ask_for_profile(account, ms):

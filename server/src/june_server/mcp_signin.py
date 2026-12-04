@@ -25,7 +25,7 @@ import httpx2
 from mcp import Client
 from mcp.client.auth import OAuthClientProvider
 from mcp.client.streamable_http import streamable_http_client
-from mcp.shared.auth import AuthorizationCodeResult, OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
+from mcp.shared.auth import AuthorizationCodeResult, OAuthClientInformationFull, OAuthClientMetadata, OAuthMetadata, OAuthToken
 
 from .errors import ApiError
 from .models import ConnectResult
@@ -133,7 +133,31 @@ class TokenFile:
         return OAuthToken.model_validate(raw) if raw else None
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        self._write("tokens", tokens.model_dump(mode="json", exclude_none=True))
+        """Keep the tokens with the time they were issued: ``expires_in`` counts from then, not from the next load."""
+        saved = self._read()
+        saved |= {"tokens": tokens.model_dump(mode="json", exclude_none=True), "issued_at": time.time()}
+        write_private(self.path, json.dumps(saved | ({"url": self.url} if self.url else {})))
+
+    def expiry(self) -> float | None:
+        """When the saved access token runs out (wall clock), or None when the service didn't say."""
+        saved = self._read()
+        tokens, issued = saved.get("tokens") or {}, saved.get("issued_at")
+        lifetime = tokens.get("expires_in") if isinstance(tokens, dict) else None
+        if not isinstance(issued, (int, float)) or not isinstance(lifetime, (int, float)) or isinstance(lifetime, bool):
+            return None
+        return float(issued) + float(lifetime)
+
+    def set_metadata(self, metadata: OAuthMetadata | None) -> None:
+        """The service's sign-in metadata (where its token endpoint is), so a refresh after a restart goes there."""
+        if metadata is not None:
+            self._write("metadata", metadata.model_dump(mode="json", exclude_none=True))
+
+    def get_metadata(self) -> OAuthMetadata | None:
+        raw = self._read().get("metadata")
+        try:
+            return OAuthMetadata.model_validate(raw) if raw else None
+        except ValueError:
+            return None
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         raw = self._read().get("client")
@@ -198,6 +222,52 @@ class _Provider(OAuthClientProvider):
 
     def _scope(self) -> str | None:
         return self.wanted_now() if self.wanted_now is not None else self.wanted
+
+    async def _initialize(self) -> None:
+        """Load the tokens as the SDK does, and also when they run out (it would count their lifetime from now) and where
+        the service's token endpoint is (it would guess the server's own ``/token`` after a restart)."""
+        await super()._initialize()
+        storage = self.context.storage
+        expiry = storage.expiry() if hasattr(storage, "expiry") else None
+        if expiry is not None and self.context.current_tokens is not None:
+            lifetime = float(self.context.current_tokens.expires_in or 0)
+            self.context.token_expiry_time = expiry - min(30.0, lifetime / 10)  # a little early, so a call doesn't go out on its last second
+        if self.context.oauth_metadata is None and hasattr(storage, "get_metadata"):
+            self.context.oauth_metadata = storage.get_metadata()
+
+    def _keep_metadata(self) -> None:
+        if hasattr(self.context.storage, "set_metadata"):
+            self.context.storage.set_metadata(self.context.oauth_metadata)
+
+    async def _handle_token_response(self, response):
+        await super()._handle_token_response(response)
+        self._keep_metadata()
+
+    async def _handle_refresh_response(self, response) -> bool:
+        done = await super()._handle_refresh_response(response)
+        if done:
+            self._keep_metadata()
+        return done
+
+    async def _auth_flow(self, request):
+        """The SDK's flow, with one thing more: when the service turns the access token down (401) and there is a
+        refresh token, refresh once and send the request again. Only if that refresh is turned down does the SDK go on
+        to a whole new sign-in (for a connector: "Sign in again")."""
+        flow = super()._auth_flow(request)
+        tried = False
+        try:
+            outgoing = await flow.__anext__()
+            while True:
+                response = yield outgoing
+                if outgoing is request and response.status_code == 401 and not tried and self.context.can_refresh_token():
+                    tried = True
+                    refreshed = yield await self._refresh_token()
+                    if await self._handle_refresh_response(refreshed):
+                        self._add_auth_header(request)
+                        response = yield request
+                outgoing = await flow.asend(response)
+        except StopAsyncIteration:
+            return
 
     async def _perform_authorization_code_grant(self):  # the step that builds the sign-in address
         if scope := self._scope():
