@@ -861,11 +861,13 @@ class Inbox:
 
     # --- Today ---
 
-    def cards(self, now: dt.datetime | None = None) -> list[Card]:
+    def cards(self, now: dt.datetime | None = None, calendar=()) -> list[Card]:
+        """Today's cards from mail and Messages. ``calendar`` is today's own, as (start, title, all day): an event that is on it
+        gets no second card from the mail that tells about it."""
         on = self.on()
         if not on or not (self.folder / "inbox.sqlite").exists():
             return []
-        return card_builder.build(self.store, self.cfg, now or clock.now(), on)
+        return card_builder.build(self.store, self.cfg, now or clock.now(), on, calendar)
 
 
     # --- what June's chat tools read (see agent_tools.py) ---

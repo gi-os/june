@@ -84,6 +84,18 @@ def _when(item: dict) -> dt.datetime | None:
         return None  # a date at the edge of what a date can hold, in this zone: it can't be shown, so it is left out, and the rest still shows
 
 
+def _ends(item: dict, moment: dt.datetime) -> dt.datetime:
+    """When an event is over: the end the phone sent (``data.ends``), or its start when it sent none."""
+    raw = (item.get("data") or {}).get("ends")
+    try:
+        end = dt.datetime.fromisoformat(str(raw).replace("Z", "+00:00")) if raw else None
+        if end is not None and end.tzinfo is None:
+            end = end.replace(tzinfo=dt.timezone.utc)
+        return max(end.astimezone(clock.now().tzinfo), moment) if end is not None else moment
+    except (ValueError, OverflowError):
+        return moment
+
+
 def _hhmm(moment: dt.datetime) -> str:
     return f"{moment.hour:02d}:{moment.minute:02d}"
 
@@ -137,6 +149,19 @@ class Life:
     def _events_on(self, day: dt.date) -> list[tuple[dt.datetime, dict]]:
         return [(m, item) for m, item in self._dated("calendar") if m.date() == day]
 
+    def event_ends(self, source_ids, now: dt.datetime) -> list[dt.datetime]:
+        """When the timed calendar events of today and tomorrow with these source ids (``SourceRef.id``) are over, for those not
+        over yet: a check-in about them has nothing to say after the last of them."""
+        wanted = set(source_ids)
+        found = []
+        for day in (now.date(), now.date() + dt.timedelta(days=1)):
+            for moment, item in self._events_on(day):
+                if (item.get("data") or {}).get("all_day") or _source("calendar", "calendar", item, moment).id not in wanted:
+                    continue
+                if (end := _ends(item, moment)) > now:
+                    found.append(end)
+        return found
+
     def _open_reminders(self) -> list[tuple[dt.datetime, dict]]:
         return [(m, item) for m, item in self._dated("reminders") if not (item.get("data") or {}).get("done")]
 
@@ -174,6 +199,7 @@ class Life:
     def _cards(self, now: dt.datetime) -> list[Card]:
         cards: list[Card] = []
         live = list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
+        said = {s.id for c in live if c.stream and c.stream.from_ == "check_in" for s in c.sources if s.kind == "calendar"}  # events a check-in is about
         cards += [c for c in live if not (c.stream and c.stream.kept)]
         cards += self._waiting_cards()
         cards += self._held_recording_cards()
@@ -181,10 +207,13 @@ class Life:
         cards += self._meetings_kept_card()
         cards += self.state.connectors.cards()  # an app or service June suggests connecting
         cards += self._recap_cards(now)
-        cards += self._next_event_card(now)
-        cards += self._agenda_card(now)
+        # One event is one card: a check-in about it stands for the "Coming up" card, and the day's list has no card of its own for
+        # the one event that already has one.
+        coming = [c for c in self._next_event_card(now) if not any(s.id in said for s in c.sources)]
+        cards += coming
+        cards += self._agenda_card(now, said | {s.id for c in coming for s in c.sources})
         cards += self._reminder_cards(now)
-        cards += self._inbox_cards()
+        cards += self._inbox_cards(now)
         cards += self._birthday_cards(now)
         cards += self._learned_cards(now)
         cards += self._meeting_cards(now)
@@ -357,9 +386,10 @@ class Life:
                 ]
         return []
 
-    def _agenda_card(self, now: dt.datetime) -> list[Card]:
+    def _agenda_card(self, now: dt.datetime, covered: set[str] = frozenset()) -> list[Card]:
+        """The day's list. ``covered`` are the source ids of events that already have a card: a list of that one event adds nothing."""
         left = [(m, item) for m, item in self._events_on(now.date()) if m >= now or (item.get("data") or {}).get("all_day")]
-        if not left:
+        if not left or (len(left) == 1 and _source("calendar", "calendar", left[0][1], left[0][0]).id in covered):
             return []
         title = "One more thing today" if len(left) == 1 else f"{len(left)} more things today"
         return [
@@ -412,10 +442,12 @@ class Life:
             )
         return cards
 
-    def _inbox_cards(self) -> list[Card]:
-        """Replies waiting on you, and what is coming from mail and Messages (see inbox/cards.py)."""
+    def _inbox_cards(self, now: dt.datetime) -> list[Card]:
+        """Replies waiting on you, and what is coming from mail and Messages (see inbox/cards.py). An event a mail tells about that
+        is on today's calendar has its cards from the calendar, so the mail makes none."""
+        calendar = [(m, (item.get("title") or "").strip(), bool((item.get("data") or {}).get("all_day"))) for m, item in self._events_on(now.date())]
         try:
-            return self.state.inbox.cards()
+            return self.state.inbox.cards(now, calendar)
         except Exception:  # Today shows without these rather than not at all
             log.warning("Cards from mail and Messages are not available", exc_info=True)
             return []
