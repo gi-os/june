@@ -10,6 +10,7 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 ### Security
 
+- **A wrong value in the config stops the server instead of changing what it does.** Every on/off switch (`[privacy] mail`, `messages`, `work_accounts`, `[checkins] enabled`, `[worker] enabled`, `[server] docs` and the rest) takes only `true` or `false`, without quotes: a quoted `"false"` used to count as on. Numbers must be whole numbers in range, text must be text. The server says which section and key and what it accepts, in one line and with no traceback; `june doctor` and `june-server check` say the same without starting it. A file with a byte-order mark is refused with a line that says so. A misspelled key or section, which was ignored in silence, now stops the server where a typo would leave something on (`[privacy]`, `[zones]`, `[actions]`, `[outlook]`, `[push]`, `[checkins]`, `[worker]`, `[server]`, and any section name that is nearly a real one), and is a warning that names it and the closest real name everywhere else.
 - **Nothing secret goes into a page during a person check.** While June waits on you for a check, nothing fills a password or a card, and what you type into a password or card field doesn't go in. A page can't ring your phone with fake checks more than once per site in 30 minutes, or more than three times an hour. A Desk task that waited for you comes back with no grants.
 
 ### Contract

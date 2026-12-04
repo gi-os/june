@@ -136,6 +136,8 @@ struct DaysView: View {
 /// Grid-paper sheet with the day's entries.
 private struct DaySheet: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Wide enough for "10:45 AM", like the meetings above, and it grows with the text size.
+    @ScaledMetric(relativeTo: .caption) private var timeWidth: CGFloat = 58
     let page: DayPage?
     var meetings: [Meeting] = []
     var onOpenMeeting: (String) -> Void = { _ in }
@@ -240,11 +242,11 @@ private struct DaySheet: View {
         if let page {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(page.entries) { entry in
-                    row(time: Self.clock(entry.time), text: entry.text, sub: entry.source?.title,
+                    row(time: ClockText.format(entry.time), text: entry.text, sub: entry.source?.title,
                         color: entry.ink.inkColor, minHeight: 54)
                 }
                 ForEach(page.next) { next in
-                    row(time: "Next", text: next.text, sub: next.time.map { "Reminder, \($0)" },
+                    row(time: "Next", text: next.text, sub: next.time.map { "Reminder, \(ClockText.format($0))" },
                         color: Color.ink3, minHeight: 44)
                 }
             }
@@ -253,16 +255,11 @@ private struct DaySheet: View {
         }
     }
 
-    /// The contract sends `HH:MM`; the page shows "7:45".
-    private static func clock(_ time: String) -> String {
-        time.count == 5 && time.hasPrefix("0") ? String(time.dropFirst()) : time
-    }
-
     private func row(time: String, text: String, sub: String?, color: Color, minHeight: CGFloat) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(time).font(.caption.weight(.semibold)).foregroundStyle(Color.ink3)
                 .background(Color.gridPaper)
-                .frame(width: 42, alignment: .leading)
+                .frame(width: timeWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(text).font(.hand(19, relativeTo: .title3)).foregroundStyle(color)
                     .lineSpacing(-2)

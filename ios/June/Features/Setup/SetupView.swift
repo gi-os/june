@@ -37,7 +37,7 @@ struct SetupView: View {
             }
         }
         .task { await setup.load() }
-        .alert("Could not finish", isPresented: Binding(get: { setup.errorMessage != nil },
+        .alert(setup.errorTitle ?? "Could not finish", isPresented: Binding(get: { setup.errorMessage != nil },
                                                         set: { if !$0 { setup.errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(setup.errorMessage ?? "") }
@@ -266,7 +266,7 @@ struct SetupView: View {
 private struct ReadingStep: View {
     @Environment(SetupStore.self) private var setup
 
-    private func number(_ value: Int) -> String { value.formatted(.number.locale(Locale(identifier: "en_US"))) }
+    private func number(_ value: Int) -> String { CountText.number(value) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -399,7 +399,7 @@ private struct QuestionsStep: View {
             } else {
                 Text("That's all the questions")
                     .serif(24, relativeTo: .title2).foregroundStyle(Color.ink)
-                Button { onFinished() } label: { Text("See what I learned").frame(minHeight: 44) }
+                Button { onFinished() } label: { Text("See what June learned").frame(minHeight: 44) }
                     .buttonStyle(.plain).foregroundStyle(Color.clayText)
             }
         }
@@ -428,12 +428,12 @@ private struct ReviewStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("What I learned about you")
+            Text("What June learned about you")
                 .serif(26, relativeTo: .title)
                 .foregroundStyle(Color.ink)
                 .accessibilityAddTraits(.isHeader)
             if setup.profile.isEmpty {
-                Text(setup.isLoading ? "Loading…" : "Nothing yet. June learns more as it reads.")
+                Text(setup.isLoading ? "Loading…" : "Nothing yet. June learns more as she reads.")
                     .font(.subheadline).foregroundStyle(Color.ink2)
             }
             ForEach(setup.profile) { item in

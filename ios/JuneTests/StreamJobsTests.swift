@@ -139,11 +139,11 @@ struct JobDecodingTests {
         let job = try decode(Job.self, """
         { "id": "job_1", "kind": "task", "title": "Morning mail sweep", "prompt": "File my newsletters", "when": "Weekdays at 7:30",
           "at": "2026-12-04T07:30:00-05:00", "repeat": "weekdays", "next_at": "2026-12-04T12:30:00Z", "paused": false, "running": true,
-          "last": { "id": "run_1", "at": "2026-12-03T12:30:00Z", "result": "done", "summary": "Filed 12 mails", "activity_ids": ["atv_1"] },
+          "last": { "id": "run_1", "at": "2026-12-03T12:30:00Z", "result": "done", "summary": "Filed 12 emails", "activity_ids": ["atv_1"] },
           "grant_ids": ["grt_1"], "acts": "acts", "by": "you", "can_change": true, "can_delete": false, "created_at": "2026-11-01T10:00:00Z" }
         """)
         #expect(job.kind == .task && job.repeatEvery == .weekdays && job.acts == .acts && job.running == true)
-        #expect(job.last?.summary == "Filed 12 mails" && job.last?.result == .done && job.last?.activityIds == ["atv_1"])
+        #expect(job.last?.summary == "Filed 12 emails" && job.last?.result == .done && job.last?.activityIds == ["atv_1"])
         #expect(job.grantIds == ["grt_1"] && job.canChange == true && job.canDelete == false && job.nextAt != nil)
     }
 
@@ -162,7 +162,7 @@ struct JobDecodingTests {
         let now = Date(timeIntervalSince1970: 1_796_300_000)
         var job = Job(id: "j", kind: .task, title: "Sweep", when: "Weekdays at 7:30", nextAt: now.addingTimeInterval(3 * 3600), acts: .acts)
         #expect(JobText.next(job, now: now) == "Next in 3 hours")
-        #expect(JobText.acts(job) == "Acts on its own, under its grants")
+        #expect(JobText.acts(job) == "Acts without asking")
         job.paused = true
         #expect(JobText.next(job, now: now) == "Paused")
         job.paused = false; job.nextAt = nil
@@ -173,8 +173,8 @@ struct JobDecodingTests {
         #expect(JobText.next(job, now: now) == nil)
         job.running = true
         #expect(JobText.next(job, now: now) == "Running now")
-        let run = JobRun(id: "r", at: now.addingTimeInterval(-26 * 3600), result: .done, summary: "Filed 12 mails")
-        #expect(JobText.runLine(run, now: now) == "Done, 1 day ago. Filed 12 mails")
+        let run = JobRun(id: "r", at: now.addingTimeInterval(-26 * 3600), result: .done, summary: "Filed 12 emails")
+        #expect(JobText.runLine(run, now: now) == "Done, 1 day ago. Filed 12 emails")
         #expect(JobText.result(.asked) == "Asked you" && JobText.kind(Job(id: "x", kind: .checkIn, title: "t", when: "")) == "Check-in")
         job.last = run
         #expect(JobText.spoken(job, now: now).hasPrefix("Sweep. Task. Weekdays at 7:30."))

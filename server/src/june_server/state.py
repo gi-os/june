@@ -137,6 +137,7 @@ from .life import REMINDER_DONE, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
+from june_keys.client import KeysClient
 from .app_packages import Packages
 from .app_packages.catalog import CHECKOUT as CATALOG, Catalog
 from .app_packages.hooks import StateHooks
@@ -338,7 +339,8 @@ class State:
             ("mcp.call", "mcp.trusted"), f"{connector_id}/", "sign-in changed", suffix=f"@{account_id}"
         )
         # A work Microsoft 365 account, read only (outlook/, issue 391): a connector with no MCP server, signed in on Microsoft's page.
-        self.outlook = Outlook(settings, data if self.real else None, keys_on=Zones.load(settings.source).keys_on)
+        zoned = Zones.load(settings.source)
+        self.outlook = Outlook(settings, data if self.real else None, keys=KeysClient(zoned.keys_socket) if zoned.keys_on else None)
         self.outlook.ask_to_connect = self._ask_to_connect  # a new sign-in waits for the owner's OK, as a connector's does
         self.outlook.gate = self.gate
         self._connect_asks: set[asyncio.Task] = set()
@@ -499,6 +501,7 @@ class State:
         self.worker = Worker(self)
         # What June did, as a log with Undo, and push notifications (see activity.py, changes.py, push.py).
         self.activity = ActivityLog(settings.server.data_dir / "activity.jsonl" if self.real else None)
+        self.activity.on_undo("photos.restore", self.worker.restore_photo_notes)  # the Undo of what the worker took back from photos
         if not self.real:
             sample_activity.seed(self.activity)
         self.changes = Changes(self)
@@ -635,8 +638,11 @@ class State:
 
     def styled_draft(self, draft: Draft) -> Draft:
         note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
-        # Whether Send works for it now: an email only while sending mail is switched on (Autonomy).
-        return draft.model_copy(update={"style_note": note, "can_send": self._mail_on() if draft.kind == "email" else True})
+        # Whether Send works for it now: an email only while sending mail is switched on (Autonomy), and nothing at all on a
+        # server where no mail or text is delivered yet (``Drafts.sends``, false on a real server today). The app hides Send
+        # then, instead of offering one that asks for an approval and ends "Not sent".
+        works = self.drafts.sends and (self._mail_on() if draft.kind == "email" else True)
+        return draft.model_copy(update={"style_note": note, "can_send": works})
 
     def _mail_on(self) -> bool:
         """Whether sending mail is switched on. A server with no autonomy settings attached (a test's own Sentinel) has no switch."""
@@ -711,9 +717,10 @@ class State:
         (``_connect_card`` writes it). Neither carries more than the service's name."""
         async def undo_connection(args: dict) -> None:
             if str(args.get("id", "")) in self.outlook:
-                if self.outlook.sign_in_id() is None or self.outlook.sign_in_id() != args.get("sign_in"):
+                about = args.get("sign_in")
+                # Named, and checked again once it holds the lifecycle lock: a sign-in that replaced it is left alone.
+                if not isinstance(about, str) or not about or await self.outlook.sign_out(about) is None:
                     raise ApiError(409, "conflict", "This can't be undone any more")
-                await self.outlook.sign_out()
                 return
             if not await self.connectors.undo_connection(str(args.get("id", "")), str(args.get("account") or "main"), args.get("sign_in")):
                 raise ApiError(409, "conflict", "This can't be undone any more")  # signed out, or in again, since
@@ -1033,7 +1040,8 @@ class State:
             return str(problem)
         if getattr(brain, "where", "local") == "cloud":
             return str(problem) or "Could not reach Claude."  # short, plain, and never holds the key
-        return "Could not reach the model on the GPU box."
+        # The box answered, unless it is out of reach: what it said is what they are told (``ModelError.why``).
+        return (problem if isinstance(problem, ModelError) else ModelError(str(problem))).said()
 
     # --- chat ---
 
@@ -1209,7 +1217,7 @@ class State:
                 except Exception as problem:  # an image that can't be read stays home
                     log.warning("Left out an image Claude couldn't be shown: %s", type(problem).__name__)
             if shown:
-                prompt[-1] = {"role": "user", "content": [*shown, {"type": "text", "text": text}]}
+                prompt[-1] = {"role": "user", "content": [*shown, {"type": "text", "text": prompt[-1]["content"]}]}  # as shortened
         if images and not text.strip() and isinstance(prompt[-1]["content"], str):
             # A picture with no words, and it stays home: Claude still gets a turn to answer.
             prompt[-1] = {"role": "user", "content": "(They sent a picture with no words. It stays at home, so you can't see it.)"}
@@ -1700,8 +1708,10 @@ class State:
 
     def _ask_to_connect(self, connector) -> None:
         """A service is signed in to and not yet June's to use: ask the owner (the ``mcp.connect`` proposal, tier auth)."""
+        # The sign-in the card is about, named now (Outlook): its OK, its No and its Undo act on that one alone.
+        about = connector.sign_in_id() if connector is self.outlook else None
         try:
-            task = asyncio.get_running_loop().create_task(self._connect_card(connector))
+            task = asyncio.get_running_loop().create_task(self._connect_card(connector, about))
         except RuntimeError:  # no loop to ask on: it stays connecting until they connect again
             return
         self._connect_asks.add(task)
@@ -1748,7 +1758,7 @@ class State:
         self.proposals.add(proposal, outcome="Allowed", action=run, intent=intents.parts("policy.change", source_id, content))
         return proposal
 
-    async def _connect_card(self, connector) -> None:
+    async def _connect_card(self, connector, about: str | None = None) -> None:
         name, session = connector.settings.name, connector.generation
         turn = {"task": "connect_" + secrets.token_hex(4), "owner_said": ""}
         decision = await self.gate.check("mcp.connect", connector.id, f"Connect {name}", turn=turn, says="")
@@ -1771,13 +1781,13 @@ class State:
             if connector.generation != session:  # signed out, or in again, while the card waited: not the sign-in it was about
                 return False, f"{name} was signed in again, so this wasn't connected."
             try:
-                await self.gate.do(decision, hands.connect(connector), target=connector.id, approval=proposal.id)
+                await self.gate.do(decision, hands.connect(connector, about), target=connector.id, approval=proposal.id)
             except (Refused, RuntimeError) as stop:
                 return False, str(stop) or f"{name} isn't signed in any more."
             self.connectors.suggestions.done(connector.id)
             self.record_change(  # under the proposal's own key: the log's entry for the finished card is this one, not a second
                 "connected", f"Connected {name}", detail=does, key=f"proposal:{proposal.id}",
-                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "account": connector.account_id, "sign_in": connector.sign_in_id()}),
+                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "account": connector.account_id, "sign_in": about or connector.sign_in_id()}),
             )
             return True, f"Connected {name}."
 
@@ -1787,7 +1797,7 @@ class State:
             def go() -> None:
                 if connector.generation == session:
                     async def declined() -> None:
-                        await connector.decline()
+                        await (connector.decline(about) if about is not None else connector.decline())
                         if connector.id in self.connectors:
                             self.connectors._save_accounts(connector.id)  # what it asks for after a restart follows the sign-in put back
 
