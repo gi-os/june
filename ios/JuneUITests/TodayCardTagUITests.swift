@@ -19,29 +19,13 @@ final class TodayCardTagUITests: XCTestCase {
         return app
     }
 
-    /// Scrolls Today's list in small steps until the element is in the middle part of the screen.
-    @MainActor
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
-        let window = app.windows.firstMatch
-        XCTAssertTrue(element.waitForExistence(timeout: 15), "No \(element.label)")
-        for _ in 0..<30 {
-            let frame = element.frame
-            if frame.minY > 120, frame.maxY < window.frame.height - 160 { return }
-            // Drag where the element is, so on a wide layout it is the page with the card that scrolls.
-            let x = min(max(frame.midX / window.frame.width, 0.1), 0.9)
-            let from = window.coordinate(withNormalizedOffset: CGVector(dx: x, dy: frame.minY > 120 ? 0.7 : 0.35))
-            let to = window.coordinate(withNormalizedOffset: CGVector(dx: x, dy: frame.minY > 120 ? 0.45 : 0.6))
-            from.press(forDuration: 0.05, thenDragTo: to)
-        }
-        XCTFail("Could not bring \(element.label) on screen")
-    }
-
     @MainActor
     func testTagAndBadgeGrowWithTheTextAndStayInsideTheCard() {
         let normal = launch(size: nil)
+        // The cards are in one stack, so a card below the screen has its frame too: no need to scroll to it.
         let normalTag = normal.staticTexts["Dinner"].firstMatch
         let normalBadge = normal.staticTexts["Needs your OK"].firstMatch
-        reveal(normalTag, in: normal)
+        XCTAssertTrue(normalTag.waitForExistence(timeout: 20), "No tag at the normal size")
         XCTAssertTrue(normalBadge.exists, "No badge at the normal size")
         let tagHeight = normalTag.frame.height
         let badgeHeight = normalBadge.frame.height
@@ -50,7 +34,7 @@ final class TodayCardTagUITests: XCTestCase {
         let large = launch(size: "UICTContentSizeCategoryAccessibilityXXXL")
         let tag = large.staticTexts["Dinner"].firstMatch
         let badge = large.staticTexts["Needs your OK"].firstMatch
-        reveal(tag, in: large)
+        XCTAssertTrue(tag.waitForExistence(timeout: 20), "No tag at the largest size")
         XCTAssertTrue(badge.exists, "No badge at the largest size")
 
         XCTAssertGreaterThan(tag.frame.height, tagHeight * 1.5, "The tag did not grow: \(tagHeight) pt to \(tag.frame.height) pt")
