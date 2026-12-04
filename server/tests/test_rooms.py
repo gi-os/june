@@ -899,7 +899,7 @@ def test_a_room_that_fails_is_an_error_not_a_way_back_to_the_server(rig):
             await rooms.stop()
 
     code, output = play(scenario)
-    assert code == 126 and output == "The workroom didn't run it: The workroom did not start: no image here"
+    assert code == 126 and output == "The workroom could not start. Try again in a minute."  # what the tool printed is in the log (test_workroom_words.py)
     assert not marker.exists()
 
 
@@ -1118,3 +1118,78 @@ def test_the_hands_in_real_rooms_and_the_escape_check_with_each_hand_inside(rig,
         assert said[label].ok, report[label]
     details = {entry.get("detail") for entry in rig.audit() if entry["ev"] == "check"}
     assert {"June's browser", "the echo tool server"} <= details and any(str(d).startswith("a command: ") for d in details)
+
+
+def test_the_workroom_is_warmed_when_the_server_starts_so_the_first_command_does_not_wait(rig):
+    class Counting(Fake):
+        prepared = 0
+
+        async def warm(self):
+            Counting.prepared += 1
+
+    warm = Rooms(rig.settings, rig.gate, backend=Counting(), mode="auto")
+    asyncio.run(warm.warm())
+    assert Counting.prepared == 1
+    off = Rooms(rig.settings, rig.gate, backend=Counting(), mode="never")
+    asyncio.run(off.warm())
+    assert Counting.prepared == 1  # off: nothing is started
+
+
+def test_a_workroom_that_cannot_warm_up_only_logs_it(rig):
+    class Broken(Fake):
+        async def warm(self):
+            raise OSError("no vm")
+
+    asyncio.run(Rooms(rig.settings, rig.gate, backend=Broken(), mode="auto").warm())  # does not raise
+
+
+def test_a_real_server_warms_the_workroom_when_it_starts(settings, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from june_server.app import create_app
+
+    warmed = []
+
+    async def warm(self):
+        warmed.append(1)
+
+    monkeypatch.setattr(rooms_module.Rooms, "warm", warm)
+    monkeypatch.delenv("JUNE_WORKROOM", raising=False)  # the tests switch workrooms off; this one wants it on
+    monkeypatch.setattr(rooms_module, "pick_backend", lambda prefer=None, sealed=False: Fake())
+    config = tmp_path / "june.local.toml"
+    config.write_text("")
+    with TestClient(create_app(dataclasses.replace(settings, source=config)), client=("127.0.0.1", 50000)):
+        pass
+    assert warmed == [1]
+
+
+def test_warming_a_lima_vm_starts_one_that_is_stopped_and_creates_nothing(monkeypatch):
+    from june_server import workroom
+
+    calls = []
+
+    async def listed(argv):
+        return "other Running\n"  # no june-workroom VM yet
+
+    async def run(argv):
+        calls.append(argv[1])
+
+    monkeypatch.setattr(workroom, "_output", listed)
+    monkeypatch.setattr(workroom, "_call", run)
+    lima = workroom.Lima("limactl")
+    asyncio.run(lima.warm())
+    assert calls == []  # nothing is created or downloaded for a VM that is not there
+
+    async def stopped(argv):
+        return f"{lima.VM} Stopped\n"
+
+    monkeypatch.setattr(workroom, "_output", stopped)
+    asyncio.run(lima.warm())
+    assert calls == ["start"]  # a stopped one is only started: no room, no command inside
+
+    async def running(argv):
+        return f"{lima.VM} Running\n"
+
+    monkeypatch.setattr(workroom, "_output", running)
+    asyncio.run(lima.warm())
+    assert calls == ["start"]

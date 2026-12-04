@@ -94,7 +94,7 @@ private final class MockWikiStore: @unchecked Sendable {
             links: [.init(id: "pg_gpu_box", title: "GPU box"), .init(id: "pg_home_server", title: "Home server")],
             updatedAt: at("2026-11-24", 9, 5), images: [lilies])
 
-        return Dictionary(uniqueKeysWithValues: [macMini, z13, server, setup].map { ($0.id, $0) })
+        return Dictionary(uniqueKeysWithValues: ([macMini, z13, server, setup] + MockJuneAPI.samplePlacePages).map { ($0.id, $0) })
     }
 }
 
@@ -183,7 +183,7 @@ struct MockJuneAPI: JuneAPI {
         await pause()
         return TodayResponse(
             date: Self.todayKey,
-            greeting: "Good morning.",
+            greeting: Greeting.text(),
             summary: "a few things worth your time",
             cards: MockState.shared.allCards())
     }
@@ -326,6 +326,24 @@ struct MockJuneAPI: JuneAPI {
                 if let thread, thread != "main" {
                     MockThreadsState.shared.keep(Message(id: mine, role: .you, text: text, createdAt: .now, memory: [], tools: [],
                                                          skills: [], model: nil, thread: thread), in: thread)
+                }
+                // The model cannot answer after the server took the message (`[boom]`), or the stream drops before it opens
+                // (`[drop]`), for tests.
+                if text.hasPrefix("[boom]") {
+                    continuation.yield(.accepted)
+                    continuation.yield(.error(code: "unavailable", message: "Could not reach the model on the GPU box."))
+                    continuation.finish()
+                    return
+                }
+                if text.hasPrefix("[drop]") {
+                    continuation.finish(throwing: URLError(.networkConnectionLost))
+                    return
+                }
+                // A reply that stops in the middle, as when the server is stopped (`[cutoff]`, for tests).
+                if text.hasPrefix("[cutoff]") {
+                    continuation.yield(.delta("Taking my time with this one. First I look at"))
+                    continuation.finish()
+                    return
                 }
                 let lower = text.lowercased()
                 let searching = lower.contains("search the web")

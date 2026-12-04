@@ -21,6 +21,7 @@ from collections import Counter
 
 from . import clock
 from .activity import RECAP_AT
+from .importer import PLACED
 from .places import MOST_PLACES, observe
 from .voice import check
 from .notes_service import meeting_id
@@ -45,6 +46,7 @@ CARD_LIMIT = 8
 SOON = dt.timedelta(hours=3)
 BIRTHDAYS_AHEAD = 7
 MOST_REMINDER_CARDS = 3
+RESTART_SEEN = "act_restart_seen"  # "Got it" on a card about a step a restart cut off (a `server` action)
 REMINDER_DONE = "act_reminder_done"  # the "Done" action on a reminder card (a `server` action)
 
 
@@ -62,7 +64,10 @@ def _when(item: dict) -> dt.datetime | None:
         return None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=dt.timezone.utc)
-    return moment.astimezone(clock.now().tzinfo).replace(microsecond=0)
+    try:
+        return moment.astimezone(clock.now().tzinfo).replace(microsecond=0)
+    except (OverflowError, ValueError):
+        return None  # a date at the edge of what a date can hold, in this zone: it can't be shown, so it is left out, and the rest still shows
 
 
 def _hhmm(moment: dt.datetime) -> str:
@@ -93,16 +98,27 @@ class Life:
     def __init__(self, state) -> None:
         self.state = state
         self._writing: set[dt.date] = set()  # days whose line the model is writing now
+        self._places_kept: tuple[tuple, list[Place]] | None = None  # what ``places`` worked out, and what it was worked out from
+        self._dated_kept: dict[str, tuple[tuple, list[tuple[dt.datetime, dict]]]] = {}  # the same, for ``_dated``
 
     # --- what June has ---
 
     def _dated(self, source: str) -> list[tuple[dt.datetime, dict]]:
+        """The source's items that have a time, with it in the Mac's own zone, earliest first. Worked out once and kept
+        until the file changes (or the zone's offset does, in a change of summer time): it is shared, so never change it."""
+        importer = self.state.importer
+        source_now = (importer.stamp(source), clock.now().tzinfo)
+        kept = self._dated_kept.get(source)
+        if kept is not None and kept[0] == source_now:
+            return kept[1]
         found = []
-        for item in self.state.importer.items(source).values():
+        for item in importer.view(source).values():
             moment = _when(item)
             if moment is not None:
                 found.append((moment, item))
-        return sorted(found, key=lambda pair: pair[0])
+        found.sort(key=lambda pair: pair[0])
+        self._dated_kept[source] = (source_now, found)
+        return found
 
     def _events_on(self, day: dt.date) -> list[tuple[dt.datetime, dict]]:
         return [(m, item) for m, item in self._dated("calendar") if m.date() == day]
@@ -144,6 +160,7 @@ class Life:
         live = list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
         cards += [c for c in live if not (c.stream and c.stream.kept)]
         cards += self._waiting_cards()
+        cards += self._restart_cards()
         cards += self.state.connectors.cards()  # an app or service June suggests connecting
         cards += self._recap_cards(now)
         cards += self._next_event_card(now)
@@ -189,6 +206,16 @@ class Life:
                 if (card := self.state.stream.decorate(card, "follow_up", [said])) is not None:
                     owed_cards.append(card)
         return cards + self.state.stream.admit(owed_cards)  # follow-ups come at the stream's pace
+
+    def _restart_cards(self) -> list[Card]:
+        """An approved step a restart cut off stays on Today until it is closed: it may or may not have happened."""
+        return [
+            self._card(
+                f"restarted:{p.id}", kind="other", tag="Did not finish", pebble="clay", title=p.title, body=p.result,
+                proposal_id=p.id, actions=[Action(id=RESTART_SEEN, label="Got it", kind="server", target=p.id)],
+            )
+            for p in self.state.proposals.unfinished_by_restart()
+        ]
 
     def _card(self, key: str, **fields) -> Card:
         fields.setdefault("actions", [])
@@ -348,7 +375,7 @@ class Life:
 
     def _birthday_cards(self, now: dt.datetime) -> list[Card]:
         cards = []
-        for item in self.state.importer.items("contacts").values():
+        for item in self.state.importer.view("contacts").values():
             raw = str((item.get("data") or {}).get("birthday") or "")
             month_day = raw[-5:]
             try:
@@ -442,8 +469,18 @@ class Life:
             for fact in page.facts:
                 if fact.date == day and fact.source is not None and fact.source.kind == "chat":
                     if claude_chats is None or fact.source.id in claude_chats:
-                        entries.append(DayEntry(time="23:59", text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
+                        entries.append(DayEntry(time=self._noted_at(fact), text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
         return sorted(entries, key=lambda entry: entry.time)
+
+    def _noted_at(self, fact) -> str:
+        """When a fact from chat was noted: the time its source was kept (``index.remember_source``), on the clock of the
+        day page. A fact from before that time was kept stays at the end of its day."""
+        at = self.state.mine.index.source_time(fact.source.id)
+        try:
+            moment = dt.datetime.fromisoformat(at).astimezone(clock.now().tzinfo) if at else None
+        except ValueError:
+            moment = None
+        return _hhmm(moment) if moment is not None and moment.date() == fact.date else "23:59"
 
     def day_page(self, day: dt.date) -> DayPage:
         now = clock.now()
@@ -536,9 +573,16 @@ class Life:
 
         A place stands at the spot (the phone's coordinates, rounded to three decimals) most of its photos and
         visits share. One without a spot isn't listed. Newest first. Coordinates are read here and nowhere
-        else: they are not in any page, card or prompt (``brain.shielded``)."""
+        else: they are not in any page, card or prompt (``brain.shielded``).
+
+        Worked out once: the answer is kept until the pages or the imported photos and visits change."""
+        importer, store = self.state.importer, self.state.mine.store
+        source = (store.version, *(importer.stamp(name) for name in PLACED))
+        kept = self._places_kept
+        if kept is not None and kept[0] == source:
+            return [place.model_copy() for place in kept[1]]
         places = []
-        for here in observe(self.state.importer, self.state.mine.store).values():
+        for here in observe(importer, store).values():
             if here.spot is None:
                 continue
             lat, lon = here.spot
@@ -553,7 +597,9 @@ class Life:
                     page_id=here.page.id,
                 )
             )
-        return sorted(places, key=lambda place: (-place.last_seen.timestamp(), place.name))[:MOST_PLACES]
+        found = sorted(places, key=lambda place: (-place.last_seen.timestamp(), place.name))[:MOST_PLACES]
+        self._places_kept = (source, found)
+        return [place.model_copy() for place in found]
 
 
     # --- June's line for a day ---
@@ -616,7 +662,7 @@ class Life:
                 "content": (
                     f"Write your line for the day page of {clock.weekday(day)}, {day:%B} {day.day}. "
                     "It's written, not texted: normal case, one sentence under 14 words, no list, no emoji, "
-                    "no names of the days or dates. Use only these entries:\n" + listing
+                    "no names of the days or dates. They read it, so call them \"you\". Use only these entries:\n" + listing
                 ),
             },
         ]

@@ -43,6 +43,7 @@ A command line comes with it: ``python -m june_server.sentinel status|tail|verif
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
@@ -62,6 +63,7 @@ from urllib.parse import urlsplit
 
 from . import clock
 from .redact import redact
+from .saving import NotSaved, Saver
 
 try:  # one writer at a time across processes, where the system can lock a file
     import fcntl
@@ -73,6 +75,7 @@ log = logging.getLogger("june.sentinel")
 Verdict = Literal["allow", "ask", "deny"]
 ORDER: dict[str, int] = {"allow": 0, "ask": 1, "deny": 2}
 GENESIS = "0" * 64
+LOG_GONE = "the log file is gone: put it back, or restart June to start a new one"
 HOUR, DAY = 3600, 86400
 MOST_TARGET, MOST_DETAIL, MOST_RESULT = 300, 600, 300
 
@@ -316,6 +319,13 @@ def clean_target(value: Any) -> str:
     return clean_text(text, MOST_TARGET)
 
 
+def _why(problem: BaseException) -> str:
+    """Why a file couldn't be used, in a few plain words ("Permission denied"), never with its path."""
+    cause = problem.__cause__ if isinstance(problem, AuditError) and problem.__cause__ is not None else problem
+    said = getattr(cause, "strerror", None) or ("" if isinstance(cause, AuditError) else str(cause))
+    return clean_text(said, 80) or "it can't be written"
+
+
 POLICY_KEYS = {"paused", "profile", "verdicts", "rules", "limits", "daily_spending_cap", "per_purchase_cap", "just_do_it_cap"}
 
 
@@ -371,8 +381,12 @@ class Sentinel:
         self._spent: list[tuple[str, Decimal]] = []  # (day, amount) committed today
         self._holding: list[Decimal] = []  # amounts that passed ``recheck(hold=True)`` and are being spent now
         self._audit_error = ""
+        self._audit_why = ""  # the same, in a few plain words for the owner
+        self._log_trouble = ""  # why the last write to the log failed, until one works (``log_problem``)
         self._pending_repair = False
         self._mark: tuple[tuple[int, int] | None, dict | None] = (None, None)  # the pause file as last read
+        self.saver = Saver(self.data_dir)  # saving.py: the server gives every store the same one
+        self._held: dict | None = None  # a pause that is in effect but could not be written yet
         self._load_policy(force=True)
         self._start_audit()
 
@@ -528,9 +542,10 @@ class Sentinel:
             info = self.pause_path.stat()
         except FileNotFoundError:
             self._mark = (None, None)
-            return self._policy.paused
+            return self._held or self._policy.paused  # a pause that couldn't be written yet is a pause
         except OSError as problem:  # cannot even look: stay paused
             return {"since": "", "by": "sentinel", "reason": f"The pause file cannot be checked ({problem.__class__.__name__})"}
+        self._held = None  # written now: the file says it, and a `june resume` that removes it is heard
         seen = (info.st_mtime_ns, info.st_size)
         if self._mark[0] != seen:
             try:
@@ -551,19 +566,20 @@ class Sentinel:
         """June stops acting. Reading still works. Lasts until ``resume``, across restarts.
 
         Kept in its own file, so it works, and is still there after a repair, when the policy file
-        cannot be read."""
+        cannot be read. A pause takes power away, so it is in effect first and written second (saving.py): when it
+        can't be written yet it holds all the same, ``NotSaved`` says so (a restart would undo it), and the writing
+        is tried again until it works."""
         with self._lock:
             mark = {"since": self._now().isoformat(), "by": clean_text(by, 60), "reason": clean_text(reason, 200)}
+            self._held = mark
+            unsaved: NotSaved | None = None
             try:
-                self.data_dir.mkdir(parents=True, exist_ok=True)
-                scratch = self.pause_path.with_suffix(".tmp")
-                descriptor = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(descriptor, "w") as handle:
-                    handle.write(json.dumps(mark, indent=2, sort_keys=True) + "\n")
-                scratch.replace(self.pause_path)
-            except OSError as problem:
-                raise ValueError(f"Could not save the pause ({problem.__class__.__name__}). Check the data folder.") from None
+                self.saver.write(self.pause_path, json.dumps(mark, indent=2, sort_keys=True) + "\n", takes=True)
+            except NotSaved as problem:
+                unsaved = problem
             self._append({"ev": "admin", "kind": "pause", "detail": clean_text(reason, MOST_DETAIL), "by": clean_text(by, 60)})
+            if unsaved is not None:
+                raise unsaved
 
     def resume(self, by: str = "owner") -> None:
         with self._lock:
@@ -573,6 +589,8 @@ class Sentinel:
                 self.pause_path.unlink(missing_ok=True)
             except OSError as problem:
                 raise ValueError(f"Could not lift the pause ({problem.__class__.__name__}). Delete {self.pause_path.name} yourself.") from None
+            self._held = None  # lifted: and a pause still waiting to be written is not wanted any more
+            self.saver.cancel(self.pause_path)
             self._append({"ev": "admin", "kind": "resume", "by": clean_text(by, 60)})
 
     def file_says(self, kind: str) -> Verdict | None:
@@ -706,6 +724,8 @@ class Sentinel:
             verdict, rule, switched_off = "deny", "setting", "Sending mail is switched off"
         if kind == "mcp.trusted" and self.autonomy is not None and self.autonomy.choice_for("mcp.call") == "deny":
             verdict, rule = "deny", "setting"  # Never for Use connected services stops a tool the config trusts too
+        if kind in ("command.safe", "command.workspace") and self.autonomy is not None and self.autonomy.choice_for("command.run") == "deny":
+            verdict, rule = "deny", "setting"  # Never for Run commands means no command at all: the read-only ones too
         if ORDER[verdict] < ORDER[spec.floor]:
             verdict, rule = spec.floor, "floor"
         reason = {"default": "", "unknown": "June does not know this kind of action", "setting": "Your settings say so", "policy": "Your settings say so", "rule": "A rule of yours says so", "floor": "This always needs your OK"}[rule]
@@ -870,7 +890,7 @@ class Sentinel:
         while window and window[0] <= now - per:
             window.popleft()
         if len(window) >= most:
-            return f"Too many {kind} actions ({most} in {_span_words(per)}). Try later."
+            return f"Too many {LIMIT_WORDS.get(kind, 'actions of that kind')} ({most} in {_span_words(per)}). Try later."
         window.append(now)
         return ""
 
@@ -1027,13 +1047,56 @@ class Sentinel:
         self.record(kind, target, "ok", ref=decision.id, approval=approval, spent=cost if KINDS.get(decision.kind, UNKNOWN).spends else None)
         return Guarded(decision, ran=True, value=value, approval=approval)
 
-    def admin(self, kind: str, target: str = "", detail: str = "", by: str = "owner") -> None:
-        """An ``admin`` line in the log: a grant made or ended, say. Never raises."""
+    def admin(self, kind: str, target: str = "", detail: str = "", by: str = "owner", device: str = "") -> None:
+        """An ``admin`` line in the log: a grant made or ended, a device added or removed, say. ``device`` is the id of
+        the device that did it, when one did (``by`` is only the name it was given). Never raises."""
         entry: dict[str, Any] = {"ev": "admin", "kind": clean_text(kind, 40), "by": clean_text(by, 60)}
+        if device:
+            entry["device"] = clean_text(device, 60)
         if target:
             entry["target"] = clean_target(target)
         if detail:
             entry["detail"] = clean_text(detail, MOST_DETAIL)
+        with self._lock:
+            try:
+                self._append(entry)
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
+
+    def approval(
+        self, kind: str, target: str, result: str, *, proposal: str, device: str = "", by: str = "", signed_with: str = "",
+    ) -> None:
+        """An ``approval`` line: you said yes or no to a proposal (``result`` is ``approved`` or ``denied``), on which
+        device (its id, and the name you gave it) and with which key (``tap``, ``auth`` or ``none``). Written when the
+        answer is taken, before what was approved starts. Never raises: the action that follows writes its own line first,
+        and does not run when the log can't be written."""
+        entry: dict[str, Any] = {"ev": "approval", "kind": kind_name(kind), "target": clean_target(target), "result": clean_text(result, 20)}
+        entry["approval"] = clean_text(proposal, 60)
+        if device:
+            entry["device"] = clean_text(device, 60)
+        if by:
+            entry["by"] = clean_text(by, 60)
+        if signed_with:
+            entry["signed_with"] = clean_text(signed_with, 20)
+        with self._lock:
+            try:
+                self._append(entry)
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
+
+    def refused(self, kind: str, target: str, reason: str, *, rule: str, detail: str = "", source: str = "", trigger: str = "you") -> None:
+        """A ``check`` line for something turned away before the policy was asked (a request out of a room to a private
+        address): verdict ``deny``, with the ``rule`` and the ``reason``. It counts against no limit. Never raises."""
+        entry: dict[str, Any] = {
+            "ev": "check", "kind": kind_name(kind), "target": clean_target(target), "verdict": "deny", "rule": clean_text(rule, 20),
+            "reason": clean_text(reason, 200),
+        }
+        if detail:
+            entry["detail"] = clean_text(detail, MOST_DETAIL)
+        if source:
+            entry["source"] = clean_text(source, 60)
+        if trigger and trigger != "you":
+            entry["trigger"] = clean_text(trigger, 20)
         with self._lock:
             try:
                 self._append(entry)
@@ -1074,6 +1137,7 @@ class Sentinel:
                     self._append({"ev": "admin", "kind": "audit_repaired", "detail": "the log ended in half a line, which was removed"})
             except (OSError, AuditError) as problem:
                 self._audit_error = str(problem)
+                self._audit_why = _why(problem)
                 log.warning("cannot open the audit log: %s", problem)
             self._rebuild_spent()
 
@@ -1132,9 +1196,27 @@ class Sentinel:
                 continue
 
     def _append(self, entry: dict[str, Any]) -> int:
-        """Add one line to the log, chained to the one before. Returns its sequence number."""
+        """Add one line to the log, chained to the one before. Returns its sequence number. Remembers whether it
+        worked, for ``log_problem``."""
+        try:
+            seq = self._write(entry)
+        except AuditError as problem:
+            self._log_trouble = _why(problem)
+            raise
+        self._log_trouble = ""
+        return seq
+
+    def _log_gone(self) -> bool:
+        """Whether the log had lines when this server last looked and the file is not there now: someone deleted or moved it.
+        Writing would start a new chain out of sight (``verify`` of the new file would say all is well), so June stops and
+        says so instead. A server that starts with no file has no lines to lose: that is a new log, not a gone one."""
+        return self._head[2] > 0 and not self.audit_path.exists()
+
+    def _write(self, entry: dict[str, Any]) -> int:
         if self._audit_error:
             raise AuditError(self._audit_error)
+        if self._log_gone():
+            raise AuditError("the log file is gone") from FileNotFoundError(errno.ENOENT, LOG_GONE)
         entry = {**entry, "ts": self._now().isoformat()}
         try:
             fd = os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
@@ -1172,6 +1254,45 @@ class Sentinel:
         """The last ``count`` entries, newest last."""
         return read_tail(self.audit_path, count)
 
+    def _log_why(self) -> str:
+        """Why the log can't be written, as far as is known now, or "". Looks at nothing."""
+        if self._audit_error:  # it never opened: nothing is written until June starts again
+            return f"{self._audit_why or 'it could not be opened'}, and it needs a restart once that is fixed"
+        return self._log_trouble
+
+    def log_problem(self) -> str:
+        """Why June can't write her log right now, in a few plain words, or "" when she can.
+
+        Looks whether the file can be opened for adding a line, and writes nothing. Only after a write failed does it
+        write, one ``admin`` line, because only a write shows that the log works again (a full disk opens fine)."""
+        with self._lock:
+            if self._audit_error:
+                return self._log_why()
+            if self._log_gone():  # looking must not bring it back empty and quiet
+                self._log_trouble = LOG_GONE
+                return self._log_trouble
+            try:
+                os.close(os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
+            except OSError as problem:
+                self._log_trouble = _why(problem)
+                return self._log_trouble
+            if self._log_trouble:
+                try:
+                    self._append({"ev": "admin", "kind": "log_back", "detail": "the log can be written again", "by": "June"})
+                except AuditError:
+                    pass  # ``_append`` kept why
+            return self._log_trouble
+
+    def trouble(self) -> str:
+        """What stops June for a reason of her own, in words for the owner, or "": a policy file she can't read, or a log
+        she can't write. A pause the owner asked for is not one of these. Looks at the log (``log_problem``)."""
+        with self._lock:
+            self._load_policy()
+            if self._policy.broken:
+                return "June's policy file can't be read"
+            why = self.log_problem()
+            return f"June can't write her log ({why})" if why else ""
+
     def summary(self) -> dict[str, Any]:
         """For a status screen: paused or not, today's spending, and the log's last line."""
         with self._lock:
@@ -1189,7 +1310,9 @@ class Sentinel:
                 "just_do_it_cap": str(just_do_it) if (just_do_it := self.caps_if()["just_do_it"]) is not None else None,
                 "audit_entries": self._head[0],
                 "audit_last_hash": self._head[1],
+                "save_problem": self.saver.problem or None,  # a change that couldn't be written, or no room left (saving.py)
                 "policy_problem": self._policy.broken or None,
+                "log_problem": self._log_why() or None,  # as far as is known: ``log_problem()`` looks
             }
 
 
@@ -1211,6 +1334,23 @@ def read_tail(path: Path, count: int = 50) -> list[dict[str, Any]]:
         except ValueError:
             continue
     return out[-count:]
+
+
+# What a kind's limit counts, in the words June may pass on to the owner (never the kind's own name: browser.checkout).
+LIMIT_WORDS = {
+    "command.run": "commands", "command.workspace": "commands that change the workspace", "file.write": "file writes",
+    "skill.write": "skill changes", "memory.write": "notes in memory", "pinned.write": "changes to your profile",
+    "job.create": "new jobs", "job.change": "job changes", "job.cancel": "job cancellations", "draft.write": "drafts",
+    "reminders.add": "reminders added", "reminders.done": "reminders ticked off", "reminder.write": "reminders",
+    "push.send": "notifications", "model.background": "background model calls", "net.fetch": "web requests",
+    "browser.navigate": "pages opened", "browser.click": "clicks", "browser.search": "searches", "browser.type": "texts typed",
+    "browser.submit": "forms sent", "browser.download": "downloads", "browser.signin": "sign-ins", "browser.checkout": "purchases",
+    "purchase": "purchases", "payment": "payments", "research.run": "research runs", "mail.send": "emails sent",
+    "message.send": "messages sent", "calendar.write": "calendar changes", "mail.file": "mails filed", "mail.draft": "mail drafts",
+    "app.write": "app changes", "app.remove": "app removals", "app.suggest": "app suggestions", "mcp.call": "tool calls",
+    "mcp.trusted": "tool calls", "mcp.signin": "connector sign-ins", "secret.read": "secrets read", "app.change": "changes by apps",
+    "app.spend": "app purchases", "app.install": "app installs", "app.link": "app links",
+}  # fmt: skip
 
 
 def _span_words(seconds: int) -> str:
@@ -1255,7 +1395,7 @@ def verify_file(path: Path) -> Verification:
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
-    from .config import load_settings
+    from .config import load_or_exit
 
     parser = argparse.ArgumentParser(prog="python -m june_server.sentinel", description="June's Sentinel: policy, pause and audit log.")
     parser.add_argument("--config", type=Path, help="the config file (default: the usual one)")
@@ -1275,7 +1415,7 @@ def main(argv: list[str] | None = None) -> int:
     profile.add_argument("name", choices=list(PROFILES))
     args = parser.parse_args(argv)
 
-    settings = load_settings(args.config)
+    settings = load_or_exit(args.config, "june sentinel")
     data_dir = args.data or settings.server.data_dir
     # Looking never changes anything: `verify` and `tail` do not even open the log for writing, and
     # `status` leaves a half-written last line alone (a server that starts repairs it and says so).
@@ -1303,7 +1443,11 @@ def _run(args, sentinel: Sentinel) -> int:
     if args.command == "status":
         print(json.dumps(sentinel.summary(), indent=2))
     elif args.command == "pause":
-        sentinel.pause(" ".join(args.reason), by="terminal")
+        try:
+            sentinel.pause(" ".join(args.reason), by="terminal")
+        except NotSaved as problem:  # this is not the server: nothing is paused until the file is written
+            print(f"June is NOT paused. The pause could not be saved ({problem.why}). Free some space or fix the data folder, then run it again.", file=sys.stderr)
+            return 2
         print("June is paused. Reading still works. `resume` undoes it.")
     elif args.command == "resume":
         sentinel.resume(by="terminal")
