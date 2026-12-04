@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.12** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.13** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`: add an entry under "Next version" in the list of changes at the end, and leave this number alone. It is set at each release.
 
 ## Basics
 
@@ -46,7 +46,7 @@ What an action's `target` means, by `kind`:
 | POST | `/pair` | `{ "code": "123456", "device_name": "iPhone", "scope": "app|mcp|read"?, "keys": DeviceKeys?, "client": "ios|web"? }` (code shown by the server; no auth) | `{ "token": "…", "device_id": "dev_…", "scope": "app", "can_approve": true, "proposal_id": "prop_…"?, "waiting": true? }` (a device that waits gets `waiting: true` and no `proposal_id`) |
 | GET | `/pair` | (auth: the calling token) | `PairStatus`: this device's own status, and the only route a device that waits may use (see Waiting for approval; new in the next contract version) |
 | DELETE | `/pair` | (auth: the token to revoke) | `204`. The token stops working at once. The app calls this from "Forget this phone" before deleting its own copy |
-| GET | `/status` | | `{ "version", "contract": "0.12"?, "brain": { "where": "local|cloud", "model" }, "machines": [Machine], "models": [Model] }` (both types in The box) |
+| GET | `/status` | | `{ "version", "contract": "0.13"?, "brain": { "where": "local|cloud", "model" }, "machines": [Machine], "models": [Model] }` (both types in The box) |
 
 `version` is the server's own version. `contract` (new in 0.10) is the version of this document it follows. It doesn't promise that every route in that version is built yet: a route the server doesn't serve answers `404`, and the app treats that as "not on this server" and hides that feature (see Moving to 0.11). `client` (new in 0.11) is `ios` unless the body says otherwise; a browser pairs with `web` and gets a cookie instead of a `token` (see Web client).
 
@@ -1544,7 +1544,9 @@ Research is June looking something up on the open web, apart from everything els
 
 ## Changes
 
-### Next version (the number is set when this merges)
+### Next version (the number is set at the release)
+
+### 0.13
 
 A "don't ask again" waits for your OK.
 

@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.12"
+VERSION = "0.13"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
