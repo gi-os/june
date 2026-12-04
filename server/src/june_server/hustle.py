@@ -274,6 +274,12 @@ class Watch:
 
     # --- facts need sources ---
 
+    def may_ask_again(self) -> bool:
+        """Whether this round's answer could be sent back for a second round (a question for facts, with nothing looked up
+        yet). Its words are held from the stream until the check has passed, so the owner never watches one answer typed and
+        then another after it."""
+        return not (self._looked_again or self.used or self.recalled) and asks_for_facts(self.text)
+
     def unchecked(self, draft: str, prompt: list[dict]) -> bool:
         """A factual answer with nothing looked up: once a turn, ask for it again with "look it up first" (added to
         ``prompt``) and say so. False when it rests on something, isn't a fact, or was already asked again."""
@@ -301,7 +307,7 @@ class Watch:
         elif name == "read_message":
             thread = str(args.get("id", "")).strip()
             title = line.summary.removeprefix("read ") if line else ""
-            kind = "mail" if thread.startswith("mail_") else "message"
+            kind = "mail" if thread.startswith(("mail_", "work_")) else "message"
             source = SourceRef(kind=kind, id=_source_id(kind, thread), title=_title(title, "A conversation"), at=now)
         elif name == "calendar":
             span = " to ".join(str(args.get(key)) for key in ("from", "to") if args.get(key))

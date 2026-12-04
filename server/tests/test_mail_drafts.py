@@ -138,7 +138,7 @@ def test_each_save_is_in_the_audit_log_as_mail_draft(server, phone):
 
 
 def draft_and_save(client, state_, turn=None, **more):
-    return line_of(client, state_, "draft", turn, kind="email", to=["Dana Reyes"], subject="Lease", text="Hi Dana, signed and attached.", save_to_mail=True, **more)
+    return line_of(client, state_, "draft", turn, kind="email", to=[DANA], subject="Lease", text="Hi Dana, signed and attached.", save_to_mail=True, **more)
 
 
 def test_june_saves_her_draft_in_the_drafts_folder_when_the_group_is_just_do_it(home):
@@ -188,7 +188,7 @@ def test_a_cloud_model_has_no_mail_to_quote_while_mail_stays_home_and_its_saved_
     assert "mail" in turn["withheld"]
     seen = use(on_claude, june, "search_messages", turn, query="lease")
     assert "Lease renewal" not in seen and "renews on January" not in seen
-    said, *_ = line_of(on_claude, june, "draft", turn, kind="email", to=["Dana Reyes"], subject="Lease", text="Hi Dana, I'll reply properly tomorrow.", save_to_mail=True)
+    said, *_ = line_of(on_claude, june, "draft", turn, kind="email", to=[DANA], subject="Lease", text="Hi Dana, I'll reply properly tomorrow.", save_to_mail=True)
     assert "Saved in their Drafts folder" in said
     assert [f["text"] for f in box.filed] == ["Hi Dana, I'll reply properly tomorrow."]
 
@@ -423,5 +423,6 @@ def test_undo_of_a_copy_the_owner_edited_says_so_and_lets_go_of_it(server, phone
     draft_id = an_email(server)
     phone.post(f"/v1/drafts/{draft_id}/save")
     mailbox(server).edited.update(mailbox(server).inside)
-    undone = ok(phone.delete(f"/v1/drafts/{draft_id}/save"), contract.DRAFT)
-    assert "saved" not in undone and len(mailbox(server).inside) == 1  # June left their version where it is
+    said = fails(phone.delete(f"/v1/drafts/{draft_id}/save"), 409, "conflict")  # an answer that reads as done would have them think it was removed
+    assert "You changed it in your mail app, so June left it there" in said["error"]["message"]
+    assert "saved" not in phone.get(f"/v1/drafts/{draft_id}").json() and len(mailbox(server).inside) == 1  # June left their version where it is

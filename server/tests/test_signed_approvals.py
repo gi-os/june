@@ -186,10 +186,10 @@ def test_a_new_install_whose_first_app_signs_is_signed_only_from_its_first_pairi
 def test_a_first_phone_that_signs_isnt_paired_if_signed_only_cant_be_saved(server, monkeypatch):
     """Signed only must never be on now and off after a restart: if signing.json can't be written, the pairing fails
     and nothing changes."""
-    def full_disk(path, text):
+    def full_disk(path, text, mode=0o600):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(signing, "write_private", full_disk)
+    monkeypatch.setattr("june_server.saving.put", full_disk)  # every write the saver makes fails
     phone = Phone()
     body = {"code": PAIR_CODE, "device_name": "iPhone", "keys": phone.keys()}
     fails(server.post("/v1/pair", json=body), 503, "unavailable")
@@ -786,6 +786,58 @@ def test_an_approval_with_a_grant_makes_one_in_the_grants_store(settings):
         assert command["intent"]["kind"] == "command.run" and command["grant_options"] == ["once"]
         fails(phone.approve(command["id"], grant="task"), 422, "invalid_request")
         assert store.active() == []
+
+
+def test_removing_the_phone_that_signed_a_grant_ends_it_and_the_same_action_asks_again(settings):
+    """The real order: a second phone that signs approves with an ``until`` grant (the real route, a signed approval), the
+    owner's phone removes that phone, the grant is no longer listed and no longer covers the next one."""
+    settings.server.data_dir.mkdir(parents=True, exist_ok=True)
+    (settings.server.data_dir / "sentinel.json").write_text(json.dumps({"just_do_it_cap": "40"}))  # grants may spend
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as server:
+        owner = pair(server, "iPhone", Phone())
+        second = pair(server, "iPad", Phone())
+        ok(owner.approve(second.paired["proposal_id"]), contract.PROPOSAL)  # let in: it signs now
+        store = server.app.state.june.grants
+        until = (clock.now() + dt.timedelta(days=2)).replace(microsecond=0).isoformat()
+        seen = second.proposal("prop_latte")
+        ok(second.approve("prop_latte", grant="until", grant_until=until, grant_cap="20.00"), contract.PROPOSAL)
+        [made] = store.active()
+        assert made.device_id == second.id and made.signed_with == "auth"
+        assert [grant["id"] for grant in owner.get("/v1/grants").json()] == [made.id]
+        assert store.covering(made.kind, made.target, cost=seen["intent"].get("amount")) is not None  # it covers the next one
+
+        assert owner.delete(f"/v1/devices/{second.id}").status_code == 204
+
+        assert owner.get("/v1/grants").json() == []
+        assert store.active() == []
+        assert store.covering(made.kind, made.target, cost=seen["intent"].get("amount")) is None  # the next one is a card again
+        assert not store.still(made.id)  # and what was already on its way finds it gone
+
+
+def test_made_by_is_set_by_the_server_never_taken_from_a_request_or_a_stored_proposal(settings):
+    """A grant is marked a device's where the approve route makes it. A body that says otherwise, or a stored proposal that
+    carries the word, cannot make a terminal or job grant: the only code that passes those values runs at the terminal or in
+    a job, and no route reads the field."""
+    settings.server.data_dir.mkdir(parents=True, exist_ok=True)
+    (settings.server.data_dir / "sentinel.json").write_text(json.dumps({"just_do_it_cap": "40"}))
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as server:
+        phone = pair(server, "iPhone", Phone())
+        store = server.app.state.june.grants
+        until = (clock.now() + dt.timedelta(days=2)).replace(microsecond=0).isoformat()
+        # A stored proposal and its saved approval that carry the word: nothing reads it.
+        june = server.app.state.june
+        june.proposals._resume["prop_latte"] = {"made_by": "terminal"}
+        june.proposals._approvals["prop_latte"] = {"made_by": "job"}
+        # A body that carries it: ignored. The grant that comes out is a device's.
+        seen = phone.proposal("prop_latte")
+        grant = {"grant": "until", "grant_until": until, "grant_cap": "20.00"}
+        body = {
+            "decision": "approve", "revision": seen["revision"], "signed_with": "auth",
+            "signature": phone.phone.sign(seen["intent"], key="auth", **grant), **grant, "made_by": "terminal",
+        }
+        answer = phone.post("/v1/proposals/prop_latte", body)
+        assert answer.status_code == 200, answer.text  # the field is ignored, not read
+        assert [made.made_by for made in store.active()] == ["device"]
 
 
 # --- Desk approvals are proposals -----------------------------------------------------------------------------

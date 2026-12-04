@@ -58,7 +58,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from . import clock
-from .brain import ModelError, describe, looks_broken, recall, scheduled, tidy
+from .brain import WRITE_YOU, ModelError, describe, looks_broken, recall, scheduled, tidy, you_in_notes
 from .activity import Undo
 from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
@@ -127,6 +127,7 @@ SOURCE_CATEGORY = {
 ANSWERS = {"Family": "Family.", "Friend": "A friend.", "Coworker": "A coworker."}  # as a summary
 ANSWER_FACTS = {"Family": "Is family", "Friend": "Is a friend", "Coworker": "Is a coworker"}  # as a fact, when the summary is yours
 ASK_CHOICES = ["Family", "Friend", "Coworker", "Someone else"]
+MERGE_CHOICES = ["Yes, the same person", "No, someone else"]
 
 MODEL_DOWN = "couldn't reach the model on the GPU box, so this stopped"
 
@@ -629,6 +630,11 @@ class Worker:
 
     def _cloud(self) -> bool:
         return getattr(self.state.brain, "where", "local") == "cloud"
+
+    def _you(self) -> str:
+        """Who "you" is in the notes a background prompt shows (issue 511)."""
+        you = getattr(self.state.settings, "you", None)
+        return you_in_notes(getattr(you, "name", "") or "")
 
     def _withheld(self) -> set[str]:
         """The privacy categories that must stay home when the brain is a cloud one."""
@@ -1335,12 +1341,14 @@ class Worker:
             if self._tried(key):
                 continue
             if has_yours(keep) or has_yours(drop):
-                self._mark(key)  # your words are yours; June leaves these two alone
+                self._mark(key)  # your words are yours; June leaves these two alone, and asks you if they are one person
+                if asked := self._ask_merge(keep, drop):
+                    return asked
                 continue
             if not (self._page_allowed(keep, withheld) and self._page_allowed(drop, withheld)):
                 continue
             messages = [
-                {"role": "system", "content": "You keep a person's notes. You say whether two pages of them are about the same thing."},
+                {"role": "system", "content": "You keep a person's notes. You say whether two pages of them are about the same thing. " + self._you()},
                 {
                     "role": "user",
                     "content": f"Are these two {keep.kind} pages about the same {keep.kind}? Answer SAME only if the facts make it clear. "
@@ -1357,9 +1365,53 @@ class Worker:
                 return f"no clear answer about {drop.title} and {keep.title}: not merged"
             self._mark(key)
             if said != "same":
+                # "If you're in doubt, answer DIFFERENT": the facts could not settle it, and you know. Two people with names
+                # like these are asked about once.
+                if asked := self._ask_merge(keep, drop):
+                    return asked
                 return f"{drop.title} and {keep.title} are different pages"
             return await asyncio.to_thread(self._do_merge, keep, drop, key, digest)
         return None
+
+    def _ask_merge(self, keep: Page, drop: Page) -> str | None:
+        """Two pages of people whose names fit ("Sam" and "Sam Okafor") that the facts can't settle: ask you once, in Setup's
+        questions, whether they are one person. A yes merges them (it is your word, so even a page of yours is merged); a no
+        leaves them apart for good. One question at a time, as with the one about who someone is."""
+        if keep.kind != "person" or drop.kind != "person":
+            return None
+        key = f"ask_merge:{keep.id}:{drop.id}"
+        onboarding = self.state.onboarding
+        if self._tried(key) or any(question_id not in onboarding.answers for question_id in (self.kept.get("questions") or {})):
+            return None  # asked already, or something else is waiting for you: asked on a later look
+        question_id = f"q_merge_{drop.id}_{keep.id}"
+        question = Question(id=question_id, text=f"Is {drop.title} the same person as {keep.title}?", choices=MERGE_CHOICES)
+        onboarding.ask(question)
+        with self._kept_lock:  # the whole question, so it comes back after a restart
+            self.kept.setdefault("questions", {})[question_id] = {"merge": {"keep": keep.id, "drop": drop.id}, "text": question.text, "choices": question.choices}
+            self._save()
+        self._mark(key)
+        return f"asked whether {drop.title} is {keep.title}"
+
+    def _take_merge_answer(self, kept: dict) -> str | None:
+        """Your answer to "is this the same person?". Yes merges the two pages as you; no leaves them as they are."""
+        pair = kept["merge"]
+        if kept.get("answer") != MERGE_CHOICES[0]:
+            return None
+        store = self.state.mine.store
+        try:
+            keep, drop = store.get(pair["keep"]), store.get(pair["drop"])
+        except NoSuchPage:
+            return None  # one of them is gone already
+        change = f"chg_worker_merge_{secrets.token_hex(4)}"
+        try:
+            _, moved = store.merge(keep.id, drop.id, by="you", change=change, job="worker")
+        except WikiError as problem:
+            log.info("Didn't merge %s into %s: %s", drop.title, keep.title, problem)
+            return None
+        self.state.importer.refile({fact_id: keep.id for fact_id in moved})
+        self._reindex()
+        self._learn(change, "merge", text=f"Merged {drop.title} into {keep.title}, as you said.", keep=keep.id, drop=drop.id, moved=moved)
+        return f"merged {drop.title} into {keep.title}"
 
     def _do_merge(self, keep: Page, drop: Page, key: str, digest: str) -> str | None:
         change = f"chg_worker_merge_{secrets.token_hex(4)}"
@@ -1396,7 +1448,7 @@ class Worker:
                 continue
             facts = self._facts_text(page)
             messages = [
-                {"role": "system", "content": "You keep a person's notes. You write the one-line summary at the top of a page."},
+                {"role": "system", "content": "You keep a person's notes. You write the one-line summary at the top of a page. " + self._you() + " " + WRITE_YOU},
                 {
                     "role": "user",
                     "content": f"Write the summary of the page called {page.title} ({page.kind}). One sentence under 25 words, in plain words. "
@@ -1442,7 +1494,7 @@ class Worker:
             return None
         listing = "\n".join(f"{n}. (on {page.title}) {fact.text}" for n, (page, fact) in enumerate(lines, 1))
         messages = [
-            {"role": "system", "content": "You keep a person's notes. You find people and places that are named in them."},
+            {"role": "system", "content": "You keep a person's notes. You find people and places that are named in them. " + self._you()},
             {
                 "role": "user",
                 "content": "Which people and places are named in these facts but are not the page the fact is on? "
@@ -1527,6 +1579,14 @@ class Worker:
         for question_id, kept in list((self.kept.get("questions") or {}).items()):
             answer = onboarding.answers.get(question_id)
             if answer is None:
+                continue
+            if "merge" in kept:  # "is this the same person?": its own kind of question
+                done = self._take_merge_answer({**kept, "answer": answer})
+                with self._kept_lock:
+                    self.kept["questions"].pop(question_id, None)
+                    self._save()
+                if done:
+                    return done
                 continue
             page_id, said, change = kept["page"], ANSWERS.get(answer), f"chg_worker_noted_{secrets.token_hex(4)}"
             title = None
@@ -1616,7 +1676,7 @@ class Worker:
             {
                 "role": "system",
                 "content": "You help June get ready for someone's day. Your notes are for June to use later, not for them to read. "
-                "Use only what's below. Never make up a time, a name or a detail.",
+                "Use only what's below. Never make up a time, a name or a detail. " + self._you(),
             },
             {
                 "role": "user",
@@ -1717,13 +1777,18 @@ class Worker:
         return None
 
 
-EXTRACT_GUIDE = """You keep a person's notes for them. You are given new items from their phone or accounts. Write down what the items say, nothing more.
+EXTRACT_GUIDE = (
+    """You keep a person's notes for them. You are given new items from their phone or accounts. Write down what the items say, nothing more.
 
 - Use only what the items say. Never guess, and never add what you know from somewhere else.
 - A fact is one short sentence that stands on its own, about one person, place or project. Leave dates out: the fact is dated already.
 - "about" is a name that is written in the items, or one of the pages listed.
 - Make a link only when one item names both pages.
 - If there is nothing worth keeping, answer {"facts": [], "links": []}.
+- """
+    + WRITE_YOU
+    + """
 
 Answer with JSON only, in this shape:
 {"facts": [{"item": 1, "about": "name", "kind": "person or place or project", "fact": "the sentence"}], "links": [{"from": "name", "to": "name"}]}"""
+)

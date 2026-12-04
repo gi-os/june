@@ -9,8 +9,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from . import CONTRACT_VERSION, __version__, connector_page, errors, hardening, pair_page, routes
+from .token_first import TokenBeforeBody
 from .config import Settings, load_settings
 from .connect import Connect
+from .autonomy import AutonomyService
 from .brain_watch import CARD_ID
 from .devices import Devices
 from .probe import Probes
@@ -18,6 +20,7 @@ from .push import Note
 from .redact import install_access_path_only, install_log_redaction
 from .sentinel import Sentinel
 from .state import State
+from .streams import Holds
 from .uploads import Uploads
 from .web import client as web_client
 from .web.sessions import Sessions as WebSessions
@@ -46,7 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     docs = settings.server.docs
     app = FastAPI(
         title="June",
-        summary=f"June's home server. Implements API contract v{CONTRACT_VERSION} with sample data.",
+        summary=f"June's home server. Implements API contract v{CONTRACT_VERSION}" + (" with sample data." if settings.source is None else "."),
         version=__version__,
         lifespan=lifespan,
         docs_url="/docs" if docs else None,
@@ -63,8 +66,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sentinel = Sentinel.from_settings(settings, external_spent=lambda: app.state.june.proposals.spent_today())
     app.state.june = State(settings, app.state.uploads, sentinel=app.state.sentinel)
     app.state.devices.on_revoke = app.state.june.notifier.store.unregister  # unpairing drops the phone's push token
+    app.state.streams = Holds()  # what each device holds open (streams.py)
+
+    def told(name: str, count: int, device_id: str) -> None:
+        """What June Did says which standing OKs ended, since something that used to run quietly will ask again."""
+        if count:
+            app.state.june.activity.record(
+                "removed", f"Removed {name}", detail=f"{count} standing {'OK' if count == 1 else 'OKs'} it gave {'has' if count == 1 else 'have'} ended.",
+                key=f"device-removed:{device_id}",
+            )
+
+    def device_removed(device_id: str, name: str) -> None:
+        """The one place a removed device's holdings end, whichever way it was removed (here, by id, from the terminal,
+        or the phone forgetting itself). A new thing a device can hold is ended here."""
+        app.state.streams.end_device(device_id)  # event streams and sockets
+        app.state.june.meetings.hold_for_device(device_id, name)  # a recording it sent in full waits for the owner (a card)
+        told(name, app.state.june.grants.end_device(device_id), device_id)  # what it approved for more than one action
+        app.state.web_sessions.end_device(device_id)  # a browser's sign-ins
+
+    app.state.devices.on_removed = device_removed
+    # Removed while the server was off (june devices revoke): its grants end now.
+    app.state.june.grants.device_here = lambda device_id: app.state.devices.digest_of(device_id) is not None
+    for stale, count in app.state.june.grants.end_unless(lambda device_id: app.state.devices.digest_of(device_id) is not None).items():
+        told("a device removed earlier", count, stale)
+    # An approval from a removed device that hasn't started doesn't run.
+    app.state.june.proposals.device_here = lambda device_id: app.state.devices.digest_of(device_id) is not None
+    app.state.devices.note = lambda *what: app.state.june.gate.sentinel.admin(*what)  # a new device, one let in, one removed: the gate's log
     app.state.june.notifier.paired = app.state.devices.paired  # and a phone removed some other way is never pushed to
     app.state.june.notifier.digest_of = app.state.devices.digest_of
+    # One way to write a change that matters (saving.py), for each store that writes one: a failed write is a 503 that says so,
+    # never a 200 or a 500, and what took power away is tried again until it is saved.
+    app.state.saver = app.state.june.saver
+    for store in (
+        app.state.sentinel, app.state.sentinel.autonomy, app.state.devices, app.state.devices.moving, app.state.june.privacy,
+        app.state.june.grants, app.state.june.notifier.store,
+    ):
+        if store is not None:
+            store.saver = app.state.saver
+    # The one service for changing how much June does on her own. It keeps the request a looser change waits on, so it is made
+    # here, once, and never by a request: two first requests at the same moment would each make one.
+    if app.state.sentinel.autonomy is not None:
+        app.state.autonomy_service = AutonomyService(
+            app.state.sentinel.autonomy, app.state.sentinel, app.state.devices, app.state.june.proposals, app.state.june.settings,
+        )
     app.state.june.brain_watch.status = app.state.probes  # one story about the model box: the watch's looks feed /status
     app.state.june.brain_watch.on_news = lambda key, title, body: app.state.june.notifier.notify(  # and a push when it is gone or back
         Note(kind="needs_you", key=f"brain:{key}", title=title, body=body, link="june://chat", card_id=CARD_ID)
@@ -79,6 +123,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     errors.install(app)
+    app.add_middleware(TokenBeforeBody)  # the token is judged from the headers, before any of the body is read
     install_access_path_only()  # an access line holds the path, never the query string
     app.include_router(pair_page.router)
     app.include_router(web_client.router)  # the web client's files, at /web/
