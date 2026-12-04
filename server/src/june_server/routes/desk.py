@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Body, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 
 from .. import sse
@@ -37,6 +37,14 @@ async def create_task(body: TaskBody, state: State = Depends(get_state)) -> Task
     if state.real:
         return state.start_task(body.title, agent, body.prompt)
     return state.tasks.create(body.title, agent.id, agent.model)
+
+
+@router.post("/tasks/{task_id}/stop", response_model=Task, **OUT)
+async def stop_task(task_id: str, body: dict = Body(default_factory=dict), state: State = Depends(get_state)) -> Task:
+    """Stop a task before its next step. It ends failed, with a last step that says you stopped it. A task that has
+    already ended is returned as it is."""
+    state.tasks.get(task_id)  # an unknown task is a 404
+    return state.stop_task(task_id)
 
 
 @router.get("/tasks/{task_id}/events", response_class=StreamingResponse, responses=SSE)

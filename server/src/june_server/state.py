@@ -598,6 +598,8 @@ class State:
             self.inbox.start()
         if self.real:
             self._tell_restart()
+        if self.real and self.rooms.on:
+            self._warming = asyncio.create_task(self.rooms.warm())  # the first approved command should not wait for the VM
         self.checkins.start()
         self.cards.start()  # one-time cards: their charges are looked at until each is closed
         self.schedule.start()
@@ -684,6 +686,10 @@ class State:
     async def stop(self) -> None:
         self.close_streams()
         await asyncio.to_thread(stop_commands)  # a command runs in a session of its own: nothing else ends it with the server
+        warming, self._warming = getattr(self, "_warming", None), None
+        if warming is not None:
+            warming.cancel()
+            await asyncio.gather(warming, return_exceptions=True)
         style_job, self._style_job = self._style_job, None
         if style_job is not None:
             style_job.cancel()
@@ -3924,6 +3930,13 @@ class State:
         if self.settings.gpu.base_url and self._local is not None:
             return self._local
         return self.cloud_brain() if self.privacy.settings.cloud == "allowed" else None
+
+    def stop_task(self, task_id: str) -> Task:
+        """The owner stops a Desk task (``POST /tasks/{id}/stop``): an OK it waits for is let go, and it ends as failed."""
+        if self.tasks.get(task_id).task.status not in ("done", "failed"):
+            for proposal in self.proposals.waiting_for_task(task_id):  # a command's OK, or a browser step's
+                self.proposals.expire(proposal.id)
+        return self.tasks.stop_task(task_id).task
 
     def why_not_ready(self, agent: Agent) -> str:
         """Why this agent can't take a task now, in words (``POST /tasks`` says it when it answers 409)."""
