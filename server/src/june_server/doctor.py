@@ -22,7 +22,7 @@ from .autonomy import Autonomy
 from .budgets import KEYS, Budgets
 from .brain_watch import SWITCH_FIX, first_words, switch_note
 from .checks import ANTHROPIC_VERSION, Tools, _kind_of, answer, chromium_installed, claude_answers, healthy, playwright_present
-from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
+from .config import ConfigError, KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
 from .probe import models_at
 from .sentinel import Sentinel
@@ -418,11 +418,17 @@ def run(argv: list[str], tools: Tools | None = None) -> int:
         settings = load_settings(path)
         view = load_view(path)
         settings = dataclasses.replace(settings, server=dataclasses.replace(settings.server, data_dir=view.data_dir))
+    except ConfigError as problem:
+        show(fail("Config", str(problem), f"open {path} and fix what it says"), say)
+        say("1 thing to fix.")
+        return 1
     except (OSError, ValueError, TypeError) as problem:
         show(fail("Config", f"cannot read {path}: {problem}", f"open {path} and fix the line it names"), say)
         say("1 thing to fix.")
         return 1
     show(ok("Config", str(path)), say)
+    for warning in settings.warnings:
+        show(warn("Config", warning, f"fix the spelling in {path}, or take the line out"), say)
 
     problems = 0
     for line in Doctor(view, tools, settings).lines():
