@@ -267,17 +267,20 @@ def test_calendar_and_reminder_titles_no_model_reads_are_filed_plainly(june):
 def test_a_place_from_photos_or_visits_that_says_what_a_visit_is_for_is_left_out(june, caplog):
     caplog.set_level(logging.INFO)
     place = f"Riverside {MARKER} Fertility Clinic"
-    june.importer.take("photos", [photo("zq9", place), photo(2, "Harbor Cafe")])
-    june.importer.take("location", [visit("zq9", place)])
+    june.importer.take("photos", [photo("zq9", place), photo("zq8", "Harbor Cafe")])
+    june.importer.take("location", [visit("zq9", place), visit("zq8", "Harbor Cafe")])
     folder = june.settings.server.data_dir
     assert june.mine.store.find(place) is None and june.mine.store.find("Harbor Cafe") is not None
     assert {path for path in holding(folder) if not path.startswith("import/")} == set()
     counted = lambda: [r for r in caplog.records if "Notes left out today because they stay personal" in r.getMessage()]  # noqa: E731
     assert MARKER not in caplog.text.lower() and len(counted()) == 2  # one for the photo, one for the visit, named nowhere
-    june.importer.take("photos", [photo("zq9", place), photo(2, "Harbor Cafe")])  # the same photos again
+    june.importer.take("photos", [photo("zq9", place), photo("zq8", "Harbor Cafe")])  # the same photos again
     assert len(counted()) == 2 and june.mine.store.find(place) is None  # counted once for each
-    # No file says which photos or visits were left out: their ids are only in the items the phone sent.
-    assert {path for item in ("pzq9", "vzq9") for path in holding(folder, item) if not path.startswith("import/")} == set()
+    # No file says which photos or visits were left out. Outside the items the phone sent, their ids are only where
+    # every new item's id is (the night reader's queue), just like the photo and the visit at the cafe.
+    outside = lambda item: {path for path in holding(folder, item) if not path.startswith("import/")}  # noqa: E731
+    assert outside("pzq9") == outside("pzq8") and outside("vzq9") == outside("vzq8")
+    assert outside("pzq9") | outside("vzq9") <= {"worker/state.json"}
 
 
 def test_a_summary_or_a_day_line_of_this_kind_is_not_kept(june, lm, caplog):
