@@ -231,7 +231,15 @@ def test_accounts_and_modes_are_kept_across_a_restart(real_settings, acme, fake_
 # --- sign-in with a metadata document ---------------------------------------------------------------------------
 
 
-def test_a_service_that_takes_metadata_documents_gets_the_projects_and_signs_in_by_the_app_link(home, acme):
+@pytest.fixture
+def shared_document_served_as_json(monkeypatch):
+    """The project's shared document as it is meant to be: at an address that serves it with a JSON content type."""
+    from june_server import connectors
+
+    monkeypatch.setattr(connectors, "SHARED_CLIENT_SERVED_AS_JSON", True)
+
+
+def test_a_service_that_takes_metadata_documents_gets_the_projects_and_signs_in_by_the_app_link(home, acme, shared_document_served_as_json):
     from june_server.connectors import SHARED_CLIENT_ID, SHARED_REDIRECT
 
     acme.service.documents, acme.service.document_redirects = True, [SHARED_REDIRECT]
@@ -280,7 +288,7 @@ def test_documents_can_be_turned_off(real_settings, acme, fake_model):
         client.__exit__(None, None, None)
 
 
-def test_the_callback_for_the_app_link_knows_its_states(home, acme):
+def test_the_callback_for_the_app_link_knows_its_states(home, acme, shared_document_served_as_json):
     from june_server.connectors import SHARED_REDIRECT
 
     acme.service.documents, acme.service.document_redirects = True, [SHARED_REDIRECT]
@@ -291,7 +299,7 @@ def test_the_callback_for_the_app_link_knows_its_states(home, acme):
     fails(home.post("/v1/oauth/callback", json={"state": query["state"], "code": query["code"]}), 409, "conflict")  # used once
 
 
-def test_an_old_state_is_a_conflict_and_an_error_from_the_service_cancels(home, acme, monkeypatch):
+def test_an_old_state_is_a_conflict_and_an_error_from_the_service_cancels(home, acme, monkeypatch, shared_document_served_as_json):
     import time
 
     from june_server import connectors as module

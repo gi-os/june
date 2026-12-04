@@ -12,6 +12,10 @@ final class GateStore {
     private(set) var available: Bool?
     /// Whether the server lists devices. Separate from the gate: a server can have one and not the other.
     private(set) var devicesAvailable: Bool?
+    /// Whether the server answers `/settings/autonomy`. Separate from the gate: a 0.7.0 server answers autonomy and no gate.
+    private(set) var autonomyAvailable: Bool?
+    /// False once the server answered 404 to pause or resume: the screen leaves those buttons out.
+    private(set) var canPause: Bool?
     private(set) var isLoading = false
     /// What is being changed right now: `pause`, `resume`, a device id or a group id.
     private(set) var working: Set<String> = []
@@ -26,7 +30,7 @@ final class GateStore {
     init(api: any JuneAPI) { resolveAPI = { api } }
 
     func reset() {
-        gate = nil; devices = []; autonomy = nil; available = nil; devicesAvailable = nil; working = []; errorMessage = nil; generation += 1
+        gate = nil; devices = []; autonomy = nil; available = nil; devicesAvailable = nil; autonomyAvailable = nil; canPause = nil; working = []; errorMessage = nil; generation += 1
     }
 
     private func client() throws -> any JuneAPI {
@@ -46,7 +50,8 @@ final class GateStore {
 
     // MARK: Loading
 
-    /// Loads the gate first: a server without one answers 404 and nothing else is asked.
+    /// Loads the gate, the devices and autonomy, each on its own: a server can answer any of them and not the others.
+    /// A gate that fails for another reason (no network, say) stops the rest.
     func load() async {
         let mine = generation
         isLoading = true
@@ -61,9 +66,10 @@ final class GateStore {
         } catch {
             guard mine == generation else { return }
             if Self.isNotFound(error) {
-                // No gate here, but devices may be: ask for them on their own.
+                // No gate here, but devices and autonomy may be: ask for them on their own.
                 available = false
                 await loadDevices()
+                await loadAutonomy()
                 return
             }
             fail(error)
@@ -91,7 +97,10 @@ final class GateStore {
             let value = try await client().autonomy()
             guard mine == generation else { return }
             autonomy = value
-        } catch { if !Self.isNotFound(error) { fail(error) } }
+            autonomyAvailable = true
+        } catch {
+            if Self.isNotFound(error) { if mine == generation { autonomyAvailable = false } } else { fail(error) }
+        }
     }
 
     // MARK: Pause and resume
@@ -103,7 +112,7 @@ final class GateStore {
         do {
             gate = try await client().pauseGate(why: nil)
             errorMessage = nil
-        } catch { fail(error) }
+        } catch { failGateAction(error) }
     }
 
     /// Asks to resume. The gate stays paused until the proposal in the answer is approved, so the sheet opens.
@@ -116,7 +125,12 @@ final class GateStore {
             gate = answer.gate
             errorMessage = nil
             if let proposal = answer.proposal { onProposal?(proposal) }
-        } catch { fail(error) }
+        } catch { failGateAction(error) }
+    }
+
+    /// A server that has the gate but not pause or resume answers 404: the buttons go, and no error is shown.
+    private func failGateAction(_ error: Error) {
+        if Self.isNotFound(error) { canPause = false; errorMessage = nil } else { fail(error) }
     }
 
     // MARK: Devices
@@ -168,14 +182,38 @@ final class GateStore {
 
     /// After a proposal sheet closes: it may have changed the gate or the settings.
     func refreshAfterApproval() async {
-        guard available == true else { return }
+        guard available == true || autonomyAvailable == true else { return }
         async let g: Void = refreshGate()
         async let a: Void = loadAutonomy()
         _ = await (g, a)
     }
 
     private func refreshGate() async {
+        guard available == true else { return }
         if let fresh = try? await client().gate() { gate = fresh }
+    }
+}
+
+/// What Settings offers for the gate, the devices and autonomy, from what the server answered.
+enum GateRows: Equatable {
+    case gate, devices, autonomy
+
+    /// With a gate: one row, and the gate screen holds the rest. Without one (a 0.7.0 server): Devices and Autonomy on
+    /// their own, each only when the server answers it. Nothing when it answers none of them.
+    static func settings(gateAvailable: Bool?, devicesAvailable: Bool?, autonomyAvailable: Bool?) -> [GateRows] {
+        if gateAvailable != false { return [.gate] }
+        var rows: [GateRows] = []
+        if devicesAvailable == true { rows.append(.devices) }
+        if autonomyAvailable == true { rows.append(.autonomy) }
+        return rows
+    }
+
+    static func footer(for rows: [GateRows]) -> String {
+        switch (rows.contains(.devices), rows.contains(.autonomy)) {
+        case (true, true): return "See your devices, and choose what June may do on her own."
+        case (false, true): return "Choose what June may do on her own."
+        default: return "Phones and apps that can use June."
+        }
     }
 }
 

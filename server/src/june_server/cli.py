@@ -14,12 +14,9 @@ from pathlib import Path
 import uvicorn
 
 from . import CONTRACT_VERSION, __version__
-from .app import create_app
 from .config import find_config, load_or_exit, load_settings
-from .devices import DevicesFileError
 from .home import base_folder, resolve_config
-from .probe import Probes
-from .voice import find_soul
+from .limits import LOW, make_room_for_files
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -47,7 +44,7 @@ USAGE = """june: set up and run June, your home AI.
   june serve             run the server in this window
   june check             look at the config and the home machines
   june connections       list the Claude apps signed in to MCP (open lets a new one in, revoke <id> ends one)
-  june memory review     facts from outside that read like an order, to keep or remove
+  june memory review     facts from outside waiting for you, from people you never wrote to or reading like an order
   june places plan       look at the place pages and print counts; apply and undo clean them up (june places --help)
   june app               make, check, run and install app packages (june app --help)
 
@@ -140,6 +137,8 @@ def check(argv: list[str]) -> None:
     git = shutil.which("git")
     line("Git", bool(git), "found" if git else "not installed, and the wiki needs it")
 
+    from .voice import find_soul  # late, like the app: `june --help` and the commands that don't need them don't pay for them
+
     soul = find_soul(settings.server.soul_file)
     found = soul is not None and soul.is_file()
     line("SOUL.md", found, str(soul) if found else "not found: June has no personality to give the models")
@@ -150,6 +149,8 @@ def check(argv: list[str]) -> None:
     else:
         https = public.startswith("https://")
         line("Public URL", https, public if https else f"{public} is not https, and the app only takes https outside the home network")
+
+    from .probe import Probes
 
     probes = Probes(settings)
     if not settings.gpu.base_url:
@@ -282,18 +283,25 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    room = make_room_for_files()  # before the app opens anything: a Mac gives a background service only 256
     settings = dataclasses.replace(load_or_exit(installed_config(args.config), "june-server"), pair_code=args.pair_code)
     host = args.host or settings.server.host
     port = args.port or settings.server.port
+    from .app import create_app  # here, not at the top: the whole app is slow to load, and `june --help` and most commands don't start it
+    from .devices import DevicesFileError
+
     try:
         app = create_app(settings)
     except DevicesFileError as problem:
         raise SystemExit(f"june-server: {problem}") from None
 
-    print(f"June server {__version__} (API contract v{CONTRACT_VERSION}, sample data)")
+    data = ", sample data" if settings.source is None else ""  # a config file means real data, never sample data
+    print(f"June server {__version__} (API contract v{CONTRACT_VERSION}{data})")
     print(f"Config: {settings.source or 'none found, using built-in defaults'}")
     print(f"API: http://{host}:{port}/v1    Docs: http://{host}:{port}/docs")
     print(f"Data: {settings.server.data_dir.absolute()}    (june pair --data-dir ... if it is not where june pair looks)")
+    if room < LOW:
+        print(f"Note: this machine lets June open only {room} files at once, so she can stop answering when it is busy.")
     # The pairing code is never printed here: this output goes to a log when June runs in the background.
     # `june pair` opens pairing and shows the code on its own terminal.
     app.state.devices.tidy()
@@ -309,6 +317,10 @@ def main(argv: list[str] | None = None) -> None:
             print("         server can try to guess it.")
     print(flush=True, end="")
 
+    from .logfile import KEEP, MAX_BYTES, keep_log_small
+
+    if keep_log_small():  # in the background the log is a file: keep it from growing for ever
+        print(f"Log: the file is moved aside at {MAX_BYTES // 2**20} MB, and the last {KEEP} are kept.", flush=True)
     config = uvicorn.Config(app, host=host, port=port, log_config=log_config(), timeout_graceful_shutdown=5)
     Server(config, on_exit=app.state.june.close_streams).run()
 

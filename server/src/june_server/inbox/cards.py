@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import re
 
 from .. import clock
 from ..models import Card, SourceRef
@@ -24,6 +25,9 @@ SOURCE_KIND = {"mail": "mail", "messages": "message"}
 LONGEST_WAIT = dt.timedelta(days=30)  # after this a reply is not worth a card
 SOON = dt.timedelta(days=3)
 MOST_AHEAD = 2
+ORDERS_FOR = dt.timedelta(days=7)  # how long the card about a mail that tried to give June orders stays on Today
+# What an address looks like when it is safe to put on a card: nothing a sender could use to carry words in.
+SAFE_ADDRESS = re.compile(r"^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
 
 
 def _id(*parts: str) -> str:
@@ -75,18 +79,35 @@ def _waiting(thread: Thread, store: InboxStore, now: dt.datetime, wait: dt.timed
     return bool(waiting)
 
 
-def _reply_card(source: str, threads: list[Thread], now: dt.datetime) -> Card | None:
+def _people(source: str, threads: list[Thread], senders: dict[str, str]) -> list[list[Thread]]:
+    """The threads that wait, grouped by who they wait on, the one waited on longest first. In mail a person is an address: one
+    person writes several threads, and one name can be two people. A chat in Messages is a person."""
+    groups: dict[str, list[Thread]] = {}
+    for thread in sorted(threads, key=lambda t: t.last_at):
+        who = senders.get(thread.key, "").casefold() if source == "mail" else ""
+        groups.setdefault(who or thread.key, []).append(thread)
+    return list(groups.values())
+
+
+def _reply_card(source: str, threads: list[Thread], now: dt.datetime, senders: dict[str, str] | None = None) -> Card | None:
     if not threads:
         return None
-    threads = sorted(threads, key=lambda t: t.last_at)  # the one waiting longest first
-    names = [(t.last_sender or "Someone").strip() for t in threads]
-    if len(threads) == 1:
+    people = _people(source, threads, senders or {})
+    names = [(group[-1].last_sender or "Someone").strip() for group in people]
+    if len(people) == 1 and len(people[0]) == 1:
+        only = people[0][0]
         title = f"{names[0]} is waiting on a reply"
-        body = f"{threads[0].title}, {ago(threads[0].last_at, now)}" if source == "mail" and threads[0].title else f"By {'email' if source == 'mail' else 'text'}, {ago(threads[0].last_at, now)}"
+        body = f"{only.title}, {ago(only.last_at, now)}" if source == "mail" and only.title else f"By {'email' if source == 'mail' else 'text'}, {ago(only.last_at, now)}"
+    elif len(people) == 1:
+        title = f"{names[0]} has {len(people[0])} threads waiting"
+        body = "\n".join(f"{t.title or 'No subject'}, {ago(t.last_at, now)}" for t in people[0][:3])
     else:
-        title = f"{names[0]} and {names[1]} are waiting on a reply" if len(threads) == 2 else f"{len(threads)} people are waiting on a reply"
-        body = "\n".join(f"{name}, {ago(t.last_at, now)}" for name, t in list(zip(names, threads))[:3])
-    key = f"reply:{source}:" + ",".join(t.key for t in threads)
+        if len(people) == 2 and names[0].casefold() != names[1].casefold():
+            title = f"{names[0]} and {names[1]} are waiting on a reply"
+        else:
+            title = f"{len(people)} people are waiting on a reply"
+        body = "\n".join(f"{name}, {ago(group[0].last_at, now)}" for name, group in list(zip(names, people))[:3])
+    key = f"reply:{source}:" + ",".join(t.key for t in sorted(threads, key=lambda t: t.last_at))
     return Card(
         id=_id(key, str(now.date())),
         kind="people",
@@ -95,7 +116,39 @@ def _reply_card(source: str, threads: list[Thread], now: dt.datetime) -> Card | 
         title=title,
         body=body,
         actions=[],
-        sources=[_source(t) for t in threads[:3]],
+        sources=[_source(group[0]) for group in people[:3]],
+        created_at=clock.now(),
+    )
+
+
+def _orders_card(store: InboxStore, threads: list[Thread], now: dt.datetime) -> Card | None:
+    """A mail the model that read it says tried to give June orders (``verdict.instructs``). June did none of it: she has no tool
+    while she reads. The card says so and who sent it, by address, and never has an action. None of the mail's words is on it: no
+    subject, no name as sent (a name is whatever its sender wrote), only a yes or a no from the model and the address."""
+    flagged = sorted(
+        (t for t in threads if t.source == "mail" and t.verdict.get("instructs") is True and now - t.last_at <= ORDERS_FOR),
+        key=lambda t: t.last_at, reverse=True,
+    )  # fmt: skip
+    if not flagged:
+        return None
+    addresses = [a if SAFE_ADDRESS.match(a := store.last_sender_address(t.key)) else "" for t in flagged]
+    if len(flagged) == 1:
+        title = f"A mail from {addresses[0]} tried to give June orders" if addresses[0] else "A mail tried to give June orders"
+        body = "June ignored it. Nothing it asked was done."
+    else:
+        title = f"{len(flagged)} mails tried to give June orders"
+        body = "\n".join([*(f"From {a}" for a in addresses[:3] if a), "June ignored them. Nothing they asked was done."])
+    return Card(
+        id=_id("orders", *(t.key for t in flagged)),
+        kind="other",
+        tag="Heads up",
+        pebble="clay",
+        title=title,
+        body=body,
+        actions=[],
+        sources=[
+            SourceRef(kind="mail", id=_source(t).id, title=a or "A mail", at=t.last_at) for t, a in list(zip(flagged, addresses))[:3]
+        ],
         created_at=clock.now(),
     )
 
@@ -197,10 +250,13 @@ def build(store: InboxStore, settings: InboxSettings, now: dt.datetime, sources:
     for source in ("mail", "messages"):
         if source not in sources:
             continue
-        card = _reply_card(source, [t for t in threads if t.source == source and _waiting(t, store, now, wait)], now)
+        waiting = [t for t in threads if t.source == source and _waiting(t, store, now, wait)]
+        card = _reply_card(source, waiting, now, store.last_senders([t.key for t in waiting]) if source == "mail" else {})
         if card:
             cards.append(card)
     cards += [card for _, _, card in _ahead(threads, now)[:MOST_AHEAD]]
+    if "mail" in sources and (warning := _orders_card(store, threads, now)) is not None:
+        cards.insert(0, warning)  # first: it is the one thing here that is about someone trying something
     for card in cards:  # last line of defense: no code or sign-in link on a card
         card.title = redact(card.title)
         card.body = redact(card.body) if card.body else card.body

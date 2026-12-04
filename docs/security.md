@@ -90,7 +90,7 @@ OAuth on the tunnel: registration is open on purpose. Limit it further by allowi
 **Today:** June is an MCP *server* (`/mcp`); the client side is not on `main` yet. Skills are text files June writes herself, scanned for keys and passwords, versioned in git, removable in Learned. They are not code.
 
 **Missing:**
-- The Claude Code device token is a full app token (see [stolen token](#2-a-stolen-phone-or-token)). Scope it.
+- A Claude Code paired the old way, as an app device with no keys, is still a full app token (see [stolen token](#2-a-stolen-phone-or-token)) until signed only is on. One paired with `"scope":"mcp"` (see [mcp.md](mcp.md)) reaches only `/mcp` and cannot approve.
 - MCP reads from a server in `[[mcp.servers]]` ignore `privacy.never_send` and `cloud: never`. A connector's tools follow them (its id can go in `never_send`; see [connectors.md](connectors.md)).
 - For the MCP *client*: an allow-list of servers, each added by the owner (`mcp.connect` always asks); tool descriptions hashed at approval and re-approved when they change (tool poisoning, "rug pull"); no server gets another's secrets; no stdio server runs outside the sandbox. Done: results are fenced and redacted, and each call passes the gate as `mcp.call` (asks), or `mcp.trusted` for a tool the owner set to run at once.
 - A skill from outside (`skill.install`) always asks, and shows its full text.
@@ -130,7 +130,7 @@ Verified on `main`, each reachable by a prompt-injected model with no approval:
 **Today:** June hands checkout to the owner in her browser (`[actions] pay_with_saved_card = false`, the default). With it on, a card saved in Bitwarden goes in only after one approval, and only when `daily_spending_cap` and `per_purchase_cap` are both set; the gate checks both when the card is made and again when it runs. Every purchase is an approval card.
 
 **Missing:**
-- Proposals without a `cost` skip the cap. A browser click that pays but is not recognised as checkout is such a proposal.
+- A browser click or form send is a spending step unless the server can show that no money moves, and the server reads that from the page (a card or a payment frame, a signed-in site, words that look like a checkout, an amount beside a total, the control's own words, or an amount the model gave). A spending step is a request at Face ID tier with the total the server read from the page, counted against the caps; with no total it is handed to the owner, and so is one on a page that would charge a card the site holds unless `pay_with_saved_card` is on and both caps are set. A control cannot lower this by what the page calls it. What is left: a click the page gives no sign of can still place an order. June sees it afterwards, stops, says which site, and the log says an unknown amount was spent.
 - The caps are bare numbers: a purchase in another currency is weighed as if it were in the cap's. Add a cap currency and refuse others.
 - Model calls have only the Sentinel's rate. The worker and check-ins ask for `model.background` before each call (120 an hour, and none while paused); the Anthropic console limit is the backstop, and the owner should set one.
 - **Single-use cards** (Muse's approach): when a purchase is approved, the server asks a card issuer for a one-use virtual card locked to the merchant and capped at the approved total, fills it into the page, and it closes after the charge. June then never holds or sees a real card number. Needs an issuer account; the Sentinel's `purchase` kind and cap are the place it plugs in.

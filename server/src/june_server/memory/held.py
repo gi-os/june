@@ -79,9 +79,11 @@ class HeldFacts:
         gone = {item.get("words") for item in self._load()[1]}
         return [fact for fact in facts if self.words_id(key, fact[2]) not in gone]
 
-    def hold(self, key: str, facts: list[tuple]) -> int:
+    def hold(self, key: str, facts: list[tuple], senders: list[tuple[str, str]] = ()) -> int:
         """Replace what a thread had waiting with these facts: ``(page title, page kind, text, day, Source, at)``.
-        An empty list clears it. Returns how many are waiting for the thread now."""
+        An empty list clears it. ``senders`` is who wrote the mail, as (name as sent, address): each fact keeps it, so the
+        review list can say who it came from. Returns how many are waiting for the thread now."""
+        who = [{"name": name, "address": address} for name, address in senders if address][:3]
         items = []
         for title, kind, text, day, source, at in facts:
             ident = self.fact_id(key, title, text)
@@ -92,6 +94,7 @@ class HeldFacts:
                     "id": ident, "key": key, "page": title, "kind": kind, "text": text,
                     "day": day.isoformat() if day else "", "at": at.isoformat() if at else "",
                     "source": {"kind": source.kind, "id": source.id, "title": source.title},
+                    **({"senders": who} if who else {}),
                 }
             )  # fmt: skip
         with self._locked():

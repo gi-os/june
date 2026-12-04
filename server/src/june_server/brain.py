@@ -233,15 +233,16 @@ BROWSER_TOOLS = [
             "name": "browser_click",
             "description": (
                 "Click a link or button by its ref from the last read. A click that buys, sends, books, deletes "
-                "or sends a form waits for their OK on a card first. For one that spends money, give the total "
-                "shown on the page as amount and currency."
+                "or sends a form waits for their OK on a card first. The server decides from the page whether a "
+                "click could spend money, and reads the total itself. If you know the total, give it as amount and "
+                "currency: it is checked against the page, never used in its place."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "ref": {"type": "string"},
                     "why": {"type": "string", "description": "One line for an approval card, if it needs one"},
-                    "amount": {"type": "string", "description": "The total it spends, as shown on the page, like 42.50"},
+                    "amount": {"type": "string", "description": "The total on the page, like 42.50 (optional: it must match the page)"},
                     "currency": {"type": "string", "description": "Like USD or EUR"},
                 },
                 "required": ["ref"],
