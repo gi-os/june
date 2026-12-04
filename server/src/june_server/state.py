@@ -122,7 +122,7 @@ from .brain_watch import BrainWatch
 from .checkins import Checkins
 from .stream import Stream
 from .claude import RAW, ClaudeBrain, prepared_image
-from .commands import Commands, list_files, read_file
+from .commands import Commands, list_files, read_file, stop_all as stop_commands
 from .budgets import FILE as BUDGETS_FILE
 from .budgets import Budgets, metered
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
@@ -563,6 +563,7 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        await asyncio.to_thread(stop_commands)  # a command runs in a session of its own: nothing else ends it with the server
         style_job, self._style_job = self._style_job, None
         if style_job is not None:
             style_job.cancel()
