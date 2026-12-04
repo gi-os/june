@@ -64,6 +64,7 @@ struct JuneApp: App {
         gateStore.onProposal = { [weak actionsStore, weak app] proposal in
             actionsStore?.apply(proposal)
             app?.showSettings = false
+            app?.gateRoute = nil
             app?.perform(Action(id: "act_policy_proposal", label: "Approve", kind: .approve, target: proposal.id))
         }
         _gate = State(initialValue: gateStore)
