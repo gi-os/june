@@ -738,7 +738,7 @@ The server keeps a record of what you change: wiki edits, draft edits, proposal 
 | DELETE | `/consents/{id}` | Takes back a remembered consent | `204` |
 
 ```jsonc
-Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","mail","health","money","location"], "remembered": [ { "id": "cns_…", "agent": "claude", "shares": ["…"], "at": "…" } ],
+Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","mail","meetings","health","money","location"], "remembered": [ { "id": "cns_…", "agent": "claude", "shares": ["…"], "at": "…" } ],
           "spaces": [Space]?, "proposal": Proposal? }
 Space   { "id": "work", "label": "Work", "cloud": "never|ask|allowed", "keep_action_items": false, "sources": ["svc_…"] }
 ```
@@ -746,10 +746,12 @@ Space   { "id": "work", "label": "Work", "cloud": "never|ask|allowed", "keep_act
 - **Spaces (new in 0.6).** A space keeps one part of your life apart, with its own rules. This version has one, `work`, listed when the server's config has a work meeting service. Its `cloud` replaces the top-level `cloud` for anything from the space, and defaults to `never`. `keep_action_items` (default `false`) lets the server save your own action items from the space's meetings; otherwise nothing from them is saved (see Meetings). `sources` lists the space's source ids.
 - `PATCH /settings/privacy` takes `"spaces": [ { "id": "work", "cloud"?, "keep_action_items"? } ]` and changes only the fields given. An unknown space id is `422`. `label` and `sources` are read-only.
 
-- Defaults: `cloud` is `ask`; `never_send` is `messages`, `mail`, `health`, `money`, `location`. `mail` joined in 0.10: it mixes your private life with other people's words more than anything else June reads. A server that already has a saved list keeps it, and the app may suggest adding `mail`.
+- Defaults: `cloud` is `ask`; `never_send` is `messages`, `mail`, `meetings`, `health`, `money`, `location`. `mail` joined in 0.10: it mixes your private life with other people's words more than anything else June reads. A server that already has a saved list keeps it, and the app may suggest adding `mail`. `meetings` joined in the next contract version. A server set up before it gets `meetings` added at its first start, since that only keeps more at home, and Today shows a card that says so, once (see Meetings now stay home below).
 - **Loosening needs your OK (new in 0.10).** A change that sends more to the cloud (`cloud` toward `allowed`, a source taken out of `never_send`, a space's `cloud` loosened, `keep_action_items` turned on) is a `policy.change` proposal (tier `auth`). `PATCH` applies the stricter part of a change at once and answers with the rest waiting in `proposal`. It applies when you approve. Older apps see the setting unchanged and the proposal on Today.
 - **A server that runs on Claude** (`/status` `brain.where` is `cloud`) has no model at home, so `cloud` is `allowed` and can't be set to `never` (`409 conflict`). No consent questions are asked. `never_send`, and a space whose `cloud` is `never`, still win: that content never goes to the cloud, and June answers without it.
-- `never_send` takes the source ids (see Setup), connector ids (`con_…`), `money`, and since 0.11 app ids (`app_…`), so what an app returns and its notes stay home; anything else is `422`. Recordings are always in it, and are not listed, and so are meeting transcripts (since 0.11).
+- `never_send` takes the source ids (see Setup), `meetings` (new in the next contract version), connector ids (`con_…`), `money`, and since 0.11 app ids (`app_…`), so what an app returns and its notes stay home; anything else is `422`. The audio of a recording always stays home, whatever the list says, and is not listed.
+- **Meetings (new in the next contract version).** `meetings` covers meetings June records (their notes, transcript and title, and facts kept from them) and meetings from a notes service. While it is in `never_send`, nothing of a meeting goes to a cloud agent: not its title in the calendar June reads, not a fact that came from it, not its notes or words. A push about a meeting carries only the generic words whatever the list says: taking meetings out lets Claude read them, not the push service. Taking it out waits for your OK like any source taken out of `never_send` (see Loosening needs your OK). Its line in the signed content names meeting notes and transcripts and says Claude may read them. Even with `meetings` out, a model at home writes the notes wherever there is one: Claude writes them only on a server with no model at home, from a transcript that is masked and fenced as outside text first.
+- **Meetings now stay home (new in the next contract version).** On a server set up before `meetings` joined the list, Today shows one card that says so (`kind` `other`, `tag` `Privacy`), with two `server` actions: `act_meetings_keep` ("Keep at home") and `act_meetings_let_claude` ("Let Claude read meeting notes and transcripts"). Keep at home changes nothing. The other asks for the same change as taking `meetings` out of the list, in the same request for your OK. No answer keeps meetings home. The card stays until one is pressed, and doesn't come back.
 - `remembered` is read-only: `PATCH` ignores it. Use `DELETE /consents/{id}` to take one back; an unknown id is `404`.
 - With `agent: "auto"`, the server picks local or cloud per message. It stays local when the message touches anything in `never_send`, or when `cloud` is `never`.
 - An image counts as content. With `auto`, it goes to the cloud only when `shares` lists it (for example `"1 photo"`).
@@ -777,7 +779,7 @@ Owed    { "text": "Send the quote", "due": "2026-12-04"?, "to": "Sam"? }
 
 - Recording happens on the phone, with everyone's knowledge; the app says so on screen. Notes go to the wiki and the day page.
 - Upload is one request, up to 500 MB. A failed upload is sent again from the start; a second recording while one is `processing` is `409 conflict`. Since 0.11 a recording can be sent in parts instead (below).
-- The server deletes the audio once the notes exist. Recordings never go to a cloud agent (they are always in `never_send`).
+- The server deletes the audio once the notes exist. The audio never goes to a cloud agent. The notes and the transcript follow `meetings` in `never_send` (see Privacy).
 - June joining video calls by itself is not in this version.
 
 ### Recording in parts, notes at home (new in 0.11)
@@ -812,6 +814,7 @@ Transcript { "meeting_id": "mtg_…", "segments": [ { "at_s": 0, "until_s": 12, 
 - **A recording from a device you removed (new in the next contract version).** A recording the phone sent in full, from a device that was removed before the notes were written, is not transcribed on its own: the server cannot tell a lost phone's own audio from a stranger's. It is held, with its audio, and Today gets a `kind` `other` card, tag `Held`, titled "A recording from '<device name>', which you removed, wasn't transcribed". The name is the one the device gave when it paired, shown cut to letters, digits, spaces, hyphens, dots and underscores. The card has two `server` actions: "Transcribe" (`act_transcribe`) goes on as `POST …/recording/retry` would, and "Delete" (`act_delete_recording`) deletes the audio and leaves one line in What June Did. The card goes with either. A held recording that is left is deleted after 24 hours, as a failed one is. The card is not raised for an upload that was only partly received when the device was removed: the server stops reading it and drops everything of it, and What June Did says an upload from a removed device was dropped.
 - **States.** `progress.stage` is `uploading` while parts arrive (no `percent` while it's still recording), then `transcribing` (with `percent`), `writing` (the notes), and `done` or `failed` (`detail` says why). `recording` stays `processing` through all of them and becomes `done` at the end, so older apps keep working.
 - The transcript stays at home with the meeting. What others said is outside text: facts from it go to the wiki with `origin` `outside`.
+- **No model at home (new in the next contract version).** On a server with no model at home, while `meetings` is in `never_send`, the notes wait: `progress.stage` stays `writing` and `detail` says so. They are written once a model may read the transcript.
 
 ### Meetings from a notes service (new in 0.6)
 
@@ -1563,6 +1566,13 @@ Person checks: June stops and hands the page to you.
 - **New: `waiting_for` and `until` on `Task` and its `status` event**, while a Desk task waits for you in the browser, and one reminder push before it stops waiting.
 - **Changed:** at most three pushes an hour for person checks; more wait on the Today card. See Notifications.
 - **Nothing else changes.** An older app shows `note` as before and never sends `pointer`; an app on an older server sees no `help`, `site`, `host` or `waiting_for`.
+
+Meetings stay home.
+
+- **New: `meetings` in `never_send`,** on by default. While it is there, nothing of a meeting goes to a cloud agent. Taking it out is a `policy.change` proposal that names notes and transcripts, and a model at home still writes the notes wherever there is one. A push about a meeting never carries its words, in the list or out of it.
+- **New: a card on a server set up before,** once: meetings now stay home, Keep at home or Let Claude read meeting notes and transcripts.
+- **Changed: no model at home.** With `meetings` in the list, a meeting's notes wait, and `progress.detail` says so.
+- **For the app:** a row for `meetings` in the never-send settings. The card uses the card and `server` action shapes there are.
 
 ### 0.12
 
