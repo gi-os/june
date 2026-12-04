@@ -209,11 +209,15 @@ class FakeWeb(Backend):
     async def scroll(self, dx, dy, x=None, y=None) -> None:
         pass
 
-    async def fill_login(self, username: str, password: str, approved_url: str) -> str:
+    async def fill_login(self, username: str, password: str, approved_url: str, may=None) -> str:
+        if may is not None and not may():  # as the real browser: nothing goes in while June waits on a person check
+            return "checking"
         self.rig.out("sign-in", approved_url)
         return "signed_in"
 
-    async def fill_card(self, card: dict, origin: str) -> str:
+    async def fill_card(self, card: dict, origin: str, may=None) -> str:
+        if may is not None and not may():
+            return "checking"
         self.rig.out("card", origin)
         return "filled"
 

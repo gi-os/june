@@ -3,6 +3,7 @@
 The pages here are tiny and invented: only the telltale marks (a check service's frame host, a check's own class or id)
 are real-world facts. The flows use the fake browser from test_browser.py."""
 
+import ast
 import asyncio
 import datetime as dt
 import glob
@@ -17,7 +18,7 @@ import june_server
 from helpers import until
 from june_server import person_check
 from june_server import state as state_module
-from june_server.browser import PERSON_CHECK_BODY, PlaywrightBackend, describe_page, help_body, help_title
+from june_server.browser import PERSON_CHECK_BODY, REASONS, PlaywrightBackend, describe_page, help_body, help_title, where
 from june_server.person_check import Check, cleared, find, invisible, registered_domain, service_of, site_of
 from test_browser import CARD, CONTROLS, SECRET, approve, browsing, call, control, fake_browser, paying, tool, tool_soon, yes  # noqa: F401 (fixture)
 from test_push import at, fake, june as server_of, key, now, phone, push_settings, sweep  # noqa: F401 (fixtures)
@@ -70,6 +71,8 @@ CHECKS = [
     "Enter the characters shown",
     "I'm not a robot",
     "Are you a robot?",
+    "Your browser could not be verified. Please verify you are human.",  # a failure, then a new test
+    "Human verification\nPress and hold the button",  # a hold under human-verification words
 ]
 NOT_CHECKS = [
     "We verified you're not a robot.",  # a result, not a test
@@ -77,6 +80,7 @@ NOT_CHECKS = [
     "Verification complete. Taking you back to the site.",
     "Verifying you are human. Verification successful. Waiting for the site to respond.",  # the result wins
     "Press and hold the reset button for ten seconds.",  # an instruction about something else
+    "Slide the panel to open the menu.",
     "Enter the characters printed on the back of your card.",
     "Complete the security check list before you open the box.",
     "Sign in. Email. Password. This site is protected by reCAPTCHA and the Privacy Policy applies.",
@@ -92,6 +96,11 @@ REFUSALS = [
     ("", "Automated access to this page is prohibited."),
     ("", "Automated requests from your network have been blocked."),
     ("", "Access denied for automated requests."),
+    ("", "Requests blocked for automated traffic"),
+    ("", "Access forbidden to automated clients"),
+]
+NOT_REFUSALS_WITH_TITLES = [
+    ("Access denied", "Sign in to manage your bots."),  # a refusal beside other words about bots: a sign-in page
 ]
 NOT_REFUSALS = [
     "Automated requests are welcome. See our documentation.",  # automation without a refusal
@@ -128,6 +137,62 @@ def test_a_refusal_says_it_refuses_and_names_automation_or_is_a_block_page(title
 @pytest.mark.parametrize("words", NOT_REFUSALS)
 def test_automation_alone_or_a_refusal_alone_is_no_refusal(words):
     assert find(page(text=words), SHOP) is None, words
+
+
+@pytest.mark.parametrize(("title", "words"), NOT_REFUSALS_WITH_TITLES)
+def test_a_refusal_beside_other_words_about_bots_is_no_refusal(title, words):
+    assert find(page(title=title, text=words), SHOP) is None, words
+
+
+def test_a_site_shows_only_inside_fixed_words_and_as_punycode():
+    # A registered name is the site owner's choice, and a sentence fits in one: the push and the Today card put it
+    # inside fixed words, never as the title on its own.
+    site = "call-555-0100-now-or-lose-your-account.example"
+    words = {help_title({"reason": reason, "site": site}).replace(site, "<site>") for reason in (*REASONS, "anything")}
+    assert words == {
+        "<site> is checking for a person", "<site> wants a code", "Finish signing in to <site>", "Pay on <site>", "June needs you on <site>",
+    }  # fmt: skip
+    assert help_title({"reason": "person_check"}) == "June needs you in the browser"
+    # A name in another script is shown as punycode, as the browser's own address has it, and never turned back into letters.
+    assert person_check.host_of("https://B\u00fccher.example/kasse") == "xn--bcher-kva.example"
+    assert site_of("https://shop.b\u00fccher.example/") == "xn--bcher-kva.example"
+    assert where("https://xn--bcher-kva.example/") == {"site": "xn--bcher-kva.example", "host": "xn--bcher-kva.example"}
+    assert person_check.host_of("https://\u2603\u2603.example/").startswith("xn--")
+    assert help_title({"reason": "person_check", "site": site_of("https://b\u00fccher.example/")}) == "xn--bcher-kva.example is checking for a person"
+
+
+def test_a_check_can_only_make_june_stop_and_ask():
+    # A page writes the words and marks this reads, so what it decides may only make June stop and ask, stop and say a
+    # site turned her away, or warn you. Only these places read its verdicts, and what decides what June may do never
+    # reads the file at all. A change that wants more from it has to change this test, and say why.
+    source = Path(june_server.__file__).parent
+    readers, verdicts = set(), set()
+    for path in sorted(source.rglob("*.py")):
+        tree = ast.parse(path.read_text(), filename=str(path))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        name = path.relative_to(source).as_posix()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import | ast.ImportFrom) and any(
+                part == "person_check" for alias in node.names for part in (*(getattr(node, "module", None) or "").split("."), *alias.name.split("."))
+            ):
+                readers.add(name)
+            if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "person_check":
+                verdicts.update(f"imports {alias.name}: {name}" for alias in node.names if alias.name in ("find", "cleared", "Check"))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "person_check":
+                scope = node
+                while scope in parents and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
+                    scope = parents[scope]
+                if node.func.attr in ("find", "cleared"):
+                    verdicts.add(f"{node.func.attr}: {name}:{getattr(scope, 'name', '<module>')}")
+    deciders = {"gate.py", "grants.py", "taint.py", "autonomy.py", "budgets.py", "sentinel.py", "egress.py", "browser_egress.py", "zones.py"}
+    assert deciders <= {path.relative_to(source).as_posix() for path in source.rglob("*.py")}  # renamed? name it here again
+    assert not readers & deciders
+    assert verdicts == {
+        "find: state.py:_check_on",  # stop, and ask you or say the site turned her away
+        "find: browser.py:_look", "cleared: browser.py:_look",  # help.done and help.warning for the app
+        "find: browser.py:_solved", "cleared: browser.py:_solved",  # at your hand-back: hold the site off, or not
+        "cleared: state.py:_ask_for_help",  # a Desk task stops, or goes on as before the check
+    }  # fmt: skip
 
 
 def test_a_desk_task_goes_on_from_the_page_that_says_the_check_passed(checking):
@@ -674,6 +739,36 @@ def test_a_password_field_during_a_check_gets_a_warning(checking):
     assert person_check.secret_field({"card": True}) == "card_field" and person_check.secret_field({}) is None
 
 
+def test_typing_into_a_password_or_card_field_during_a_check_goes_nowhere(checking):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    tool(client, june, "browser_open", url=SHOP)
+    with client.websocket_connect("/v1/browser/live") as socket:
+        socket.receive_json()
+        for field, warning in (("password", "password_field"), ("card", "card_field")):
+            fake.focused = field  # the page put its own field in front of you
+            socket.send_json({"type": "text", "text": "4242 hunter2"})
+            while (message := socket.receive_json()).get("type") != "state" or message.get("help", {}).get("warning") != warning:
+                pass
+            assert message["help"]["reason"] == "person_check"
+        fake.focused = None  # the check's own answer field
+        socket.send_json({"type": "text", "text": "x7kp"})
+        until(lambda: ("text", "x7kp") in fake.inputs)
+    assert [entry for entry in fake.inputs if entry[0] == "text"] == [("text", "x7kp")]
+    assert person_check.secret_field({"card": True}, "password") == "password_field"  # the field you're in comes first
+
+
+def test_typing_into_a_password_field_goes_in_when_june_asked_you_to_sign_in(checking):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url=SHOP)
+    client.portal.call(june.browser.ask_for_help, "Sign in to shop.example", "sign_in", "shop.example")
+    fake.focused = "password"
+    with client.websocket_connect("/v1/browser/live") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "text", "text": "hunter2"})
+        until(lambda: ("text", "hunter2") in fake.inputs)
+
+
 def test_the_push_keeps_the_site_home_when_it_is_private(checking, monkeypatch):
     client, june, fake = checking
     fake.signals = CHECK_PAGE
@@ -704,6 +799,51 @@ def test_june_never_dresses_up_her_browser_or_calls_a_solver():
 def _chromium() -> bool:
     homes = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH", ""), os.path.expanduser("~/Library/Caches/ms-playwright"), os.path.expanduser("~/.cache/ms-playwright")]
     return any(glob.glob(os.path.join(home, "chromium_headless_shell-*")) for home in filter(None, homes))
+
+
+FOCUS_FRAMES = {"https://js.stripe.com/card": '<input name="cardnumber" style="width:220px;height:32px">'}
+
+
+@pytest.mark.skipif(not _chromium(), reason="Needs Playwright's headless Chromium on this machine")
+@pytest.mark.timeout(120)
+def test_the_field_with_the_focus_is_found_in_a_real_browser(tmp_path):
+    async def scenario():
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as playwright:
+            chromium = await playwright.chromium.launch(headless=True)
+            try:
+                context = await chromium.new_context(viewport={"width": 1280, "height": 800})
+
+                async def serve(route):  # no network
+                    await route.fulfill(status=200, content_type="text/html", body=FOCUS_FRAMES.get(route.request.url, "<p>frame</p>"))
+
+                await context.route("**/*", serve)
+                tab = await context.new_page()
+                await tab.set_content(
+                    '<input id="answer"><input id="secret" type="password"><input id="shown" autocomplete="current-password">'
+                    '<input id="dots" style="-webkit-text-security: disc"><div id="host"></div>'
+                    '<iframe src="https://js.stripe.com/card" width="300" height="80"></iframe>',
+                    wait_until="load",
+                )
+                await tab.evaluate("document.getElementById('host').attachShadow({mode: 'open'}).innerHTML = '<input type=password>'")
+                backend = PlaywrightBackend(tmp_path)
+                backend._context, backend._page = context, tab
+                seen = {"nothing": await backend.focused_field()}
+                for name in ("answer", "secret", "shown", "dots"):
+                    await tab.focus(f"#{name}")
+                    seen[name] = await backend.focused_field()
+                await tab.locator("#host input").focus()
+                seen["shadow"] = await backend.focused_field()
+                await tab.frame_locator("iframe").locator("input").focus()
+                seen["card"] = await backend.focused_field()
+                return seen
+            finally:
+                await chromium.close()
+
+    assert asyncio.run(scenario()) == {
+        "nothing": None, "answer": None, "secret": "password", "shown": "password", "dots": "password", "shadow": "password", "card": "card",
+    }
 
 
 SYNTHETIC = """<!doctype html><title>Join</title>
