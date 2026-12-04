@@ -298,11 +298,19 @@ def test_an_approval_from_a_removed_device_that_has_not_started_does_not_run(cli
 
 # --- a removal that cannot be written ---
 
-def full_disk(monkeypatch):
-    def refuse(self):
-        raise OSError(28, "No space left on device")
+def full_disk(monkeypatch, devices=None):
+    """The disk is full. With ``devices`` the write itself fails, under the saver, as it does in life (and the saver's own
+    error, ``NotSaved``, is what reaches the registry). Without, the registry's own save fails (the command line)."""
+    import errno
 
-    monkeypatch.setattr(Devices, "_save", refuse)
+    def refuse(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    if devices is None:
+        monkeypatch.setattr(Devices, "_save", refuse)
+        return
+    monkeypatch.setattr(devices.saver, "_writer", refuse)
+    monkeypatch.setattr(devices.saver, "_free", lambda folder: 0)
 
 
 @pytest.mark.parametrize("how", ["by_id", "forgetting"])
@@ -311,7 +319,7 @@ def test_a_removal_that_cannot_be_saved_is_a_503_and_the_phone_stays_gone(client
     opened = read_stream(client, "GET", "/v1/today/stream", token)
     until(lambda: opened.got)
     grant = make_grant(client, device_id)
-    full_disk(monkeypatch)
+    full_disk(monkeypatch, client.app.state.devices)
     if how == "by_id":
         answer = client.delete(f"/v1/devices/{device_id}")
     else:
@@ -328,6 +336,35 @@ def test_a_removal_that_cannot_be_saved_is_a_503_and_the_phone_stays_gone(client
     pair(client, "Third phone")
     assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
     assert device_id not in {d["id"] for d in Devices(client.app.state.settings.server.data_dir).listing()}
+
+
+@pytest.mark.parametrize("how", ["by_id", "forgetting"])
+def test_on_a_full_disk_a_removed_phone_is_not_paired_again_by_the_next_device_change(client, monkeypatch, how):
+    """The saver's ``NotSaved`` is what a full disk raises. The removal is kept in memory all the same, and nothing that
+    reads the file back, or writes it for another device, brings the phone back: not while the server runs, not after."""
+    devices = client.app.state.devices
+    token, device_id = pair(client, "Doomed phone")
+    other_token, other_id = pair(client, "Other phone")
+    full_disk(monkeypatch, devices)
+    if how == "by_id":
+        answer = client.delete(f"/v1/devices/{device_id}")
+    else:
+        answer = client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"})
+    assert answer.status_code == 503
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    # A change to another device while the disk is still full (it is noticed that the file changed, or not) brings nothing back.
+    devices._reload(force=True)
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {other_token}"}).status_code == 200
+    # The disk has room again; the next device change is written with the removed one left out.
+    monkeypatch.undo()
+    pair(client, "Third phone")
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    names = {d["name"] for d in client.get("/v1/devices").json()}
+    assert "Doomed phone" not in names and {"Other phone", "Third phone"} <= names
+    # And after a restart: the file does not have it.
+    after_restart = {d["id"] for d in Devices(client.app.state.settings.server.data_dir).listing()}
+    assert device_id not in after_restart and other_id in after_restart
 
 
 def test_the_command_line_says_so_and_leaves_the_phone_paired(tmp_path, monkeypatch):

@@ -334,9 +334,9 @@ class Devices:
         try:
             self._save()
             return True
-        except OSError as problem:
+        except (OSError, NotSaved) as problem:  # the saver turns a failed write into NotSaved: it is the one that comes here
             self._unsaved.add(digest)
-            log.warning("Could not save a device's removal (%s)", problem.strerror or type(problem).__name__)
+            log.warning("Could not save a device's removal (%s)", getattr(problem, "why", "") or getattr(problem, "strerror", "") or type(problem).__name__)
             return False
 
     # -- the window --
