@@ -2,8 +2,8 @@
 
 A settings class that carries ``@typed("[section]")`` (above ``@dataclass``) checks every value it is given
 against the type of its field, before anything else runs: a switch is only ever TOML's own ``true`` or
-``false`` (so a quoted ``"false"`` can't switch anything on), a number is a whole number (not text, not
-``true``), text is text and a list is a list of text. It holds for the config file and for a class built in
+``false`` (so a quoted ``"false"`` can't switch anything on), an ``int`` is a whole number and a ``float`` a
+finite number (neither is text or ``true``), text is text and a list is a list of text. It holds for the config file and for a class built in
 code, so a new field is checked the day it is added. ``test_config_switches.py`` fails for a settings class
 without the decorator and for a field type nobody wrote a check for.
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import inspect
+import math
 from pathlib import Path
 
 
@@ -23,7 +24,7 @@ class ConfigError(ValueError):
 
 
 # The field types that are checked. A field of any other type is built by its own class (a list of tables).
-CHECKED = ("bool", "int", "str", "Path", "tuple[str, ...]", "tuple[str, str]")
+CHECKED = ("bool", "int", "float", "str", "Path", "tuple[str, ...]", "tuple[str, str]")
 
 _SPELLED_SWITCH = {"true", "false", "yes", "no", "on", "off", "1", "0"}
 
@@ -60,6 +61,17 @@ def check_value(label: str, key: str, kind: str, value, minimum: int | None = No
                 accepts = f"a whole number of {minimum} or more"
             else:
                 accepts = f"a whole number of {maximum} or less"
+            raise ConfigError(f"{where} accepts {accepts}. Found {value}.")
+    elif kind == "float":
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or isinstance(value, float) and not math.isfinite(value):
+            raise ConfigError(f"{where} accepts only a number, without quotes. Found {_found(value)}.")
+        if minimum is not None and value < minimum or maximum is not None and value > maximum:
+            if minimum is not None and maximum is not None:
+                accepts = f"a number from {minimum} to {maximum}"
+            elif minimum is not None:
+                accepts = f"a number of {minimum} or more"
+            else:
+                accepts = f"a number of {maximum} or less"
             raise ConfigError(f"{where} accepts {accepts}. Found {value}.")
     elif kind == "str":
         if not isinstance(value, str):
