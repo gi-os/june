@@ -315,10 +315,11 @@ def test_a_pause_file_that_cannot_be_read_still_pauses_and_one_that_cannot_be_wr
     (tmp_path / "paused.json").unlink()
     (tmp_path / "paused.json").mkdir()  # nothing can be written over this
     sentinel = make(tmp_path, clock)
-    with pytest.raises(ValueError, match="Could not save the pause"):
+    with pytest.raises(ValueError, match="couldn't save that"):
         sentinel.pause("x")
+    assert sentinel.paused  # a pause takes power away: it holds even though it could not be written (saving.py)
     assert s.main(["--data", str(tmp_path), "pause", "x"]) == 2
-    assert "Could not save the pause" in capsys.readouterr().err
+    assert "June is NOT paused. The pause could not be saved" in capsys.readouterr().err  # the command line has nothing to hold it in
 
 
 def test_pause_set_from_another_process_is_seen_at_once(tmp_path, clock):
@@ -783,3 +784,78 @@ def test_a_policy_file_that_cannot_be_read_is_never_overwritten(tmp_path, clock,
     assert s.main(["--data", str(tmp_path), "deny", "command.run"]) == 2
     assert s.main(["--data", str(tmp_path), "resume"]) == 2
     assert "cannot be read" in capsys.readouterr().err
+
+
+# --- June stops herself: why, in plain words (#467) -------------------------------------------------
+
+
+def lock_down(path, mode):
+    """Take the file's permissions away for a moment; the caller puts them back."""
+    path.chmod(mode)
+
+
+def test_a_log_that_cannot_be_written_is_said_in_plain_words_until_it_can(sentinel, tmp_path):
+    audit = tmp_path / "audit.jsonl"
+    sentinel.check_now("file.write", "a.txt")  # the log exists, and works
+    assert sentinel.log_problem() == "" and sentinel.trouble() == "" and sentinel.summary()["log_problem"] is None
+    lock_down(audit, 0o400)
+    try:
+        assert sentinel.log_problem() == "Permission denied"
+        assert sentinel.trouble() == "June can't write her log (Permission denied)"
+        assert sentinel.summary()["log_problem"] == "Permission denied"
+        assert str(tmp_path) not in sentinel.trouble()  # the words never carry the path
+        assert sentinel.check_now("file.write", "b.txt").rule == "audit"  # and she still stops acting, as before
+    finally:
+        lock_down(audit, 0o600)
+    assert sentinel.log_problem() == "" and sentinel.trouble() == "" and sentinel.summary()["log_problem"] is None
+    assert lines(audit)[-1]["kind"] == "log_back"  # one line in the chain shows it writes again
+    assert s.verify_file(audit).ok
+
+
+def test_a_log_that_opens_but_cannot_be_written_stays_a_problem_until_a_write_works(sentinel, monkeypatch):
+    sentinel.check_now("file.write", "a.txt")
+    works = sentinel._write
+
+    def full(entry):  # a full disk opens fine, and fails at the write
+        raise s.AuditError("[Errno 28] No space left on device") from OSError(28, "No space left on device")
+
+    monkeypatch.setattr(sentinel, "_write", full)
+    assert sentinel.check_now("file.write", "b.txt").rule == "audit"
+    assert sentinel.log_problem() == "No space left on device"  # opening the file proves nothing
+    assert sentinel.log_problem() == "No space left on device"
+    monkeypatch.setattr(sentinel, "_write", works)
+    assert sentinel.log_problem() == "" and sentinel.trouble() == ""
+
+
+def test_a_log_that_could_not_be_opened_at_start_says_it_needs_a_restart(tmp_path, clock):
+    first = make(tmp_path, clock)
+    first.check_now("file.write", "a.txt")
+    audit = tmp_path / "audit.jsonl"
+    lock_down(audit, 0o000)
+    try:
+        sentinel = make(tmp_path, clock)
+        assert sentinel.log_problem() == "Permission denied, and it needs a restart once that is fixed"
+        assert sentinel.trouble() == "June can't write her log (Permission denied, and it needs a restart once that is fixed)"
+        assert sentinel.summary()["log_problem"] == sentinel.log_problem()
+    finally:
+        lock_down(audit, 0o600)
+    assert sentinel.log_problem().endswith("once that is fixed")  # fixing the file isn't enough: it never opened
+
+
+def test_a_policy_file_she_cannot_read_is_her_own_trouble_and_the_owners_pause_is_not(tmp_path, clock):
+    settings_file(tmp_path, verdicts={"mail.send": "Allow"})  # "Allow" is not a verdict
+    broken = make(tmp_path, clock)
+    assert broken.paused and broken.trouble() == "June's policy file can't be read"
+    (tmp_path / "sentinel.json").unlink()
+    fixed = make(tmp_path, clock)
+    assert fixed.trouble() == "" and not fixed.paused
+    fixed.pause("away for the weekend")
+    assert fixed.paused and fixed.trouble() == ""  # a pause the owner asked for has no trouble words
+
+
+def test_the_words_for_a_failed_file_never_hold_its_path(tmp_path):
+    problem = s.AuditError(f"[Errno 13] Permission denied: '{tmp_path}/audit.jsonl'")
+    problem.__cause__ = PermissionError(13, "Permission denied", f"{tmp_path}/audit.jsonl")
+    assert s._why(problem) == "Permission denied"
+    assert s._why(s.AuditError("short write")) == "it can't be written"
+    assert s._why(OSError("short write")) == "short write"

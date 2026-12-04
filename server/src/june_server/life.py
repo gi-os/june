@@ -45,6 +45,7 @@ CARD_LIMIT = 8
 SOON = dt.timedelta(hours=3)
 BIRTHDAYS_AHEAD = 7
 MOST_REMINDER_CARDS = 3
+RESTART_SEEN = "act_restart_seen"  # "Got it" on a card about a step a restart cut off (a `server` action)
 REMINDER_DONE = "act_reminder_done"  # the "Done" action on a reminder card (a `server` action)
 
 
@@ -62,7 +63,10 @@ def _when(item: dict) -> dt.datetime | None:
         return None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=dt.timezone.utc)
-    return moment.astimezone(clock.now().tzinfo).replace(microsecond=0)
+    try:
+        return moment.astimezone(clock.now().tzinfo).replace(microsecond=0)
+    except (OverflowError, ValueError):
+        return None  # a date at the edge of what a date can hold, in this zone: it can't be shown, so it is left out, and the rest still shows
 
 
 def _hhmm(moment: dt.datetime) -> str:
@@ -144,6 +148,7 @@ class Life:
         live = list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
         cards += [c for c in live if not (c.stream and c.stream.kept)]
         cards += self._waiting_cards()
+        cards += self._restart_cards()
         cards += self.state.connectors.cards()  # an app or service June suggests connecting
         cards += self._recap_cards(now)
         cards += self._next_event_card(now)
@@ -189,6 +194,16 @@ class Life:
                 if (card := self.state.stream.decorate(card, "follow_up", [said])) is not None:
                     owed_cards.append(card)
         return cards + self.state.stream.admit(owed_cards)  # follow-ups come at the stream's pace
+
+    def _restart_cards(self) -> list[Card]:
+        """An approved step a restart cut off stays on Today until it is closed: it may or may not have happened."""
+        return [
+            self._card(
+                f"restarted:{p.id}", kind="other", tag="Did not finish", pebble="clay", title=p.title, body=p.result,
+                proposal_id=p.id, actions=[Action(id=RESTART_SEEN, label="Got it", kind="server", target=p.id)],
+            )
+            for p in self.state.proposals.unfinished_by_restart()
+        ]
 
     def _card(self, key: str, **fields) -> Card:
         fields.setdefault("actions", [])

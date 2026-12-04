@@ -153,7 +153,7 @@ struct MoreToConnectScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let connectors = setup.connectors, !connectors.isEmpty {
-                        Text("Sign in to an app and June can use it for you. You can disconnect it any time.")
+                        Text("Sign in to a service and June can use it for you. You can disconnect it any time.")
                             .font(.subheadline).foregroundStyle(Color.ink2)
                             .padding(.horizontal, 4)
                         PaperCard {
@@ -178,7 +178,7 @@ struct MoreToConnectScreen: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
-            .alert("Could not finish", isPresented: Binding(get: { setup.errorMessage != nil },
+            .alert(setup.errorTitle ?? "Could not finish", isPresented: Binding(get: { setup.errorMessage != nil },
                                                             set: { if !$0 { setup.errorMessage = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(setup.errorMessage ?? "") }

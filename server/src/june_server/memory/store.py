@@ -833,6 +833,17 @@ class WikiStore:
         # --grep matches anywhere in the message; keep only real trailer lines.
         return [sha for sha in found if f"June-Change: {change}" in self._git("log", "-1", "--format=%B", sha).splitlines()]
 
+    def facts_added_by(self, change: str) -> list[tuple[str, str]]:
+        """``(page id, fact id)`` of the facts a change added that are still on their pages: what is left of it, when
+        later changes took some away (so reverting the change as a whole can't be clean any more)."""
+        added: set[str] = set()
+        for sha in self.commits_of(change):
+            for line in self._git("show", "--format=", "-U0", sha).splitlines():
+                if line.startswith("+") and not line.startswith("+++"):
+                    added.update(re.findall(r"\^(fact_[A-Za-z0-9_]+)", line))
+        self._fresh()
+        return [(page.id, fact.id) for page in self._pages.values() for fact in page.facts if fact.id in added]
+
     def undo(self, change: str, *, by: str = "you") -> list[str]:
         """Take back everything committed under a change id. Returns the files touched."""
         commits = self.commits_of(change)

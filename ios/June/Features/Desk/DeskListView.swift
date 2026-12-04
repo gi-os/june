@@ -53,7 +53,7 @@ struct DeskListView: View {
     private var empty: some View {
         VStack(spacing: 8) {
             Spacer()
-            Text(desk.isLoading ? "Loading" : (desk.errorMessage ?? "No tasks yet."))
+            Text(desk.isLoading ? "Loading" : (desk.errorMessage ?? "No tasks yet. Tap the plus button to give June one."))
                 .font(.subheadline).foregroundStyle(Color.ink2)
             Spacer()
         }
@@ -93,7 +93,7 @@ extension DeskTask.Status {
     var label: String {
         switch self {
         case .working: "Working"
-        case .needsYou: "Needs you"
+        case .needsYou: "Needs your OK"
         case .done: "Done"
         case .failed: "Failed"
         }

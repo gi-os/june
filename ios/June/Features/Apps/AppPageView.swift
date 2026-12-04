@@ -82,7 +82,7 @@ struct AppPageView: View {
     private func header(_ view: AppView) -> some View {
         HStack(spacing: 8) {
             PebbleView(pebble: view.pebble, width: 22, dropShadow: false).accessibilityHidden(true)
-            Text("Updated \(view.updatedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute().locale(Locale(identifier: "en_US"))))")
+            Text("Updated \(view.updatedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
                 .font(.caption).foregroundStyle(Color.ink2)
         }
         .accessibilityElement(children: .combine)
@@ -131,7 +131,7 @@ struct AppPageView: View {
 
     private func answer(keep: Bool) async {
         guard await apps.decide(appID, keep: keep) else {
-            show("Could not answer", isError: true)
+            show("Could not save your answer. Try again.", isError: true)
             return
         }
         if keep { show("Kept \(title)", isError: false) } else { dismiss() }

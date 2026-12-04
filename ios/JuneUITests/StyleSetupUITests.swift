@@ -31,7 +31,7 @@ final class StyleSetupUITests: XCTestCase {
     func testStyleCheckCanBeAnswered() {
         let app = openStyleCheck()
         app.buttons["Sounds good. See you at two."].tap()
-        XCTAssertTrue(app.staticTexts["What I learned about you"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["What June learned about you"].waitForExistence(timeout: 5))
         app.buttons["Back"].tap()
         XCTAssertFalse(app.staticTexts["Which sounds more like you?"].exists)
     }
@@ -40,7 +40,7 @@ final class StyleSetupUITests: XCTestCase {
     func testStyleCheckCanBeSkipped() {
         let app = openStyleCheck()
         app.buttons["Skip"].tap()
-        XCTAssertTrue(app.staticTexts["What I learned about you"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["What June learned about you"].waitForExistence(timeout: 5))
         app.buttons["Back"].tap()
         XCTAssertTrue(app.staticTexts["Which sounds more like you?"].waitForExistence(timeout: 5))
     }

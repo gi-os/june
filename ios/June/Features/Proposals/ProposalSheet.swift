@@ -550,7 +550,7 @@ enum IntentWords {
         case "skill.install": "Add a skill"
         case "calendar.write": "Change your calendar"
         case "reminder.write": "Change your reminders"
-        case "mail.file": "File mail"
+        case "mail.file": "Sort mail"
         case "app.write": "Change an app"
         case "booking": "Book"
         default: kind.hasPrefix("command.") ? "Run a command" : kind

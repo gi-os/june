@@ -8,6 +8,8 @@ struct MapView: View {
     @Environment(\.juneWide) private var wide
     @State private var selectedPlaceID: String? = LaunchFlags.string("JunePlace")
     @State private var fitToken = 0
+    /// The last fit could not show every place at once (they are too far apart for a map this size).
+    @State private var placesTooFar = false
     @State private var query = ""
     @State private var searchRoute: SearchRoute?
     @State private var checklist: [ChecklistEntry] = ChecklistEntry.sample
@@ -133,8 +135,9 @@ struct MapView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Map").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
                 Text(shownMode == .map
-                     ? PlacesText.summary(places.places.count)
-                     : "Everything · \(boards.count) boards · \(boards.reduce(0) { $0 + $1.count }) items")
+                     ? PlacesText.summary(places.places.count, tooFar: placesTooFar)
+                     : store.boardsLoaded && boards.isEmpty ? "Nothing on the map yet. Boards and places appear as June learns your life."
+                     : "Everything · \(CountText.count(boards.count, "board")) · \(CountText.count(boards.reduce(0) { $0 + $1.count }, "page"))")
                     .font(.footnote).foregroundStyle(Color.ink3)
                 if places.available != true, let message = places.errorMessage {
                     HStack(spacing: 8) {
@@ -161,7 +164,10 @@ struct MapView: View {
     // MARK: Places
 
     private var mapPane: some View {
-        PlacesMapView(places: places.places, fitToken: fitToken, selectedID: $selectedPlaceID)
+        PlacesMapView(places: places.places, fitToken: fitToken, selectedID: $selectedPlaceID) { allShown, asked in
+            placesTooFar = !allShown
+            if !allShown, asked { AccessibilityNotification.Announcement(PlacesText.tooFar).post() }
+        }
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.line, lineWidth: 1))
             .padding(.horizontal, 16)
@@ -211,7 +217,7 @@ struct MapView: View {
                             .padding(.horizontal, 12)
                             .background(Color.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .accessibilityAddTraits(.isHeader)
-                        Text("\(board.count) \(countNoun(board))")
+                        Text(CountText.count(board.count, "page"))
                             .font(.caption).foregroundStyle(Color.ink3)
                             .padding(.horizontal, 8).padding(.vertical, 2)
                             .background(Color.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -344,7 +350,7 @@ struct MapView: View {
                     }
                 }
                 place(slot.chip.x, slot.chip.y, scale: s) {
-                    Text("\(board.count) \(countNoun(board))")
+                    Text(CountText.count(board.count, "page"))
                         .font(.caption).foregroundStyle(Color.ink3)
                         .padding(.horizontal, 8).padding(.vertical, 2)
                         .background(Color.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -375,15 +381,6 @@ struct MapView: View {
             }
         }
         .opacity(dim ? 0.35 : 1)
-    }
-
-    private func countNoun(_ board: Board) -> String {
-        switch board.title {
-        case "promises": "open"
-        case "travel": "bookings"
-        case "ideas": "notes"
-        default: "items"
-        }
     }
 
     private func itemCard(_ item: Board.Item, width: CGFloat?, first: Bool) -> some View {
