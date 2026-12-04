@@ -56,7 +56,10 @@ class MailWriter(Protocol):
 
     def accounts(self) -> list[str]: ...
 
-    def file_draft(self, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace: Copy | None = None) -> Copy: ...
+    def file_draft(
+        self, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace: Copy | None = None,
+        reply: str | None = None,
+    ) -> Copy: ...
 
     def remove_copy(self, copy: Copy) -> str: ...
 
@@ -71,9 +74,10 @@ def message_id(draft_id: str) -> str:
     return f"<{draft_id}.{secrets.token_hex(6)}@{MESSAGE_ID_DOMAIN}>"
 
 
-def build(account: Account | None, to: list[str], subject: str, text: str, ident: str) -> bytes:
+def build(account: Account | None, to: list[str], subject: str, text: str, ident: str, reply: str | None = None) -> bytes:
     """The draft as a message. ``From`` is the account's address when its user name is one; no ``Bcc``, no
-    attachments, no tracking, and a ``X-June-Draft`` header saying what it is."""
+    attachments, no tracking, and a ``X-June-Draft`` header saying what it is. ``reply`` is the Message-ID of the mail it
+    answers: ``In-Reply-To`` and ``References`` name it, so their mail app puts the draft under that mail."""
     message = EmailMessage()
     if account is not None and "@" in account.user:
         message["From"] = account.user
@@ -82,6 +86,9 @@ def build(account: Account | None, to: list[str], subject: str, text: str, ident
     message["Subject"] = subject
     message["Date"] = format_datetime(clock.now())
     message["Message-ID"] = ident
+    if reply:
+        message["In-Reply-To"] = reply
+        message["References"] = reply
     message["X-June-Draft"] = "yes"
     message.set_content(text)
     return bytes(message)
@@ -140,13 +147,16 @@ class ImapDrafts:
             raise MailError("This mail account has no Drafts folder to save into.")
         return named
 
-    def file_draft(self, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace: Copy | None = None) -> Copy:
+    def file_draft(
+        self, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace: Copy | None = None,
+        reply: str | None = None,
+    ) -> Copy:
         chosen = self._account(replace.account if replace is not None else account)
         client = self._client(chosen)
         try:
             folder = self.drafts_folder(client)
             ident = message_id(draft_id)
-            raw = build(chosen, to, subject, text, ident)
+            raw = build(chosen, to, subject, text, ident, reply)
             status, _ = client.append(_quote(folder), "(\\Draft \\Seen)", imaplib.Time2Internaldate(time.time()), raw)
             if status != "OK":
                 raise MailError("The mail server did not take the draft.")
