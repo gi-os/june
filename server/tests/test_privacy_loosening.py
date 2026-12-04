@@ -18,7 +18,7 @@ from phone import Phone
 from june_server.autonomy import AutonomyPatch, AutonomyView, MoneyLimits, MoneyPatch
 from june_server.models import Privacy, Space
 from june_server.privacy_service import PrivacyService
-from test_signed_approvals import Device, finished, pair, server  # noqa: F401 (fixture)
+from test_signed_approvals import Device, finished, pair, server, switch_on  # noqa: F401 (fixture)
 
 URL = "/v1/settings/privacy"
 AUTONOMY = "/v1/settings/autonomy"
@@ -117,6 +117,7 @@ def test_a_token_alone_gets_a_request_for_each_loosening_never_the_change(server
 def test_signed_only_turned_off_by_a_token_alone_is_a_request(server):
     phone = pair(server, "iPhone", Phone())  # signs, so signed only is on
     token = pair(server, "Old phone")
+    switch_on(server, token)  # (a device paired after one that signs waits and opens nothing until the owner approves it)
     assert autonomy(token)["signed_only"] is True
     answer = patch(token, {"signed_only": False}, AUTONOMY)
     assert answer.status_code == 200 and answer.json()["proposal"]["tier"] == "auth"
@@ -191,6 +192,7 @@ def test_approving_applies_it_and_saying_no_does_not(server):
 def test_it_asks_for_the_key_not_a_tap_and_not_a_token(server):
     phone = pair(server, "iPhone", Phone())  # signs, so signed only is on
     token = pair(server, "Old phone")
+    switch_on(server, token)  # (a device paired after one that signs waits and opens nothing until the owner approves it)
     request = patch(token, {"cloud": "allowed"}).json()["proposal"]
     fails(token.approve_unsigned(request["id"]), 403, "signature_required")  # a token alone can't say yes
     assert phone.approve(request["id"], key="tap").status_code == 403  # nor can the small key
@@ -271,6 +273,7 @@ def privacy_lines(server) -> list[dict]:
 def test_each_change_is_a_line_in_the_gates_log_with_its_device(server):
     phone = pair(server, "iPhone", Phone())
     token = pair(server, "Old phone")
+    switch_on(server, token)  # (a device paired after one that signs waits and opens nothing until the owner approves it)
     patch(token, {"cloud": "never"})  # applies at once
     request = patch(token, {"cloud": "allowed"}).json()["proposal"]  # waits
     assert [(entry["by"], entry["device"], entry["target"], entry["detail"]) for entry in privacy_lines(server)] == [

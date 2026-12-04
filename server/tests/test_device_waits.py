@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from fastapi.testclient import TestClient
 from starlette.requests import HTTPConnection
+from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketDisconnect
 
 import contract
@@ -31,6 +32,7 @@ from june_server.deps_token import still_here
 from june_server.devices import MOST_WAITING, TOO_MANY_WAITING, Devices, clean_name, open_window, window_hash
 from june_server.routes.proposals import TAILSCALE
 from june_server.sentinel import read_tail
+from june_server.token_first import TokenBeforeBody
 from june_server.web.sessions import COOKIE
 from test_signed_approvals import Device, finished, pair, request_for, server, switch_on  # noqa: F401 (the fixture)
 from test_web_client import DEVICE as WEB_DEVICE
@@ -938,3 +940,97 @@ def test_an_outside_app_has_no_code_and_no_token_until_the_owner_approves_its_si
     assert issued.status_code == 200 and issued.json()["access_token"]
     assert server.post("/mcp", json={}, headers={"Authorization": f"Bearer {issued.json()['access_token']}"}).status_code != 401
     assert exchange(other, code).status_code in (400, 401)  # a code buys one set of tokens
+
+
+# --- with the check before the body (token_first, #721) -----------------------------------------------------------------------
+
+
+def run_the_check(server, method: str, path: str, headers: dict[str, str], root_path: str = ""):
+    """A request through the check before the body (``token_first.TokenBeforeBody``) alone, with the ``Waiting`` middleware that stands in
+    front of the real app left out, so that what answers is the check's own line. The route behind it is a stand-in that says it was
+    reached, and nothing may read the body here. Returns (status, answer body, the paths that reached the route)."""
+    reached: list[str] = []
+
+    async def behind(scope, receive, send):
+        reached.append(scope["path"])
+        await JSONResponse({"reached": True})(scope, receive, send)
+
+    async def receive():
+        raise AssertionError("the body was read")
+
+    async def go():
+        sent: list[dict] = []
+
+        async def send(message):
+            sent.append(message)
+
+        whole = root_path + path
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "path": whole, "raw_path": whole.encode(),
+            "query_string": b"", "scheme": "http", "root_path": root_path, "server": ("testserver", 80), "client": ("127.0.0.1", 50000),
+            "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()], "app": server.app,
+        }
+        await TokenBeforeBody(behind)(scope, receive, send)
+        start = next(message for message in sent if message["type"] == "http.response.start")
+        return start["status"], b"".join(message.get("body", b"") for message in sent if message["type"] == "http.response.body")
+
+    status, body = asyncio.run(go())
+    return status, body, reached
+
+
+def test_waiting_stands_in_front_of_the_check_before_the_body(server):
+    """Both are middleware of the one app. A device that waits is turned away by the one in front before the other looks at it."""
+    order = [item.cls for item in server.app.user_middleware]
+    assert order.index(waiting.Waiting) < order.index(TokenBeforeBody)
+
+
+def test_the_check_before_the_body_turns_a_device_that_waits_away_by_itself(server):
+    """``Waiting`` is the first line, in front of the whole app. ``deps.check_device`` is the one behind it, run by the check before the
+    body and by ``require_device``: its first look is ``waiting.refusal``, so a device that waits is told not_approved there too, whatever
+    its scope (never wrong_scope, never a look at the token's scope at all), and the route behind it is never reached."""
+    from test_token_before_body import ask
+
+    pair(server, "iPhone", Phone())
+    for scope, keys in (("app", Phone()), ("read", None), ("mcp", None)):
+        device = pair(server, f"{scope} device", keys, scope=scope)
+        for method, path in (("GET", "/v1/today"), ("POST", "/v1/chat/messages"), ("DELETE", "/v1/devices/dev_x")):
+            status, body, reached = run_the_check(server, method, path, device._auth())
+            assert (status, reached) == (403, []), (scope, method, path, body)
+            assert b"not_approved" in body and WAITING.encode() in body, (scope, method, path, body)
+        # The whole app, ``Waiting`` and the check together: no byte of the body of a device that waits is read either.
+        status, _, body, pulled = ask(server.app, "POST", "/v1/chat/messages", [(b"authorization", f"Bearer {device.token}".encode())])
+        assert (status, pulled) == (403, 0) and b"not_approved" in body, scope
+
+
+def test_a_devices_own_status_gets_through_the_check_before_the_body_for_every_scope_and_after_a_no(server):
+    """``GET /pair`` is on the check's list of routes that find the device themselves (``token_first.OPEN``): ``check_device`` would turn a
+    tool's token away from it (wrong_scope) and a device that was turned down (not_approved), and those are the ones that must be able
+    to ask what happened to them."""
+    phone = pair(server, "iPhone", Phone())
+    waiting_ones = [pair(server, "iPad", Phone()), pair(server, "Widget", scope="read"), pair(server, "Coding tool", scope="mcp")]
+    for device in waiting_ones:
+        status, body, reached = run_the_check(server, "GET", "/v1/pair", device._auth())
+        assert (status, reached) == (200, ["/v1/pair"]), (device.id, status, body)
+    turned_down = waiting_ones[2]  # a tool: after the no its token is gone, and the status still answers it
+    asked = request_for(phone, turned_down)
+    assert phone.post(f"/v1/proposals/{asked}", {"decision": "deny", "revision": 1}).status_code == 200
+    status, body, reached = run_the_check(server, "GET", "/v1/pair", turned_down._auth())
+    assert (status, reached) == (200, ["/v1/pair"]), body
+    status, body, reached = run_the_check(server, "GET", "/v1/today", turned_down._auth())  # and nothing else is
+    assert (status, reached) == (403, []) and b"not_approved" in body
+
+
+def test_the_check_before_the_body_reads_the_path_as_the_routes_do(server):
+    """An app served under a prefix (``root_path``) has its routes at the path without it, and so does ``waiting`` (``route_path``): the check
+    before the body reads the same path, or a request under the prefix would walk past it, and past the list of open routes."""
+    phone = pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())  # waits
+    for root in ("", "/june"):
+        status, body, reached = run_the_check(server, "POST", "/v1/chat/messages", {}, root_path=root)  # no token at all
+        assert (status, reached) == (401, []), (root, body)
+        status, body, reached = run_the_check(server, "GET", "/v1/today", ipad._auth(), root_path=root)  # a device that waits
+        assert (status, reached) == (403, []) and b"not_approved" in body, root
+        status, body, reached = run_the_check(server, "GET", "/v1/today", phone._auth(), root_path=root)  # one that is in
+        assert (status, reached) == (200, [f"{root}/v1/today"]), (root, body)
+        status, body, reached = run_the_check(server, "GET", "/v1/pair", ipad._auth(), root_path=root)  # an open route
+        assert (status, reached) == (200, [f"{root}/v1/pair"]), (root, body)
