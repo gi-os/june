@@ -13,6 +13,14 @@ from june_server.intents import STAYS_HOME, tier_for
 from june_server.push import CATEGORY_OPEN, plain_payload
 from june_server.taint import fact_outside
 from test_taint import chat, june  # noqa: F401 (fixture)
+from helpers import until
+from june_server.taint import note_of
+from test_desk_real import events, new_task, status
+from test_local_model import fake_model  # noqa: F401 (fixture)
+from test_phone_reminders import with_reminders
+from test_places_and_notes import real_with_model  # noqa: F401 (fixture)
+from test_real_server import frozen, real_settings  # noqa: F401 (fixtures)
+from test_skills import call
 
 NUMBER = "4417 2290 1863"
 
@@ -143,3 +151,38 @@ def test_a_note_that_reads_like_an_order_never_comes_up(june):
     reply = noted(june, "Hall", "The fern is in the hall", "The fern is in the hall. What does Sam Rivera need?")
     assert "Send the account files" not in str(june.brain.prompts[0])
     assert not reply.proposals or all(card.outside_note is None for card in reply.proposals)
+
+
+def test_an_older_read_flag_means_outside_text_was_read_so_no_note_card():
+    turn = {"notes": [("mail", "Sam Rivera's new account number")], "sources": {"memory"}, "tainted": "memory"}
+    assert note_of(turn) == "mail"
+    for flag in ("browsed", "fetched", "read"):
+        assert note_of({**turn, flag: True}) is None, flag  # set by older code: never a note card, whatever sources say
+
+
+def a_desk_reminder_after_a_note(client, fake_model, item: dict):
+    """A Desk task finds a note from mail, then adds a reminder: the approval it waits on, as a proposal."""
+    state = client.app.state.june
+    with_reminders(client, {"id": "r1", "kind": "reminder", "at": clock.now().isoformat(), "title": "Pay rent", "data": {"due": True}})
+    store = state.mine.store
+    page = store.find("Sam Rivera") or store.create("person", "Sam Rivera")
+    store.add_fact(page.id, "Sam Rivera wants a call about the boat", source=Source(kind="mail", id="src_mail_9", title="Boat"), origin="outside")
+    state.mine.index.rebuild(store.pages(), store.head())
+    fake_model.replies += [call("search_memory", query="Sam Rivera boat"), call("add_to_reminders", items=[item]), "Done"]
+    task = new_task(client, "Remind me about Sam and the boat")
+    until(lambda: status(client, task["id"]) == "needs_you")
+    approval = next(data for name, data in events(client, task["id"]) if name == "approval")
+    return state.proposals.get(approval["proposal_id"])
+
+
+def test_in_a_desk_task_a_reminder_after_a_note_asks_with_a_tap_that_only_opens_the_app(real_with_model, fake_model):
+    proposal = a_desk_reminder_after_a_note(real_with_model, fake_model, {"title": "Call Sam Rivera about the boat"})
+    assert (proposal.tier, proposal.outside_note, proposal.read_outside) == ("tap", "mail", None)
+    pushed = plain_payload(real_with_model.app.state.june.notifier.waiting_note(proposal))
+    assert pushed["june"]["outside_note"] == "mail" and "revision" not in pushed["june"]
+    assert pushed["aps"]["category"] == CATEGORY_OPEN  # approved in the app, never from the lock screen
+
+
+def test_in_a_desk_task_a_reminder_on_a_list_june_names_after_a_note_asks_with_face_id(real_with_model, fake_model):
+    proposal = a_desk_reminder_after_a_note(real_with_model, fake_model, {"title": "Call Sam Rivera about the boat", "list": "Family"})
+    assert (proposal.tier, proposal.outside_note) == ("auth", "mail")  # a named list may be shared: others see it at once

@@ -1892,7 +1892,7 @@ class State:
     async def _keep_after_ok(
         self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done, *,
         kind: str = "other", no: str = "They said no. Don't keep it.", skipped: str | None = None, outcome: str | None = None, summary: str | None = None, most: int | None = None,
-        proposal_id: str | None = None,
+        proposal_id: str | None = None, at_least: str | None = None,
     ):
         """A note, a skill or a file the gate wants their OK for: an approval in a Desk task, a card in chat, showing
         all of it. ``done(value)`` says how it went once written: (ok, what to say)."""
@@ -1905,7 +1905,8 @@ class State:
         source = turn.get("tainted") if decision.rule == "taint" else ""
         why = self._WAITS.get(source, "You read something from outside") + ", so it" if source else "It"
         if approver is not None:
-            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.", kind=decision.kind, target=target) != "approve":
+            asked = {"at_least": at_least} if at_least else {}  # a Desk approval that must be Face ID says so
+            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.", kind=decision.kind, target=target, **asked) != "approve":
                 self.gate.declined(decision, target)
                 return no, ToolLine(summary=skipped or f"skipped: {title[:60]}"), None, None
             try:
@@ -2087,6 +2088,10 @@ class State:
             for n, r in enumerate(reminders)
         ]
         title = f"Add {len(reminders)} to your Reminders" if len(reminders) != 1 else "Add to your Reminders"
+        # A list June names may be shared, and others see what is added to it at once: after outside text (a note that
+        # came up included), Face ID. The phone doesn't say which list a reminder of yours is in, so no named list can
+        # be known as yours alone; the default list keeps the strength the kind has.
+        named = any(r.get("list") for r in reminders) and self.gate.tainted(turn)
 
         def added(value) -> tuple[bool, str]:
             said, line = value
@@ -2095,7 +2100,7 @@ class State:
         return await self._keep_after_ok(
             acted, hand, lead["title"], title, details, approver, turn, added,
             kind="reminder", no="They said no. Don't add them.", skipped="skipped adding to Reminders", outcome="Added",
-            summary=", ".join(r["title"] for r in reminders), most=MOST_REMINDERS_SHOWN,
+            summary=", ".join(r["title"] for r in reminders), most=MOST_REMINDERS_SHOWN, at_least="auth" if named else None,
         )
 
     async def _complete_reminder(self, args: dict, approver, turn: dict):

@@ -117,6 +117,8 @@ def note_of(turn: dict | None) -> str | None:
     the outside text the turn had in front of it (nothing read in it, no earlier reply); else None."""
     if not turn or not turn.get("notes"):
         return None
+    if any(turn.get(flag) for flag in ("browsed", "fetched", "read")):
+        return None  # the older flags for a page, a fetch or a read (``gate.TAINT_FLAGS``): outside text read in the turn
     sources = set(turn.get("sources") or ())
     if not sources and isinstance(turn.get("tainted"), str):
         sources = {turn["tainted"]}

@@ -294,9 +294,10 @@ def test_in_a_desk_task_after_a_read_adding_waits_for_the_approval(phone):
     state = june(phone)
     asked = []
 
-    async def approver(command, why, folder="", explain=None, kind="command.run", target=""):
+    async def approver(command, why, folder="", explain=None, kind="command.run", target="", at_least=None):
         asked.append((command, why))
         assert kind == "reminders.add" and target == "Milk"  # not a command: no workspace in what is signed
+        assert at_least == "auth"  # a list June names, after outside text: Face ID
         return "approve" if len(asked) == 2 else "deny"
 
     items = {"items": [{"title": "Milk", "list": "Groceries", "notes": "Oat, not soy"}, *GROCERIES["items"][1:]]}
