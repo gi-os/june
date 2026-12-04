@@ -44,7 +44,7 @@ from .accounts import Account, Links, MailAccounts
 from .imap import Fetched, MailError, batches, sign_in, tls_connection
 from .mailpage import make_router
 from .names import Names
-from .redact import redact
+from .redact import redact_all
 from .settings import InboxSettings
 from .store import Entry, InboxStore, Thread, stamp
 
@@ -273,8 +273,27 @@ class Inbox:
         """Begin reading in the background. Needs a running event loop."""
         self._learning = asyncio.Lock()
         self._wake = asyncio.Event()
+        self._drop_unsafe_held()
         if self._task is None:
             self._task = asyncio.get_running_loop().create_task(self._run(), name="june-inbox")
+
+    def _drop_unsafe_held(self) -> None:
+        """Facts waiting for the owner were made under older, narrower rules: the ones the rules now mask are dropped,
+        so what the owner is asked to keep never holds a code or a password. Cheap, and the same on every start."""
+        from ..importer import take_out_secrets
+
+        try:
+            gone = self.held.drop_unsafe(lambda text: learn._clean_of_secrets(text) and take_out_secrets(text) == text)
+        except OSError as problem:
+            log.warning("Couldn't check the facts waiting for you (%s)", type(problem).__name__)
+            return
+        if gone:
+            log.info("Dropped %s waiting facts that hold a code or a password under the current rules", gone)
+            # The owner is told, with a count and nothing of the words: it is on the list they review, so it shows in What June Did.
+            self.state.record_change(
+                "changed", f"Removed {gone} fact{'s' if gone != 1 else ''} waiting for your review",
+                detail="They held a code or a password.", on_her_own=True,
+            )
 
     async def stop(self) -> None:
         task, self._task = self._task, None
@@ -715,7 +734,7 @@ class Inbox:
         since = max(thread.first_at, thread.last_at - LOOK_BACK) - edge  # a chat of years: only the end of it is wanted
         found = chatdb.read(self.cfg.chat_db_path, since, thread.last_at + edge, chat)
         entries = [self._text_entry(text) for text in found]
-        return [{"at": e.at, "sender": e.sender, "me": e.me, "text": redact(e.body)} for e in entries]
+        return [{"at": e.at, "sender": e.sender, "me": e.me, "text": redact_all(e.body)} for e in entries]
 
     def _again_mail(self, thread: Thread, rows: list[dict], opened: list) -> list[dict]:
         wanted: dict[tuple[str, str], dict[int, tuple[str, bool]]] = {}  # (account, folder) -> uid -> (validity it was kept under, written by you)
@@ -743,7 +762,7 @@ class Inbox:
                             continue
                         me = uids[fetched.uid][1]
                         who = "You" if me else (mail.from_name or mail.from_addr.split("@")[0])
-                        found.append({"at": fetched.arrived, "sender": who, "me": me, "text": redact(mail.text)})
+                        found.append({"at": fetched.arrived, "sender": who, "me": me, "text": redact_all(mail.text)})
             finally:
                 session.close()
                 session.dispose()  # this thread is the one that was reading: closing is safe here, and it also ends an aborted read
