@@ -4,7 +4,7 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 ## Unreleased
 
-Nothing yet.
+- **Today, a day and the Map are lighter on the server when a lot is imported.** Each imported file is read once for all that a screen shows, the Map's places are worked out once until something changes, and Today's stream no longer holds up other requests while it works out its first batch.
 
 ## 0.7.0 (2026-12-03)
 
