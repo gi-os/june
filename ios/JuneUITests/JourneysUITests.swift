@@ -34,7 +34,8 @@ final class JourneysUITests: XCTestCase {
 
     @MainActor
     private func noErrors(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let error = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Could not'")).firstMatch
+        // (not a card's note, "Could not check this": the sample Today has an unchecked card on purpose)
+        let error = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Could not' AND identifier != 'streamNote'")).firstMatch
         XCTAssertFalse(error.exists, "Error on screen: \(error.label)", file: file, line: line)
     }
 
@@ -146,19 +147,16 @@ final class JourneysUITests: XCTestCase {
         noErrors(app)
     }
 
-    /// Open on the card goes to the place's page. KNOWN DEFECT, issue 622: the sample data has no page for a sample place, so
-    /// the page says "Could not load this page." (the sheet itself opens).
+    /// Open on the card goes to the place's page, with what the sample says about the place.
     @MainActor
     func testOpenOnAPlaceCardShowsThePlacesPage() {
         let app = launch(["-JuneTab", "map"])
         openMarketHallCard(app)
         app.buttons["Open page Market hall"].tap()
-        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10), "No page opened after Open")
-
-        continueAfterFailure = true
-        XCTExpectFailure("issue 622: the sample places have no page, so Open shows Could not load this page") {
-            XCTAssertFalse(app.staticTexts["Could not load this page."].waitForExistence(timeout: 5), "The place's page could not be loaded")
-        }
+        XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 10), "No page opened after Open")
+        let summary = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'olive bread'")).firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 10), "The page doesn't show what the sample says about the market")
+        XCTAssertFalse(app.staticTexts["Could not load this page."].exists, "The place's page could not be loaded")
     }
 
     /// A card opened by the launch argument is the same card (`AccessibilityAuditTests.testPlaceCard` opens it that
