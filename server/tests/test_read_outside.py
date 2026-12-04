@@ -10,10 +10,11 @@ import contract
 from app_rig import REAL_TOKEN, make_rig, write_app
 from helpers import fails, ok, until
 from phone import Phone
-from june_server import push
+from june_server import intents, push
 from june_server.memory.pagefile import Source
 from june_server.models import Proposal, ProposalDetail, ProposalEdit, dump
 from june_server.proposals import Proposals
+from june_server.sentinel import KINDS
 from test_chat import send
 from test_desk_real import events as task_events, new_task, status as task_status
 from test_local_model import fake_model  # noqa: F401 (fixture)
@@ -150,6 +151,29 @@ def test_the_mark_is_kept_across_an_edit_and_a_restart_and_an_old_file_reads_as_
     path.write_text(json.dumps(saved))
     older = Proposals(0, None, path)
     assert older.get("prop_after").read_outside is None and "read_outside" not in dump(older.get("prop_after"))
+
+
+def test_a_card_whose_save_failed_still_shows_its_mark_and_never_comes_back_without_it(tmp_path, monkeypatch):
+    path = tmp_path / "proposals.json"
+    store = Proposals(0, None, path)
+    store.add(card("prop_saved"), read_outside=True)
+    monkeypatch.setattr(store, "_write", lambda: False)  # the disk is full from here on
+    shown = store.add(card("prop_unsaved"), read_outside=True)
+    assert store.get("prop_unsaved").read_outside is True and shown.tier == "auth"  # what shows is marked
+    edited = store.edit("prop_saved", [ProposalEdit(detail_id="what", value="Dentist, then the bank")])  # not saved either
+    assert edited.read_outside is True and edited.intent.tier == "auth"
+    again = Proposals(0, None, path)  # a restart: what wasn't saved is gone, and what was keeps its mark
+    assert not again.has("prop_unsaved") and again.get("prop_saved").read_outside is True
+
+
+def test_no_card_is_weaker_than_before():
+    """Unmarked, every kind gets the tier it got before; marked, only ever ``auth``."""
+    for kind in [*KINDS, "other", "command.run", "app.read", "app.change", "job.create"]:
+        for amount in (None, "5.00"):
+            for at_least in (None, "auth"):
+                before = "auth" if kind in intents.AUTH or kind.startswith("command.") or amount or at_least == "auth" else "tap"
+                assert intents.tier_for(kind, amount, at_least) == before, kind
+                assert intents.tier_for(kind, amount, at_least, read_outside=True) == "auth", kind
 
 
 # --- pushes -------------------------------------------------------------------------------------------------------------

@@ -156,10 +156,13 @@ def verify(key: str, signature: str, message: bytes) -> bool:
 # --- tiers and grants -----------------------------------------------------------------------------
 
 
-def tier_for(kind: str, amount: str | None = None, at_least: str | None = None, read_outside: bool = False) -> str:
+def tier_for(kind: str, amount: str | None = None, at_least: str | None = None, *, read_outside: bool = False) -> str:
     """Which key must sign: ``auth`` for the kinds in AUTH, every command kind (``command.*``), anything that
     spends, and anything raised after the task read outside text (``read_outside``), so the owner looks with Face ID
-    whatever the app does; ``tap`` otherwise. ``at_least`` can raise it to ``auth``, never lower it."""
+    whatever the app does; ``tap`` otherwise. ``at_least`` can raise it to ``auth``, never lower it.
+
+    The one place a proposal's tier is picked (``make``): each mark a proposal can carry is a keyword here, and none
+    lowers what the others give."""
     if kind in AUTH or kind.startswith("command.") or amount or at_least == "auth" or read_outside:
         return "auth"
     return "tap"
