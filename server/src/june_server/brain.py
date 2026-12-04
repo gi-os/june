@@ -660,7 +660,7 @@ SOURCE_CATEGORY = {
     "photo": "photos",
     "message": "messages",
     "task": "reminders",
-    "meeting": "recordings",
+    "meeting": "meetings",  # a meeting June recorded or one from a notes service: never_send ``meetings`` (issue 763)
 }
 
 
@@ -849,23 +849,33 @@ Roughly these (add any this list missed):
 
 Don't answer only the first. Work through each one with your tools. Then reply with one short line per ask, in their order: what you found or did, what's waiting on a card, or the one thing you need from them."""
 
+# Things to do, as the first word of an ask.
+_TO_DO = (
+    r"check|find|look|get|set|add|send|book|order|fix|install|restart|update|clean|move|write|draft|make|tell|show|"
+    r"call|email|text|pay|cancel|schedule|run|start|stop|buy|sort|plan|see|reply|answer|back up|download|search|"
+    r"remember|remind|open|turn|put|give|pick|take|create|delete|save|ping|share|forward|invite|reserve|confirm|ask"
+)
 # Where one ask ends and the next begins in a message written the way people talk.
 # A break in a run of spaces is looked for once, where the run starts, so a long run is read once, not once per space.
+# A comma or a plain "and" breaks only when something to do comes next, so "milk, eggs and bread" stays one ask.
 _ASK_BREAK = re.compile(
-    r"(?<=[.?!])\s+|\n+|;\s*|,?(?<!\s)\s+(?:and also|oh and|also|plus|another thing|btw|by the way)\b[,:]?\s*",
+    r"(?<=[.?!])\s+|\n+|;\s*|,?(?<!\s)\s+(?:and also|oh and|also|plus|another thing|btw|by the way)\b[,:]?\s*"
+    rf"|,(?:\s*(?:and|then|and then))?\s+(?=(?:{_TO_DO})\b)"
+    rf"|(?<!\s)\s+(?:and|then|and then)\s+(?=(?:{_TO_DO})\b)"
+    rf"|(?<!\s)\s+(?=\d{{1,2}}[.)]\s+(?:{_TO_DO})\b)",
     re.IGNORECASE,
 )
 # What makes a piece an ask: a question, a request, or a sentence that starts with something to do.
 _ASKING = re.compile(
     r"\?|\b(?:can|could|would|will) you\b|\b(?:i need|i want|i'd like|need you to|make sure|don't forget|"
-    r"remind me|let me know|figure out|find out)\b|^\s*(?:pls\s+|please\s+)?(?:check|find|look|get|set|add|send|"
-    r"book|order|fix|install|restart|update|clean|move|write|draft|make|tell|show|call|email|text|pay|cancel|"
-    r"schedule|run|start|stop|buy|sort|plan|see|reply|answer|back up|download|search|"
-    r"what|what's|how|how's|when|where|who|which|is|are|did|does|do)\b",
+    r"remind me|let me know|figure out|find out)\b|"
+    rf"^\s*(?:pls\s+|please\s+)?(?:{_TO_DO}|what|what's|how|how's|when|where|who|which|is|are|did|does|do)\b",
     re.IGNORECASE,
 )
 # Words that only lead into an ask, taken off its front: "btw" and the like too, for an ask that starts a new line.
-_LEAD_IN = re.compile(r"^(?:(?:ok|okay|so|and|oh|also|plus|then|but|btw|by the way|another thing)\b[\s,:]*)+", re.IGNORECASE)
+_LEAD_IN = re.compile(
+    r"^(?:(?:(?:ok|okay|so|and|oh|also|plus|then|but|btw|by the way|another thing)\b|\d{1,2}[.)])[\s,:]*)+", re.IGNORECASE
+)
 
 
 def asks_in(text: str) -> list[str]:

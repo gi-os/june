@@ -29,17 +29,26 @@ from .saving import NotSaved, Saver
 
 # What you can forbid from ever leaving home: the source ids, and money. A connector's id (con_notion) can go
 # in there too: ``PrivacyStore.categories`` adds the ones this server knows.
-CATEGORIES = ("mail", "calendar", "contacts", "photos", "health", "location", "reminders", "messages", "notes", "money")
+CATEGORIES = ("mail", "calendar", "contacts", "photos", "health", "location", "reminders", "messages", "notes", "meetings", "money")
 # What a new setup keeps home. Mail joined the list in 0.11: a server that had saved privacy settings, or was set up
 # before it (it already has paired devices), keeps what it had (``LEGACY_NEVER_SEND``), and only a new setup gets this.
-DEFAULT_NEVER_SEND = ["mail", "messages", "health", "money", "location"]
+# Meetings joined it later (issue 763), and a server set up before that gets them too, with a card that says so
+# (``PrivacyStore._keep_meetings_home``).
+DEFAULT_NEVER_SEND = ["mail", "messages", "meetings", "health", "money", "location"]
 LEGACY_NEVER_SEND = ["messages", "health", "money", "location"]
+# The one-time card about meetings: "due" until it is on Today, "shown" from then until it is answered, "answered" after.
+# "none" on a new setup, which starts with meetings in the list. A file saved before has no such key.
+MEETINGS_CARD = ("none", "due", "shown", "answered")
 CLOUD_AGENT = "claude"
 # A category in the owner's words (a connector's or an app's id is named by the server: ``PrivacyStore.label_of``).
 CATEGORY_WORDS = {
     "mail": "Mail", "calendar": "Calendar", "contacts": "Contacts", "photos": "Photos", "health": "Health",
-    "location": "Location", "reminders": "Reminders", "messages": "Messages", "notes": "Notes", "money": "Money",
+    "location": "Location", "reminders": "Reminders", "messages": "Messages", "notes": "Notes",
+    "meetings": "Meeting notes and transcripts", "money": "Money",
 }
+# What taking a category out of never_send lets happen, where "no longer kept at home" would say less: the key signs
+# these words, so an approval to send meetings names their transcripts (issue 763).
+LET_OUT_WORDS = {"meetings": "may be sent to Claude"}
 
 log = logging.getLogger("june.privacy")
 
@@ -59,6 +68,8 @@ _TOUCHES = {
     "contacts": re.compile(r"\b(contact|contacts|phone number)\b", re.IGNORECASE),
     "reminders": re.compile(r"\b(reminder|reminders)\b", re.IGNORECASE),
     "notes": re.compile(r"\b(my notes)\b", re.IGNORECASE),
+    # What a meeting holds, not the word itself: "Team meeting at 3" is a calendar event and follows ``calendar``.
+    "meetings": re.compile(r"\b(meeting notes|notes from (?:the|my|our|that) meeting|transcripts?|recordings?)\b", re.IGNORECASE),
 }
 
 
@@ -97,6 +108,11 @@ class PrivacyStore:
         self.on_change: Callable[[], None] = lambda: None
         self._asked: dict[str, tuple[asyncio.Future, list[str]]] = {}
         self._path = path  # where the settings are kept, so a restart doesn't reset them
+        self.meetings_card = "none"
+        self._saved_before_meetings = False  # the file was saved before meetings joined the list
+        # What an update put in never_send and you haven't taken out since: it kept more at home without you asking, so
+        # it doesn't count as your settings getting stricter for what was set up before (``State._tightened``).
+        self.added_by_update: frozenset[str] = frozenset()
         # What was saved for a model at home. A Claude server doesn't use these (the cloud is always allowed
         # there) but must not overwrite them: on the day the server goes back to a model at home, "never" is still "never".
         self._home_cloud = "ask"
@@ -110,7 +126,9 @@ class PrivacyStore:
             if fresh and set_up_before:
                 self.settings.never_send = list(LEGACY_NEVER_SEND)
             self._load()
-            if fresh:
+            if self._saved_before_meetings or (fresh and set_up_before):
+                self._keep_meetings_home()
+            elif fresh:
                 # A new setup's defaults are saved from the first run: a later change to them never moves it. They hold
                 # in memory if this can't be written, and are written with the next change.
                 try:
@@ -123,6 +141,15 @@ class PrivacyStore:
     def _load(self) -> None:
         try:
             saved = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return  # nothing kept yet, or unreadable: the careful defaults stay
+        if isinstance(saved, dict):
+            # Decided before any entry below can fail to read: a file saved before meetings joined the list gets them kept
+            # home (``_keep_meetings_home``), even when a consent or another entry in it can't be read (issue 763).
+            self._saved_before_meetings = "meetings_card" not in saved
+            if saved.get("meetings_card") in MEETINGS_CARD:
+                self.meetings_card = saved["meetings_card"]
+        try:
             never = saved["never_send"]
             if isinstance(never, list) and all(category in CATEGORIES or _is_connector(category) for category in never):
                 # A connector that isn't in the config any more stays in the list: if it comes back, it is still kept home.
@@ -134,8 +161,26 @@ class PrivacyStore:
             if not self.on_claude:
                 self.settings.cloud = self._home_cloud
                 self.settings.remembered = remembered
+            added = saved.get("added_by_update", [])
+            if isinstance(added, list):
+                self.added_by_update = frozenset(c for c in added if c in self.settings.never_send)
         except (OSError, ValueError, KeyError, TypeError):
-            return  # nothing kept yet, or unreadable: the careful defaults stay
+            return  # an entry that can't be read: the careful defaults stay for it and what follows it
+
+    def _keep_meetings_home(self) -> None:
+        """Meetings in never_send on a server set up before they joined the list. It only keeps more at home, so it needs
+        nobody's OK: in effect at once, then saved, and tried again if the disk won't take it (saving.py). A card on
+        Today says so, once, and offers the way out, which asks for the owner's key (``PrivacyService.ask_to_send``). No
+        answer keeps them home."""
+        self.meetings_card = "due"
+        new = self.settings.model_copy(deep=True)
+        if "meetings" not in new.never_send:
+            new.never_send = self._ordered([*new.never_send, "meetings"])  # in the fixed order, as every start reads it
+            self.added_by_update = self.added_by_update | {"meetings"}
+        try:
+            self._commit(new)
+        except NotSaved:
+            pass  # in effect, and written when the disk takes it
 
     @staticmethod
     def _rank(use: str) -> int:
@@ -144,6 +189,8 @@ class PrivacyStore:
     def _texts(self, settings: Privacy) -> tuple[str, str | None]:
         """What each file would hold for these settings: the settings, and the spaces' rules (None: no spaces file)."""
         kept = settings.model_dump(mode="json", exclude={"proposal"})  # the answer to a change carries one: it is not a setting
+        kept["meetings_card"] = self.meetings_card
+        kept["added_by_update"] = sorted(c for c in self.added_by_update if c in settings.never_send)
         if self.on_claude:
             kept["cloud"], kept["remembered"] = self._home_cloud, self._home_remembered
         rules = None
@@ -166,6 +213,7 @@ class PrivacyStore:
 
     def _adopt(self, new: Privacy) -> None:
         """Make ``new`` the settings, in place: other code holds ``self.settings``."""
+        self.added_by_update = frozenset(c for c in self.added_by_update if c in new.never_send)  # taken out: it's yours now
         self.settings.cloud, self.settings.never_send = new.cloud, new.never_send
         self.settings.remembered, self.settings.spaces = new.remembered, new.spaces
 
@@ -275,6 +323,33 @@ class PrivacyStore:
         with self._lock:
             self.commit(self.plan(patch), spaces=bool(patch.spaces))
             return self.settings
+
+    # --- meetings, kept home (issue 763) ---
+
+    def meetings_card_open(self) -> bool:
+        """Whether the card about meetings is on Today: until it is answered."""
+        return self.meetings_card in ("due", "shown")
+
+    def meetings_card_shown(self) -> None:
+        """The card is on Today now. It stays the one card until it is answered."""
+        if self.meetings_card == "due":
+            self.meetings_card = "shown"
+            self._save_marks()
+
+    def meetings_card_answered(self) -> None:
+        if self.meetings_card_open():
+            self.meetings_card = "answered"
+            self._save_marks()
+
+    def _save_marks(self) -> None:
+        """The card's state, in the settings file, tried again if the disk won't take it."""
+        if self._path is None:
+            return
+        with self._lock:
+            try:
+                self.saver.write(self._path, self._texts(self.settings)[0], takes=True)
+            except NotSaved:
+                pass
 
     def keep_home(self, category: str) -> None:
         """Put a category in never_send now. It only keeps more at home, so it needs nobody's OK (taking it out does)."""

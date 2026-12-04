@@ -546,8 +546,11 @@ def test_claude_gets_no_work_meetings_and_never_a_meeting_s_notes(on_claude):
     state.services.on = lambda day: [work_meeting(day, notes), work_meeting(day, notes, space=None)] if day == clock.today() else []
     state.services.work_sources = lambda: ["notes_work"]
     said = use(on_claude, state, "calendar", on_cloud(state), **{"from": "2026-12-01"})
-    assert "Lunch with Sam" in said and "Budget review" not in said and SECRET not in said
+    assert "Lunch with Sam" not in said and "Budget review" not in said and SECRET not in said  # meetings stay home (#763)
     assert "(Work meetings are kept at home, so left out, and so are events at the same time.)" in said
+    set_privacy(on_claude, {"never_send": [c for c in state.privacy.settings.never_send if c != "meetings"]})  # out, with the key: the work space's rule still holds
+    said = use(on_claude, state, "calendar", on_cloud(state), **{"from": "2026-12-01"})
+    assert "Lunch with Sam" in said and "Budget review" not in said and SECRET not in said
     home_said = use(on_claude, state, "calendar", {"withheld": frozenset()}, **{"from": "2026-12-01"})
     assert f"Budget review {SECRET}" in home_said and "Lunch with Sam" in home_said
     assert "decided" not in home_said  # notes come from recordings: no model gets them from this tool
