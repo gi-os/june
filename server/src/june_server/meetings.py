@@ -30,7 +30,7 @@ import re
 import secrets
 import shutil
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 from . import clock, sample_life
@@ -137,6 +137,7 @@ class Meetings:
         self._jobs: set[asyncio.Task] = set()
         self.settings = settings or MeetingSettings()
         self.state = state  # for the gate, the model at home and the privacy rules
+        self.device_here: Callable[[str], bool] = lambda device_id: True  # whether a device is still paired (the app sets it)
         # A real server keeps its meetings; the sample server keeps them in a folder that goes with it.
         self._temp = None if folder is not None else tempfile.TemporaryDirectory(prefix="june-meetings-")
         self.folder = folder if folder is not None else Path(self._temp.name)
@@ -588,8 +589,24 @@ class Meetings:
 
         return ModelNotes(brain, wait)
 
+    def _sender_gone(self, record: _Record) -> bool:
+        """Whether the phone that sent this recording was removed (while the parts were joined, or while the server was off),
+        and so it is held for the owner. Asked where the work starts and before the notes are written, so the hold doesn't
+        depend on when the removal was seen."""
+        if record.held:
+            return True
+        by = record.sent_by or {}
+        if not by.get("id") or self.device_here(by["id"]):
+            return False
+        record.held = str(by.get("name") or "a removed device")
+        record.job = None
+        self._fail(record, "Held until you say what to do with it", keep_audio=True)
+        return True
+
     async def _process(self, record: _Record) -> None:
         try:
+            if self._sender_gone(record):
+                return
             if record.pending is None:
                 if self.transcriber is None:
                     raise TranscribeError("No transcription address is set in the config yet")
@@ -599,7 +616,7 @@ class Meetings:
                 await self._hold(record, "transcribing")
                 if self._sample:
                     await asyncio.sleep(self._delay * 2)
-                if record.held:
+                if self._sender_gone(record):
                     return  # the hold stands whatever the cancel does: the audio is left for the owner
                 segments = await self.transcriber.transcribe(audio, RECORDING_TYPE, lambda percent: self._percent(record, percent))
                 if record.held:
@@ -609,7 +626,7 @@ class Meetings:
                     record.meeting.ends_at = max(record.meeting.ends_at, record.meeting.starts_at + dt.timedelta(seconds=segments[-1].until_s))
                 self._progress(record, "writing", 0)
                 self._save(record)  # the words are saved first ...
-            if record.held:
+            if self._sender_gone(record):
                 return
             self._forget_audio(record)  # ... and only then does the sound go: it isn't needed again
             self._progress(record, "writing", 0)
@@ -690,10 +707,11 @@ class Meetings:
         if record is None or not record.held:
             raise ApiError(409, "conflict", "Nothing is held for this meeting")
         was, record.held = record.held, None
+        sender, record.sent_by = record.sent_by, None  # the owner chose: the sender being gone no longer holds it
         try:
             self.retry(meeting_id)
         except ApiError:
-            record.held = was  # it did not start: it is still held
+            record.held, record.sent_by = was, sender  # it did not start: it is still held
             raise
 
     def discard_held(self, meeting_id: str) -> None:
