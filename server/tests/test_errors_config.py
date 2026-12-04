@@ -71,16 +71,23 @@ def test_the_local_config_is_found_from_a_subfolder(tmp_path, monkeypatch):
 
 def test_the_environment_can_name_the_config(tmp_path, monkeypatch):
     path = tmp_path / "june.toml"
-    path.write_text("[server]\nport = 9100\nunknown_key = true\n")
+    path.write_text("[server]\nport = 9100\n")
     monkeypatch.setenv(config.CONFIG_ENV, str(path))
     assert config.load_settings().server.port == 9100
 
 
-@pytest.mark.parametrize("email", ['"june"', '7', '"sample@users.noreply.github.com' + '.invalid"'])
+@pytest.mark.parametrize("email", ['"june"', '"sample@users.noreply.github.com' + '.invalid"'])
 def test_a_non_noreply_commit_email_is_rejected(tmp_path, email):
     path = tmp_path / "june.toml"
     path.write_text(f"[server]\ngit_commit_email = {email}\n")
     with pytest.raises(ValueError, match=r"server\.git_commit_email must be a GitHub noreply address"):
+        config.load_settings(path)
+
+
+def test_a_commit_email_that_is_not_text_is_rejected(tmp_path):
+    path = tmp_path / "june.toml"
+    path.write_text("[server]\ngit_commit_email = 7\n")
+    with pytest.raises(config.ConfigError, match=r"\[server\] git_commit_email accepts only text"):
         config.load_settings(path)
 
 

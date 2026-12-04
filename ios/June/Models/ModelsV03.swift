@@ -39,10 +39,12 @@ struct Money: Codable, Hashable, Sendable {
 
     var decimal: Decimal? { Decimal(string: amount, locale: Locale(identifier: "en_US_POSIX")) }
 
-    /// "$6.75". Falls back to the raw text when the amount isn't a number.
-    var formatted: String {
+    /// "$6.75", in the phone's own format ("6,75 $" in some regions). Falls back to the raw text when the amount isn't a number.
+    var formatted: String { text(in: .autoupdatingCurrent) }
+
+    func text(in locale: Locale) -> String {
         guard let value = decimal else { return "\(amount) \(currency)" }
-        return value.formatted(.currency(code: currency).locale(Locale(identifier: "en_US")))
+        return value.formatted(.currency(code: currency).locale(locale))
     }
 }
 

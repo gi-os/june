@@ -110,6 +110,7 @@ class Service:
         self.refresh: dict[str, str] = {}
         self.feed = {"text": "Nothing new."}  # what ``read_inbox`` says
         self.token_forms: list[dict] = []  # what /token was asked, for checking scopes on a refresh
+        self.expires_in = 3600  # what each token answer says the access token lasts
         self.documents = False  # takes a client ID metadata document (a client_id that is an https address)
         self.document_redirects: list[str] = []  # where the document says a sign-in may come back to
         self.document_clients: list[str] = []  # the addresses it was asked to take as a client
@@ -207,7 +208,7 @@ class Service:
         token, refresh = f"at-{secrets.token_hex(8)}", f"rt-{secrets.token_hex(8)}"
         self.access.add(token)
         self.refresh[refresh] = token
-        await self._json(send, 200, {"access_token": token, "token_type": "Bearer", "expires_in": 3600, "refresh_token": refresh})
+        await self._json(send, 200, {"access_token": token, "token_type": "Bearer", "expires_in": self.expires_in, "refresh_token": refresh})
 
     async def _mcp(self, scope: Scope, receive: Receive, send: Send) -> None:
         bearer = dict(scope["headers"]).get(b"authorization", b"").decode().removeprefix("Bearer ")
@@ -217,6 +218,14 @@ class Service:
             })
             return
         await self.inner(scope, receive, send)
+
+    def expire_access(self) -> None:
+        """Every access token stops working, as one that ran out would. The refresh tokens stay good."""
+        self.access.clear()
+
+    def grants(self) -> list[str]:
+        """The grant types /token was asked for, in order."""
+        return [form.get("grant_type", "") for form in self.token_forms]
 
     def sign_out_everyone(self) -> None:
         """The service turns every sign-in down, refreshing included."""

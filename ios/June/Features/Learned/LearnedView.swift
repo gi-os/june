@@ -43,10 +43,10 @@ struct LearnedView: View {
 
     private static let words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
 
-    /// "No changes yet", "One change", "Two changes" up to "Nine changes", then "12 changes".
+    /// "Nothing learned yet", "One change", "Two changes" up to "Nine changes", then "12 changes".
     static func changesLine(_ count: Int) -> String {
         switch count {
-        case ..<1: "No changes yet"
+        case ..<1: "Nothing learned yet. June looks for patterns overnight and lists them here."
         case 1: "One change"
         case 2...9: "\(words[count]) changes"
         default: "\(count) changes"
@@ -56,7 +56,8 @@ struct LearnedView: View {
     private var header: some View {
         let count = selected?.changes.count ?? 0
         return VStack(alignment: .leading, spacing: 6) {
-            Text("While you slept").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
+            Text("Learned").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
+            Text("While you slept").font(.footnote).foregroundStyle(Color.ink3)
             HStack(spacing: 12) {
                 Text(Self.changesLine(count))
                     .font(.footnote).foregroundStyle(Color.ink3)
@@ -138,7 +139,7 @@ struct LearnedView: View {
                     .foregroundStyle(Color.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 if let score = night.score {
-                    Text("Test score \(score.before) to \(score.after) · \(score.questions) questions")
+                    Text("Test score \(score.before) to \(score.after) · \(CountText.count(score.questions, "question"))")
                         .font(.caption).foregroundStyle(Color.ink2)
                 }
                 if let voice = night.voice?.summary {

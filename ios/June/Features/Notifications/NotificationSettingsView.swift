@@ -14,11 +14,11 @@ struct NotificationSettingsView: View {
     }
 
     private let kinds: [Kind] = [
-        Kind(id: "needsYou", title: "Needs You", caption: "Something is waiting for your OK", keyPath: \.needsYou),
+        Kind(id: "needsYou", title: "Needs your OK", caption: "Something is waiting for your OK", keyPath: \.needsYou),
         Kind(id: "reminders", title: "Reminders", caption: "The ones you asked for", keyPath: \.reminders),
-        Kind(id: "done", title: "Finished", caption: "Something you started is done", keyPath: \.done),
+        Kind(id: "done", title: "Done", caption: "Something you started is done", keyPath: \.done),
         Kind(id: "suggestions", title: "Suggestions", caption: "Ideas from June", keyPath: \.suggestions),
-        Kind(id: "recap", title: "Evening Recap", caption: "What June did today", keyPath: \.recap)
+        Kind(id: "recap", title: "Evening recap", caption: "What June did today", keyPath: \.recap)
     ]
 
     var body: some View {
