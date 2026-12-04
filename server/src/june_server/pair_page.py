@@ -69,8 +69,13 @@ def base_address(public_url: str) -> str:
     return base
 
 
-def pairing_link(code: str, public_url: str = "", host: str = "", port: int = 8787) -> str | None:
-    """The link to print for ``code``, or None when there is no address a phone could use."""
+def pairing_link(code: str, public_url: str = "", host: str = "", port: int = 8787, home=None) -> str | None:
+    """The link to print for ``code``, or None when there is no address a phone could use. ``home`` is the server's own
+    key (``home_tls.HomeKey``) when it serves https on home Wi-Fi: the link is then the app link, with the neutral name
+    and ``pin``, and never the web link (that listener serves no browser)."""
+    if home is not None and not public_url:
+        server = quote(home.base(port), safe="")
+        return f"june://pair?server={server}&code={quote(code, safe='')}&pin={home.pin}"
     if public_url:
         return f"{base_address(public_url)}/pair#code={quote(code, safe='')}"
     if host in LOOPBACK or host in WILDCARD:

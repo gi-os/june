@@ -27,6 +27,8 @@ def pair(body: PairBody, request: Request, response: Response) -> PairResult:
     if not came_privately(request):
         raise ApiError(403, "forbidden", "Pairing needs Tailscale, https or this machine")
     if body.client == "web":
+        if request.scope.get("june_home"):  # the home Wi-Fi listener serves the app only (contract: Home Wi-Fi)
+            raise ApiError(403, "forbidden", "Use the June app at home, or Tailscale for a browser")
         return _pair_browser(body, request, response)
     keys = signing.keys_from(body.keys)
     devices = request.app.state.devices
