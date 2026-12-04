@@ -340,6 +340,13 @@ def ran_out(proposals, record: dict, now: dt.datetime | None = None) -> str:
 ACCESS = {"app": "Everything", "mcp": "Tools only", "read": "Look only"}
 
 
+def kind_of(record: dict) -> str:
+    """What a device is, for the owner to read: June's own app, a browser, or an outside app (a tool, or a client that only looks)."""
+    if record.get("client") == "web":
+        return "Browser"
+    return "App" if (record.get("scope") or "app") == "app" else "Outside app"
+
+
 def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
     """The owner's request for a device that waits: a ``device.add`` proposal (tier ``auth``) on the devices that sign.
     Approving switches the device on, and lets an ``app`` device approve; denying removes it.
@@ -355,11 +362,10 @@ def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
     code = record.get("check_code") or ""
     who = f"A device named '{name}'" if name else "A device"
     check = f" Check that your new device shows {code}." if code else ""
-    web = record.get("client") == "web"
     details = [
         ProposalDetail(id="paired", label="Paired", value=_when(record), editable=False),
         ProposalDetail(id="reached", label="Reached June by", value=record.get("reached") or "unknown", editable=False),
-        ProposalDetail(id="kind", label="Kind", value="Browser" if web else "App", editable=False),
+        ProposalDetail(id="kind", label="Kind", value=kind_of(record), editable=False),
         ProposalDetail(id="access", label="Access", value=ACCESS.get(record.get("scope") or "app", "Everything"), editable=False),
     ]
     if code:

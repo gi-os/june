@@ -192,9 +192,9 @@ def test_the_details_say_what_the_server_knows_about_a_tool_and_a_read_device(se
     phone = pair(server, "iPhone", Phone())
     tool, reader = pair(server, "Coding tool", scope="mcp"), pair(server, "Widget", scope="read")
     seen = {item["label"]: item["value"] for item in phone.proposal(request_for(phone, tool))["details"]}
-    assert seen["Access"] == "Tools only" and seen["Kind"] == "App"
+    assert seen["Access"] == "Tools only" and seen["Kind"] == "Outside app"  # not June's own app: the card says so
     seen = {item["label"]: item["value"] for item in phone.proposal(request_for(phone, reader))["details"]}
-    assert seen["Access"] == "Look only"
+    assert seen["Access"] == "Look only" and seen["Kind"] == "Outside app"
 
 
 @pytest.mark.parametrize(
