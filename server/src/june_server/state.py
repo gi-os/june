@@ -115,14 +115,14 @@ from .app_suggestions import AppSuggestions
 from .app_tools import use_app_tool
 from .apps import Apps, SandboxRunner, sample_root
 from .sample_apps import money_data as sample_money, sample_apps
-from .agent_tools import AgentTools
+from .agent_tools import MOST_DRAFT, AgentTools
 from . import capabilities
 from .hustle import Watch
 from .brain_watch import BrainWatch
 from .checkins import Checkins
 from .stream import Stream
 from .claude import RAW, ClaudeBrain, prepared_image
-from .commands import Commands, list_files, read_file
+from .commands import Commands, list_files, read_file, stop_all as stop_commands
 from .budgets import FILE as BUDGETS_FILE
 from .budgets import Budgets, metered
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
@@ -133,10 +133,11 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .inbox.drafts_folder import Copy, ImapDrafts
 from .inbox.imap import MailError
-from .life import REMINDER_DONE, Life
+from .life import REMINDER_DONE, RESTART_SEEN, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
+from june_keys.client import KeysClient
 from .app_packages import Packages
 from .app_packages.catalog import CHECKOUT as CATALOG, Catalog
 from .app_packages.hooks import StateHooks
@@ -154,6 +155,7 @@ from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .taint import LinkFilter, Outside, in_owners_sentences, in_owners_words, pages_outside, said_by_owner
+from .saving import Saver
 from .threads import MAIN, Chat
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -168,6 +170,17 @@ MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she ca
 MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
 MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
+DISK_CARD = "card_disk_full"  # a change couldn't be saved, or there is no room left to save one (saving.py)
+DISK_TITLES = {"waiting": "June couldn't save a change", "full": "The disk is full", "nearly": "The disk is nearly full"}
+DISK_WORDS = {  # what June says in the chat each time what is wrong with saving changes (the card holds the full sentence)
+    "waiting": "I couldn't save a change. It is on now, but a restart would undo it. I'll save it as soon as I can.",
+    "full": "The disk is full. A change you make now may not be saved. Free some space on the server's disk.",
+    "nearly": "The disk is nearly full. Free some space on the server's disk, so changes keep saving.",
+    "saved": "Saved. What you changed is on the disk now, so a restart keeps it.",
+    "room": "There is room on the disk again.",
+}
+SAVE_LOOK_SECONDS = 2.0  # how often what couldn't be saved is tried again, while any of it waits: no request is needed
+SAVE_RESERVE_SECONDS = 30.0  # and, when nothing waits, how often the reserve is looked after
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
 
@@ -303,6 +316,10 @@ class State:
         self.cards.on_extra = self._charged_more
         # A config file means a real home server: your data or nothing, never sample data.
         self.real = settings.source is not None
+        # One way to write a change that matters, for every store that does (saving.py): app.py hands it to them.
+        self.saver = Saver(settings.server.data_dir if self.real else None)
+        self.saver.on_news = self._disk_news
+        self._saver_job: asyncio.Task | None = None
         # Held while June runs, so `june places apply` and `undo` (they change the importer's notes on disk) can't run next to her.
         self._data_lock = hold_data_folder(settings.server.data_dir) if self.real else None
         for ref in sample.IMAGES.values():
@@ -338,7 +355,8 @@ class State:
             ("mcp.call", "mcp.trusted"), f"{connector_id}/", "sign-in changed", suffix=f"@{account_id}"
         )
         # A work Microsoft 365 account, read only (outlook/, issue 391): a connector with no MCP server, signed in on Microsoft's page.
-        self.outlook = Outlook(settings, data if self.real else None, keys_on=Zones.load(settings.source).keys_on)
+        zoned = Zones.load(settings.source)
+        self.outlook = Outlook(settings, data if self.real else None, keys=KeysClient(zoned.keys_socket) if zoned.keys_on else None)
         self.outlook.ask_to_connect = self._ask_to_connect  # a new sign-in waits for the owner's OK, as a connector's does
         self.outlook.gate = self.gate
         self._connect_asks: set[asyncio.Task] = set()
@@ -499,6 +517,7 @@ class State:
         self.worker = Worker(self)
         # What June did, as a log with Undo, and push notifications (see activity.py, changes.py, push.py).
         self.activity = ActivityLog(settings.server.data_dir / "activity.jsonl" if self.real else None)
+        self.activity.on_undo("photos.restore", self.worker.restore_photo_notes)  # the Undo of what the worker took back from photos
         if not self.real:
             sample_activity.seed(self.activity)
         self.changes = Changes(self)
@@ -540,6 +559,8 @@ class State:
         if self.real:
             self.suggestions.resume()
             self.inbox.start()
+        if self.real:
+            self._tell_restart()
         self.checkins.start()
         self.cards.start()  # one-time cards: their charges are looked at until each is closed
         self.schedule.start()
@@ -551,6 +572,70 @@ class State:
         self.brain_watch.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
+        if self.real:
+            self.saver.start()  # the reserve
+            self._saver_job = asyncio.create_task(self._keep_trying())
+
+    _RESTART_WORDS = {
+        "failed": "I restarted before that finished. It may or may not have happened. Check before asking again.",
+        "expired": "I restarted before you answered that. Ask again if you still want it.",
+    }
+
+    def _tell_restart(self) -> None:
+        """Say in plain words what a restart ended: a line in the chat the card came from, an entry in What June Did.
+        Once each: the activity key and the message id are the same on every start, so a second start adds nothing."""
+        self._tell_tasks_cut_off()
+        ended, self.proposals.ended_by_restart = self.proposals.ended_by_restart, []
+        for proposal_id in ended:
+            proposal = self.proposals.get(proposal_id)
+            if proposal.status not in self._RESTART_WORDS:
+                continue
+            title = proposal.title[0].lower() + proposal.title[1:] if proposal.title else "a request"
+            try:
+                self.activity.record(
+                    "other", f"Did not finish: {title}" if proposal.status == "failed" else f"Did not run: {title}",
+                    detail=proposal.result, key=f"restart:{proposal_id}",
+                )
+                where = self._raised_in(proposal_id)
+                if where is None:  # not from a chat (or a Desk task, which says it itself)
+                    continue
+                message_id = f"msg_say_restart_{proposal_id}"
+                if message_id in {m.id for m in self.messages} | self.chat.message_ids():
+                    continue
+                self.keep(Message(
+                    id=message_id, role="june", text=self._RESTART_WORDS[proposal.status], created_at=clock.now(),
+                    where="local", memory=[], tools=[], skills=[], model="",
+                ), where)
+            except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
+                log.warning("Could not say that a restart ended %s (%s)", proposal_id, type(problem).__name__)
+
+    def _tell_tasks_cut_off(self) -> None:
+        """A Desk task a restart cut off: a line in the chat, an entry in What June Did and a push, once (the activity key and
+        the message id are the same on every start)."""
+        ended, self.tasks.ended_by_restart = self.tasks.ended_by_restart, []
+        for task_id in ended:
+            try:
+                task = self.tasks.get(task_id).task
+                title = task.title[:80]
+                self.activity.record("other", f"Did not finish: {title[0].lower() + title[1:] if title else 'a task'}",
+                                     detail="June restarted while it was running.", key=f"restart:{task_id}")
+                message_id = f"msg_say_restart_{task_id}"
+                if message_id not in {m.id for m in self.messages}:
+                    self.keep(Message(
+                        id=message_id, role="june", text=f"I restarted before “{title}” finished. Start it again if you still need it.",
+                        created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model="",
+                    ))
+                self.notifier.task_changed(task)
+            except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
+                log.warning("Could not say that a restart ended %s (%s)", task_id, type(problem).__name__)
+
+    def _raised_in(self, proposal_id: str) -> str | None:
+        """The thread of the chat message that raised this card, or None if no chat message did (or a Desk task did)."""
+        for thread, messages in [(MAIN, self.messages), *self.chat.messages.items()]:
+            for message in messages:
+                if any(p.id == proposal_id for p in message.proposals or []):
+                    return None if message.text.startswith("A Desk task needs") else thread
+        return None
 
     def close_streams(self) -> None:
         """Ask every open event stream to end. Safe to call from a signal handler."""
@@ -560,10 +645,17 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        await asyncio.to_thread(stop_commands)  # a command runs in a session of its own: nothing else ends it with the server
         style_job, self._style_job = self._style_job, None
         if style_job is not None:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
+        saver_job, self._saver_job = self._saver_job, None
+        if saver_job is not None:
+            saver_job.cancel()
+            await asyncio.gather(saver_job, return_exceptions=True)
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.saver.retry)  # one last try: space freed just before a restart still saves what waited
         await self.notifier.stop()
         await self.brain_watch.stop()  # its late answers are chat turns: before the chat stops
         await self.chat.stop()
@@ -635,19 +727,31 @@ class State:
 
     def styled_draft(self, draft: Draft) -> Draft:
         note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
-        # Whether Send works for it now: an email only while sending mail is switched on (Autonomy).
-        return draft.model_copy(update={"style_note": note, "can_send": self._mail_on() if draft.kind == "email" else True})
+        # Whether Send works for it now: an email only while sending mail is switched on (Autonomy), and nothing at all on a
+        # server where no mail or text is delivered yet (``Drafts.sends``, false on a real server today). The app hides Send
+        # then, instead of offering one that asks for an approval and ends "Not sent".
+        works = self.drafts.sends and (self._mail_on() if draft.kind == "email" else True)
+        return draft.model_copy(update={"style_note": note, "can_send": works})
 
     def _mail_on(self) -> bool:
         """Whether sending mail is switched on. A server with no autonomy settings attached (a test's own Sentinel) has no switch."""
         autonomy = self.gate.sentinel.autonomy
         return autonomy is None or autonomy.send_mail
 
-    async def save_to_mail(self, draft_id: str, turn: dict | None = None, *, owner: bool = False, undo: bool = False) -> tuple[Draft, str]:
+    async def save_to_mail(
+        self, draft_id: str, turn: dict | None = None, *, owner: bool = False, undo: bool = False, approver=None,
+        cards: list[Proposal] | None = None,
+    ) -> tuple[Draft, str]:
         """Put an email draft in the owner's own Drafts folder, or (``undo``) take its copy out. Returns the draft and
         a word for the model or the log. Through the gate as ``mail.draft``: the owner's own tap is enough
-        (``owner``), and June on her own follows the Save drafts group and the taint rule. Raises ``ApiError``: 422 for
-        anything but an email, 409 when the gate holds it, 503 when the mailbox can't be reached."""
+        (``owner``), and June on her own follows the Save drafts group and the taint rule. A save the gate holds is
+        offered to the owner on a card (added to ``cards``, for the reply to show), or asked in a Desk task
+        (``approver``): nothing is filed until they say yes.
+
+        Every save and every removal is said in What June Did from here, where it is done (``_filed``, ``_taken_out``),
+        with the Undo that keeps the folder and the app in step. Raises ``ApiError``: 422 for anything but an email,
+        409 when the gate holds it, or when the copy was changed in their mail app and so was left there (the owner is
+        told), 503 when the mailbox can't be reached."""
         draft = self.drafts.get(draft_id)
         if draft.kind != "email":
             raise ApiError(422, "invalid_request", "Only an email can go in your Drafts folder")
@@ -666,25 +770,90 @@ class State:
         async def tap(decision) -> str | None:
             return "tap"  # the owner pressed Save: that is the approval
 
-
         try:
             acted = await self.gate.act("mail.draft", target, "undo" if undo else "", turn, hand, ask=tap if owner else None, says=[target, draft.subject or "", draft.text])
         except MailError as problem:
             raise ApiError(503, "unavailable", str(problem)) from None
         if acted.waiting:
-            return draft, "That needs their OK first, so it waits: tell them what you'd save, and do it when they ask."
+            return await self._offer_save(draft, hand, acted, target, turn if turn is not None else {}, approver, cards, replaced=copy is not None)
         if not acted.ran:
             code = "paused" if acted.decision.rule == "paused" else "conflict"
             raise ApiError(409, code, acted.why_not or "Saving drafts isn't allowed right now")
         if undo:
-            said = {
-                "removed": "Taken out of the Drafts folder.",
-                "gone": "It was already gone from the Drafts folder.",
-                "changed": "You changed it in your mail app, so June left it there. It's yours now.",
-            }.get(acted.value, "Taken out of the Drafts folder.")
-            return self.drafts.unsaved(draft_id), said
-        saved = self.drafts.saved(draft_id, dataclasses.asdict(acted.value))
-        return saved, "Saved in their Drafts folder, not sent."
+            return self._taken_out(draft, acted.value, owner)
+        return self._filed(draft, acted.value, by_owner=owner, replaced=copy is not None), "Saved in their Drafts folder, not sent."
+
+    @staticmethod
+    def _say(write, *args, **fields) -> None:
+        """Say something in What June Did. The log is a bonus: it never fails what was asked."""
+        try:
+            write(*args, **fields)
+        except Exception as problem:  # noqa: BLE001
+            log.warning("Couldn't say what June did (%s)", type(problem).__name__)
+
+    def _filed(self, draft: Draft, copy: Copy, *, by_owner: bool, replaced: bool, key: str | None = None) -> Draft:
+        """A copy of this draft is in the owner's Drafts folder. The draft keeps where it is, and What June Did says so,
+        with the Undo that takes the copy out again (and that is only offered while this is the copy that is there)."""
+        saved = self.drafts.saved(draft.id, dataclasses.asdict(copy))
+        self.drafts.settle_save(draft.id)  # saved, so a card that asked to is not needed
+        self._say(self.changes.draft_saved, saved, copy, by_owner=by_owner, replaced=replaced, key=key)
+        return saved
+
+    def _taken_out(self, draft: Draft, how: str, owner: bool) -> tuple[Draft, str]:
+        """The copy was taken out of the Drafts folder (``removed``), was gone already (``gone``), or was left there
+        because they changed it in their mail app (``changed``). The draft stops pointing at it in each case. A copy
+        that was left says so to the owner, as an error with the words: an answer that reads as done would have them
+        think it was removed."""
+        said = {
+            "removed": "Taken out of the Drafts folder.",
+            "gone": "It was already gone from the Drafts folder.",
+            "changed": "You changed it in your mail app, so June left it there. It's yours now.",
+        }.get(how, "Taken out of the Drafts folder.")
+        unsaved = self.drafts.unsaved(draft.id)
+        if how == "removed":
+            self._say(self.changes.draft_unsaved, draft)
+        if how == "changed" and owner:
+            raise ApiError(409, "conflict", said)
+        return unsaved, said
+
+    async def _offer_save(
+        self, draft: Draft, hand, acted, target: str, turn: dict, approver, cards: list[Proposal] | None, *, replaced: bool,
+    ) -> tuple[Draft, str]:
+        """June's own save, held by the gate (the Save drafts group says ask, or the turn read outside text). The owner is
+        offered it on a card in the chat (added to ``cards``), or asked in a Desk task. Nothing is filed until they say yes,
+        and what they say yes to is what is filed: an edit of the draft, a save by hand or taking the draft away withdraws the
+        card (``Drafts.offer_save``)."""
+        card_id = f"prop_keep_{secrets.token_hex(6)}"
+        to = draft.to or []  # what the card shows
+
+        def done(copy: Copy) -> tuple[bool, str]:
+            self._filed(self.drafts.get(draft.id), copy, by_owner=True, replaced=replaced, key=f"proposal:{card_id}")
+            return True, "Saved in your Drafts folder. Not sent."
+
+        details = [
+            ProposalDetail(id="to", label="To", value=", ".join(to) or "No one yet", editable=False),
+            ProposalDetail(id="subject", label="Subject", value=draft.subject or "No subject", editable=False),
+            ProposalDetail(id="text", label="Draft", value=draft.text, editable=False),
+        ]
+        said, _, _, card = await self._keep_after_ok(
+            acted, hand, target, "Save a draft in your Drafts folder", details, approver, turn, done,
+            kind="other", no="They said no. Don't save it.", skipped="skipped saving a draft", outcome="Saved", summary=f"A draft to {target or 'no one yet'}"[:200],
+            most=MOST_DRAFT + 400, proposal_id=card_id,
+        )
+        if card is None:  # asked in a Desk task, or too long to show: ``said`` is how that went
+            return draft, said
+        self.drafts.offer_save(draft.id, card.id)
+        if cards is not None:
+            cards.append(card)
+        source = turn.get("tainted")
+        held = (
+            f"{self._WAITS.get(source, 'You read something from outside in this turn')}, so saving"
+            if acted.decision.rule == "taint" and isinstance(source, str) else "Saving"
+        )
+        return draft, (
+            f"{held} it in their Drafts folder needs their OK first. A card with the draft is waiting for them in this chat. "
+            "Tell them in a few words that the draft is ready and the card saves it."
+        )
 
     # --- Reminders on the phone (contract 0.9) ---
 
@@ -711,9 +880,10 @@ class State:
         (``_connect_card`` writes it). Neither carries more than the service's name."""
         async def undo_connection(args: dict) -> None:
             if str(args.get("id", "")) in self.outlook:
-                if self.outlook.sign_in_id() is None or self.outlook.sign_in_id() != args.get("sign_in"):
+                about = args.get("sign_in")
+                # Named, and checked again once it holds the lifecycle lock: a sign-in that replaced it is left alone.
+                if not isinstance(about, str) or not about or await self.outlook.sign_out(about) is None:
                     raise ApiError(409, "conflict", "This can't be undone any more")
-                await self.outlook.sign_out()
                 return
             if not await self.connectors.undo_connection(str(args.get("id", "")), str(args.get("account") or "main"), args.get("sign_in")):
                 raise ApiError(409, "conflict", "This can't be undone any more")  # signed out, or in again, since
@@ -801,6 +971,9 @@ class State:
             if not acted.ran:
                 raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
             return acted.value
+        if action_id == RESTART_SEEN and card.proposal_id:
+            self.proposals.acknowledge(card.proposal_id)
+            return card.model_copy(update={"actions": []})
         raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
     # --- feedback ---
@@ -1033,7 +1206,8 @@ class State:
             return str(problem)
         if getattr(brain, "where", "local") == "cloud":
             return str(problem) or "Could not reach Claude."  # short, plain, and never holds the key
-        return "Could not reach the model on the GPU box."
+        # The box answered, unless it is out of reach: what it said is what they are told (``ModelError.why``).
+        return (problem if isinstance(problem, ModelError) else ModelError(str(problem))).said()
 
     # --- chat ---
 
@@ -1209,7 +1383,7 @@ class State:
                 except Exception as problem:  # an image that can't be read stays home
                     log.warning("Left out an image Claude couldn't be shown: %s", type(problem).__name__)
             if shown:
-                prompt[-1] = {"role": "user", "content": [*shown, {"type": "text", "text": text}]}
+                prompt[-1] = {"role": "user", "content": [*shown, {"type": "text", "text": prompt[-1]["content"]}]}  # as shortened
         if images and not text.strip() and isinstance(prompt[-1]["content"], str):
             # A picture with no words, and it stays home: Claude still gets a turn to answer.
             prompt[-1] = {"role": "user", "content": "(They sent a picture with no words. It stays at home, so you can't see it.)"}
@@ -1445,7 +1619,9 @@ class State:
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
-                about, fact = str(args.get("about", "")).strip(), str(args.get("fact", "")).strip()
+                if not isinstance(args.get("about", ""), str) or not isinstance(args.get("fact", ""), str):
+                    return "Those arguments weren't JSON. Try again.", None, None, None  # a number, an id or a list is told, never saved as a page
+                about, fact = args.get("about", "").strip(), args.get("fact", "").strip()
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
@@ -1600,9 +1776,11 @@ class State:
                     return self._held(acted, turn)
                 said, line = acted.value
                 made = turn.pop("draft_id", None) if turn is not None else None  # taken out, so a later call can't reuse it
+                card = None
                 if name == "draft" and args.get("save_to_mail") and made:
-                    said += " " + await self._save_for_model(made, turn)
-                return said, line, None, None
+                    note, card = await self._save_for_model(made, turn, approver)
+                    said += " " + note
+                return said, line, None, card  # the card, when the save needs their OK, shows in the chat
             if self.packages.owns(name):
                 return await self._app_tool(name, args, approver, turn)
             if self.mcp.owns(name):
@@ -1622,13 +1800,15 @@ class State:
             return f"Not saved: {problem}", None, None, None
         return f"There's no tool called {name}.", None, None, None
 
-    async def _save_for_model(self, draft_id: str, turn: dict) -> str:
-        """June asked for her draft to go in the owner's Drafts folder: what to tell the model about how that went."""
+    async def _save_for_model(self, draft_id: str, turn: dict, approver=None) -> tuple[str, Proposal | None]:
+        """June asked for her draft to go in the owner's Drafts folder: what to tell the model about how that went, and
+        the card when the save needs their OK."""
+        cards: list[Proposal] = []
         try:
-            _, said = await self.save_to_mail(draft_id, turn)
+            _, said = await self.save_to_mail(draft_id, turn, approver=approver, cards=cards)
         except ApiError as problem:
-            return f"It was not saved in their Drafts folder: {problem.message}"
-        return said
+            return f"It was not saved in their Drafts folder: {problem.message}", None
+        return said, cards[0] if cards else None
 
     # What the model is told when the gate holds a write back because the turn read outside text.
     _WAITS = {
@@ -1652,7 +1832,7 @@ class State:
     async def _keep_after_ok(
         self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done, *,
         kind: str = "other", no: str = "They said no. Don't keep it.", skipped: str | None = None, outcome: str | None = None, summary: str | None = None, most: int | None = None,
-        theirs: Callable[[list[str]], hands.Hand | None] | None = None,
+        theirs: Callable[[list[str]], hands.Hand | None] | None = None, proposal_id: str | None = None,
     ):
         """A note, a skill or a file the gate wants their OK for: an approval in a Desk task, a card in chat, showing
         all of it. ``done(value)`` says how it went once written: (ok, what to say). ``theirs(card)`` is asked once they
@@ -1678,7 +1858,7 @@ class State:
                 return self._not_done(str(stop))
             return said, ToolLine(summary=title[:70]) if ok else None, None, None
         proposal = Proposal(
-            id=f"prop_keep_{secrets.token_hex(6)}",
+            id=proposal_id or f"prop_keep_{secrets.token_hex(6)}",  # given up front when ``done`` needs it (a key for What June Did)
             kind=kind,
             title=title,
             summary=(summary or why + " waits for your OK.")[:200],
@@ -1736,8 +1916,10 @@ class State:
 
     def _ask_to_connect(self, connector) -> None:
         """A service is signed in to and not yet June's to use: ask the owner (the ``mcp.connect`` proposal, tier auth)."""
+        # The sign-in the card is about, named now (Outlook): its OK, its No and its Undo act on that one alone.
+        about = connector.sign_in_id() if connector is self.outlook else None
         try:
-            task = asyncio.get_running_loop().create_task(self._connect_card(connector))
+            task = asyncio.get_running_loop().create_task(self._connect_card(connector, about))
         except RuntimeError:  # no loop to ask on: it stays connecting until they connect again
             return
         self._connect_asks.add(task)
@@ -1784,7 +1966,7 @@ class State:
         self.proposals.add(proposal, outcome="Allowed", action=run, intent=intents.parts("policy.change", source_id, content))
         return proposal
 
-    async def _connect_card(self, connector) -> None:
+    async def _connect_card(self, connector, about: str | None = None) -> None:
         name, session = connector.settings.name, connector.generation
         turn = {"task": "connect_" + secrets.token_hex(4), "owner_said": ""}
         decision = await self.gate.check("mcp.connect", connector.id, f"Connect {name}", turn=turn, says="")
@@ -1807,13 +1989,13 @@ class State:
             if connector.generation != session:  # signed out, or in again, while the card waited: not the sign-in it was about
                 return False, f"{name} was signed in again, so this wasn't connected."
             try:
-                await self.gate.do(decision, hands.connect(connector), target=connector.id, approval=proposal.id)
+                await self.gate.do(decision, hands.connect(connector, about), target=connector.id, approval=proposal.id)
             except (Refused, RuntimeError) as stop:
                 return False, str(stop) or f"{name} isn't signed in any more."
             self.connectors.suggestions.done(connector.id)
             self.record_change(  # under the proposal's own key: the log's entry for the finished card is this one, not a second
                 "connected", f"Connected {name}", detail=does, key=f"proposal:{proposal.id}",
-                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "account": connector.account_id, "sign_in": connector.sign_in_id()}),
+                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "account": connector.account_id, "sign_in": about or connector.sign_in_id()}),
             )
             return True, f"Connected {name}."
 
@@ -1823,7 +2005,7 @@ class State:
             def go() -> None:
                 if connector.generation == session:
                     async def declined() -> None:
-                        await connector.decline()
+                        await (connector.decline(about) if about is not None else connector.decline())
                         if connector.id in self.connectors:
                             self.connectors._save_accounts(connector.id)  # what it asks for after a restart follows the sign-in put back
 
@@ -2119,6 +2301,34 @@ class State:
             self.changes.task_done(task)
         if (jobs := getattr(self, "jobs", None)) is not None:
             jobs.task_ended(task)  # a run of a job that failed after it started
+
+    async def _keep_trying(self) -> None:
+        """What couldn't be written is tried again every couple of seconds while any of it waits, so it is saved by itself once
+        there is room, with no request and no other save needed; and the reserve is looked after every half minute (saving.py)."""
+        quiet = 0.0
+        while True:
+            await asyncio.sleep(SAVE_LOOK_SECONDS)
+            quiet += SAVE_LOOK_SECONDS
+            if not self.saver.pending and quiet < SAVE_RESERVE_SECONDS:
+                continue
+            quiet = 0.0
+            try:
+                await asyncio.to_thread(self.saver.retry)
+            except Exception:
+                log.exception("Couldn't try to save again")
+
+    def _disk_news(self, kind: str, words: str) -> None:
+        """What is wrong with saving came, changed or went (saving.py): a card on Today while it lasts, and a line in the chat each time."""
+        if kind in DISK_TITLES:
+            self.today.put(
+                Card(id=DISK_CARD, kind="home_lab", tag="Home lab", pebble="clay", title=DISK_TITLES[kind], body=words, actions=[], sources=[], created_at=clock.now())
+            )
+        else:
+            self.today.remove(DISK_CARD)
+        self.keep(
+            Message(id=f"msg_checkin_disk_{uuid4().hex}", role="june", text=DISK_WORDS[kind], created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model=""),
+            MAIN,
+        )
 
     def _proposal_changed(self, proposal: Proposal) -> None:
         if getattr(self, "notifier", None) is not None:  # not yet, while the sample proposals are being added
@@ -3598,8 +3808,9 @@ class State:
             (cloud turned off, or more kept home), it stops: what it holds was gathered under the old ones."""
             if self._tightened(brain, withheld):
                 raise PrivacyChanged
-            if self.gate.paused:
-                raise JunePaused
+            trouble = self.gate.sentinel.trouble()  # her own: a policy file she can't read, a log she can't write
+            if trouble or self.gate.paused:
+                raise JunePaused(trouble)  # no words for a pause the owner asked for
 
         draft = ""
         try:
@@ -3647,8 +3858,11 @@ class State:
             run.emit("message", dump(self._task_message(run, "your privacy settings changed, so this stopped", tools, brain.where)))
             run.emit("status", {"status": "failed"})
             return
-        except JunePaused:
-            run.emit("message", dump(self._task_message(run, "June is paused, so this stopped", tools, brain.where)))
+        except JunePaused as stop:
+            if why := str(stop):  # she stopped herself: the owner sees why, here and on Today, not "paused"
+                run.emit("step", {"summary": why})
+                self.brain_watch.look_at_gate()
+            run.emit("message", dump(self._task_message(run, f"{why}, so this stopped" if why else "June is paused, so this stopped", tools, brain.where)))
             run.emit("status", {"status": "failed"})
             return
         except ModelError as problem:

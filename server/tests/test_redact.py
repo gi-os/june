@@ -420,6 +420,28 @@ def test_tracebacks_are_cleaned_and_installing_twice_changes_nothing(logs):
     assert "[key removed]" in lines[0]
 
 
+def test_an_access_line_keeps_the_path_only():
+    """A query can hold a sign-in code, a state or a search: none of it reaches the log, folded or not."""
+    keep = r.AccessPathOnly()
+    line = '127.0.0.1:5 - "GET /connectors/callback?code=abc123&state=xyz789 HTTP/1.1" 400'
+    folded = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, line, None, None)  # as the log redaction leaves it
+    keep.filter(folded)
+    assert folded.getMessage() == '127.0.0.1:5 - "GET /connectors/callback HTTP/1.1" 400'
+    masked = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '127.0.0.1:5 - "GET /find?q=[key removed] x HTTP/1.1" 200', None, None)
+    keep.filter(masked)  # a mask in the query has a space in it
+    assert masked.getMessage() == '127.0.0.1:5 - "GET /find HTTP/1.1" 200'
+    plain = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                              ("127.0.0.1:5", "GET", "/v1/search?query=dentist", "1.1", 200), None)  # without the redaction
+    keep.filter(plain)
+    assert plain.getMessage() == '127.0.0.1:5 - "GET /v1/search HTTP/1.1" 200'
+    bare = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '127.0.0.1:5 - "GET /v1/today HTTP/1.1" 200', None, None)
+    keep.filter(bare)
+    assert bare.getMessage() == '127.0.0.1:5 - "GET /v1/today HTTP/1.1" 200'  # nothing else changes
+    r.install_access_path_only()
+    r.install_access_path_only()
+    assert len([f for f in logging.getLogger("uvicorn.access").filters if isinstance(f, r.AccessPathOnly)]) == 1
+
+
 def test_a_broken_log_call_does_not_raise(logs):
     logger, lines = logs
     logger.error("%d items", "not a number")  # logging reports this on its own; redaction must not add a failure
