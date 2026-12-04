@@ -1388,7 +1388,7 @@ class State:
     async def think(
         self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False,
         acting: Acting | None = None, request: str | None = None, was=None, hand_off: bool = False, *,
-        thread: str = MAIN, notes: Callable[..., list[str]] | None = None,
+        thread: str = MAIN, notes: Callable[..., list[str]] | None = None, their_message: str | None = None,
     ) -> AsyncIterator[tuple[str, object]]:
         """June's answer from a model (the server's own, unless ``brain`` says another), as it happens.
 
@@ -1401,6 +1401,9 @@ class State:
         ``thread`` is where the turn is: main, or a side thread, which has in view what it started from and its own
         messages, never the rest of main (threads.py). ``notes`` gives the owner's steer notes, read before each
         tool round. A note is their words for the model, but it never widens ``owner_said``: it approves nothing.
+        ``their_message`` is the owner's own message when ``text`` wraps it in the server's words (a late answer).
+        Skills are matched on the owner's own words only (issue 507): ``their_message``, else ``request`` (the ask a turn
+        after a card carries on), else ``text``, unless it holds outside text: then none.
 
         Yields ``("memory", MemoryRef)``, ``("tool", ToolLine)`` and ``("skill", SkillChip)``
         while it works, then ``("done", Message)``: the reply, checked for bot habits.
@@ -1428,7 +1431,8 @@ class State:
         if images and "photos" in withheld:
             touched.append("photos")  # a picture is a photo: it stays home, and June says she can't see it
         known = self.skills_for(withheld)
-        fitting = fitting_skills(known, text)
+        skill_words = their_message if their_message is not None else request if request is not None else "" if outside or fetched else text
+        fitting = fitting_skills(known, skill_words)
         pages = recall(self.memory, text) if text.strip() else []
         for skill in fitting:
             # A skill's steps say what to look at ("from my reminders"): bring those pages too.
@@ -1451,6 +1455,7 @@ class State:
                 "content": system_prompt(
                     soul, clock.today(), pages, self.settings.you.name, text, skills=known,
                     withheld=self.said(withheld), touched=self.said(touched), their_words=request is None and not (outside or fetched),
+                    skill_words=skill_words,
                 ),
             },
             *conversation(history, text),
@@ -4031,10 +4036,12 @@ class State:
         withheld = self.withheld_for(brain)
         pages = self.shield(recall(self.memory, asked), withheld)
         known = self.skills_for(withheld)
+        owner_said = asked if (trigger or "you") == "you" else ""  # a job's prompt was June's words, set up earlier
         system = system_prompt(
             self.voice.system_prompt(withheld), clock.today(), pages, self.settings.you.name, asked, skills=known,
             withheld=self.said(withheld),
             touched=self.said([*self.privacy.touches(asked), *self.privacy.touches_spaces(asked)] if withheld else ()),
+            skill_words=owner_said,
         )
         system += (
             "\n\n## This is a Desk task\n\nWork through it step by step with your tools, as many steps as it takes. "
@@ -4045,8 +4052,8 @@ class State:
         tools: list[ToolLine] = []
         # The whole task is one turn: once it has read outside text it stays tainted to the end (its messages keep it).
         turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "brain": brain, "trigger": trigger or "you", "source": source}
-        turn["owner_said"] = asked if (trigger or "you") == "you" else ""  # a job's prompt was June's words, set up earlier
-        self._taint_from_prompt(turn, [], pages, known, fitting_skills(known, asked), asked)
+        turn["owner_said"] = owner_said
+        self._taint_from_prompt(turn, [], pages, known, fitting_skills(known, owner_said), asked)
         if self.outside.job(source):
             self.gate.taint(turn, "schedule")  # set up in a turn that had read outside text
         links = turn["links"] = self._links_in(messages)
