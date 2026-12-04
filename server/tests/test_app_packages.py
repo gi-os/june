@@ -94,6 +94,56 @@ def test_a_catalog_update_that_reaches_no_further_applies_by_itself_and_rolls_ba
     assert rig.packages.roll_back(install_id).version == "1.0.0"
 
 
+CATALOG_TEXT = MANIFEST.replace('pebble = "sage"', 'pebble = "sage"\nlicense = "MIT"\nsource = "https://example.org/library"')
+
+
+def catalog_version(version: str, name: str = "Library") -> str:
+    return CATALOG_TEXT.replace('version = "1.0.0"', f'version = "{version}"').replace('name = "Library"', f'name = "{name}"')
+
+
+def test_a_catalog_update_that_changes_the_name_asks_and_its_card_says_both_names(tmp_path):
+    # The name says who speaks on its cards, approval cards and pushes: a new one is the owner's to approve.
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1", manifest=CATALOG_TEXT), origin="catalog")
+        asked = await rig.packages.update(install_id, write_app(tmp_path / "v2", manifest=catalog_version("1.0.1", "June")), "catalog")
+        before = rig.packages.store.get(install_id).name
+        said = await rig.approve(asked["proposal"].id)
+        return install_id, asked, before, said
+
+    install_id, asked, before, said = play(scenario)
+    assert asked["done"] == "asked" and before == "Library"  # nothing renamed it while the card waited
+    proposal = asked["proposal"]
+    assert proposal.title == "Update Library to 1.0.1"  # in the name the owner knows
+    assert proposal.summary == "It would also be called June instead of Library"
+    assert "New: it would also be called June instead of Library" in rig.proposals.content(proposal.id)
+    assert said == "done: Updated June." and rig.packages.store.get(install_id).name == "June"
+
+
+def test_an_app_whose_saved_reach_has_no_name_is_held_to_the_name_it_has(tmp_path):
+    # Installed before the name was kept in its reach: the record's name stands in for it.
+    rig = make_rig(tmp_path)
+
+    def forget_the_name(install_id):
+        record = rig.packages.store.get(install_id)
+        record.reach.pop("name", None)
+        rig.packages.store.save(record)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1", manifest=CATALOG_TEXT), origin="catalog")
+        forget_the_name(install_id)
+        same = await rig.packages.update(install_id, write_app(tmp_path / "v2", manifest=catalog_version("1.0.1")), "catalog")
+        forget_the_name(install_id)
+        renamed = await rig.packages.update(install_id, write_app(tmp_path / "v3", manifest=catalog_version("1.0.2", "Your Bank")), "catalog")
+        return install_id, same, renamed
+
+    install_id, same, renamed = play(scenario)
+    assert same == {"done": "updated"}  # the same name: it updates by itself, as before
+    assert renamed["done"] == "asked" and renamed["proposal"].summary == "It would also be called Your Bank instead of Library"
+    assert rig.packages.store.get(install_id).name == "Library"
+
+
 def test_an_outside_app_always_asks_to_update(tmp_path):
     rig = make_rig(tmp_path)
 
