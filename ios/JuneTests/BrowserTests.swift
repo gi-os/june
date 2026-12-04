@@ -293,6 +293,19 @@ struct BrowserViewportTests {
         #expect(v.framePointClamped(CGPoint(x: 5, y: 5), view: .zero, frame: frame) == nil)
     }
 
+    @Test func aPressStartsOnThePageButItsMovesAndLiftMayRunOffIt() {
+        let v = BrowserViewport()
+        let tall = CGSize(width: 400, height: 500)    // the page is 400 by 250 here, with paper above and below it
+        // A finger on the paper beside the page starts nothing: `framePoint`, as for a tap.
+        #expect(v.framePoint(CGPoint(x: 200, y: 10), view: tall, frame: frame) == nil)
+        #expect(v.framePoint(CGPoint(x: 200, y: 490), view: tall, frame: frame) == nil)
+        // A move or a lift that runs off the page counts as its edge: `framePointClamped`.
+        #expect(v.framePointClamped(CGPoint(x: 200, y: 10), view: tall, frame: frame) == CGPoint(x: 640, y: 0))
+        // On the page the two say the same.
+        #expect(v.framePoint(CGPoint(x: 200, y: 250), view: tall, frame: frame)
+                == v.framePointClamped(CGPoint(x: 200, y: 250), view: tall, frame: frame))
+    }
+
     @Test func aDistanceCountsInPagePixels() {
         var v = BrowserViewport()
         #expect(v.frameDistance(CGSize(width: 10, height: -50), view: view, frame: frame) == CGSize(width: 20, height: -100))
@@ -897,6 +910,99 @@ struct BrowserModelTests {
         model.releasePointer()                          // and once only
         try? await Task.sleep(for: .milliseconds(100))
         #expect(maker.made[0].sent.count == 2)
+        model.stop()
+    }
+
+    @Test func aPressTheServerHasLetGoOfIsForgottenAndItsLateLiftSendsNothing() async throws {
+        // The server ends a request under a held finger (a hand back from another phone or the web client, June using the
+        // browser again, the wait ending) and lets go of the press itself. What the finger says after that goes nowhere:
+        // an `up` is your input, and it would take the browser back from her for two minutes.
+        let check = BrowserHelp(reason: .personCheck, site: "shop.example")
+        let later: [(message: BrowserDown, state: BrowserState)] = [
+            (.state(.idle, note: nil), .idle),
+            (.state(.working, note: nil), .working),
+            (.state(.needsYou, note: "Again", help: check), .needsYou),   // she asks again: she used the browser
+            (.state(.yours, note: nil), .yours),                          // yours, but no request any more
+        ]
+        for (message, state) in later {
+            let maker = Maker()
+            let clock = Clock()
+            let model = await connectedToAServerThatTakesAPress(maker, clock)
+            model.send(.pointer(.down, x: 640, y: 412))
+            #expect(await eventually { maker.made[0].sent.count == 1 })
+            maker.made[0].push(message)
+            #expect(await eventually { model.pointerAt == nil })
+            #expect(model.state == state)
+            // The recognizer is turned off and cancelled, and the finger lifts: none of it goes up, or turns the state.
+            model.send(.pointer(.move, x: 700, y: 414))
+            model.send(.pointer(.up, x: 700, y: 414))
+            model.releasePointer()
+            try? await Task.sleep(for: .milliseconds(100))
+            #expect(maker.made[0].sent == [.pointer(.down, x: 640, y: 412)])
+            #expect(model.state == state)
+            model.stop()
+        }
+    }
+
+    @Test func aPressStaysWhileTheServerSaysTheBrowserIsYoursAndTheRequestStands() async throws {
+        let maker = Maker()
+        let clock = Clock()
+        let model = await connectedToAServerThatTakesAPress(maker, clock)
+        model.send(.pointer(.down, x: 640, y: 412))
+        // The server's answer to the press: yours, with the request. Messages come in order, so the page after it says
+        // the answer has been read.
+        maker.made[0].push(.state(.yours, note: nil, help: BrowserHelp(reason: .personCheck, site: "shop.example")))
+        maker.made[0].push(.page(url: "https://shop.example/check", title: "Answer read"))
+        #expect(await eventually { model.title == "Answer read" })
+        #expect(model.pointerAt == CGPoint(x: 640, y: 412))
+        model.send(.pointer(.up, x: 700, y: 414))
+        #expect(await eventually { maker.made[0].sent.count == 2 })
+        #expect(maker.made[0].sent == [.pointer(.down, x: 640, y: 412), .pointer(.up, x: 700, y: 414)])
+        model.stop()
+    }
+
+    @Test func aPressIsLetGoWhenThePageViewIsRebuiltUnderTheFinger() async throws {
+        // A turn of the phone or a bigger text size builds the page view again, and the finger's recognizer goes with the
+        // old one without a word. The view lets go of the press as it goes (`releasePointer()`): what the finger says after
+        // that goes nowhere, and nothing repeats the press.
+        let maker = Maker()
+        let clock = Clock()
+        let model = await connectedToAServerThatTakesAPress(maker, clock, keepAlive: .milliseconds(60))
+        model.send(.pointer(.down, x: 640, y: 412))
+        clock.date.addTimeInterval(0.1)
+        model.send(.pointer(.move, x: 700, y: 414))
+        model.releasePointer()                                      // the page view goes away
+        #expect(await eventually { maker.made[0].sent.count == 3 })
+        #expect(maker.made[0].sent == [.pointer(.down, x: 640, y: 412), .pointer(.move, x: 700, y: 414),
+                                       .pointer(.up, x: 700, y: 414)])
+        #expect(model.pointerAt == nil)
+        model.send(.pointer(.move, x: 710, y: 414))                 // a late move or lift from the old recognizer
+        model.send(.pointer(.up, x: 710, y: 414))
+        try? await Task.sleep(for: .milliseconds(250))              // several turns of the keep-alive, if it were alive
+        #expect(maker.made[0].sent.count == 3)
+        model.stop()
+    }
+
+    @Test func aPressTheFingerHasNotMovedForAMinuteIsLetGo() async throws {
+        // The keep-alive says "still here" every few seconds. It must not go on for ever: a finger that has not moved for a
+        // minute is let go of, so a press whose end never came can't be held for as long as the view is open.
+        let maker = Maker()
+        let clock = Clock()
+        let model = await connectedToAServerThatTakesAPress(maker, clock, keepAlive: .milliseconds(60))
+        model.send(.pointer(.down, x: 640, y: 412))
+        clock.date.addTimeInterval(40)
+        model.send(.pointer(.move, x: 700, y: 414))                 // the finger moves: a minute counts from here
+        clock.date.addTimeInterval(40)                              // 40 s since it moved: still held
+        #expect(await eventually { maker.made[0].sent.count >= 3 })
+        #expect(maker.made[0].sent[2] == .pointer(.move, x: 700, y: 414))
+        #expect(model.pointerAt == CGPoint(x: 700, y: 414))
+        clock.date.addTimeInterval(30)                              // 70 s since it moved: let go where it is
+        #expect(await eventually { maker.made[0].sent.last == .pointer(.up, x: 700, y: 414) })
+        #expect(maker.made[0].sent.first == .pointer(.down, x: 640, y: 412))
+        #expect(model.pointerAt == nil)
+        let after = maker.made[0].sent.count
+        try? await Task.sleep(for: .milliseconds(250))
+        #expect(maker.made[0].sent.count == after)                  // and nothing repeats it
         model.stop()
     }
 

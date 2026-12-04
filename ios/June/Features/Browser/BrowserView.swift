@@ -35,9 +35,15 @@ final class BrowserModel {
     /// Where your finger is while it is pressed on the page, in page pixels. A press always ends with an `up`.
     private(set) var pointerAt: CGPoint?
     private var lastPointerMove: Date?
+    /// When the finger last moved while pressed (a repeat of the same place is not a move).
+    private var pointerMovedAt: Date?
     private var keepAlive: Task<Void, Never>?
     /// The server drops moves that come faster than about 30 a second (never a `down` or an `up`).
     static let pointerGap: TimeInterval = 1.0 / 30
+    /// A finger that has not moved for this long is let go of: repeating a press every few seconds would keep the server's
+    /// own ten seconds and two minutes from ever running out, so a press whose end never came would be held for as long
+    /// as the view is open.
+    static let pointerStillLimit: TimeInterval = 60
 
     private var live: (any BrowserLive)?
     private var outbox: AsyncStream<BrowserUp>.Continuation?
@@ -187,6 +193,11 @@ final class BrowserModel {
             self.state = state
             self.note = note
             self.help = help
+            // The browser is no longer yours, or there is no request any more: the server has let go of any press (a hand
+            // back from another phone or the web client, June using the browser again, the wait ending). It is forgotten
+            // without a word, so the lift that follows sends nothing: an `up` is your input, and it would take the browser
+            // back from her.
+            if state != .yours || help == nil { endPointer() }
             switch state {
             case .needsYou:
                 // She stopped (again): what she asks now, and the "carrying on" line is over.
@@ -214,10 +225,13 @@ final class BrowserModel {
             case .down:
                 pointerAt = CGPoint(x: x, y: y)
                 lastPointerMove = now()
+                pointerMovedAt = now()
                 startKeepAlive()
             case .move:
-                guard pointerAt != nil else { return }
-                pointerAt = CGPoint(x: x, y: y)
+                guard let was = pointerAt else { return }
+                let here = CGPoint(x: x, y: y)
+                if here != was { pointerMovedAt = now() }
+                pointerAt = here
                 // Faster than the server takes is dropped; the `up` carries the last place anyway.
                 if let last = lastPointerMove, now().timeIntervalSince(last) < Self.pointerGap { return }
                 lastPointerMove = now()
@@ -249,6 +263,12 @@ extension BrowserModel {
             while !Task.isCancelled {
                 try? await Task.sleep(for: self?.keepAliveEvery ?? .seconds(4))
                 guard !Task.isCancelled, let self, let at = self.pointerAt else { return }
+                // A finger that has not moved for a minute is let go of (the press is still there for the server, which
+                // has been told every few seconds, so this `up` is a proper end).
+                if let moved = self.pointerMovedAt, self.now().timeIntervalSince(moved) >= BrowserModel.pointerStillLimit {
+                    self.releasePointer()
+                    return
+                }
                 self.send(.pointer(.move, x: at.x, y: at.y))
             }
         }
@@ -257,6 +277,7 @@ extension BrowserModel {
     private func endPointer() {
         pointerAt = nil
         lastPointerMove = nil
+        pointerMovedAt = nil
         keepAlive?.cancel()
         keepAlive = nil
     }
@@ -544,14 +565,18 @@ private struct BrowserContent: View {
                                         zoomIn: { zoom(by: Self.zoomStep) },
                                         zoomOut: { zoom(by: Self.zoomOutStep) },
                                         fit: { viewport = BrowserViewport() }))
+            // A turn of the phone or a bigger text size builds the page again, and the finger's recognizer goes with the
+            // old one without a word: a press is let go of as the page goes.
+            .onDisappear { model.releasePointer(); holdPoint = nil }
     }
 
     private var pageCanvas: some View {
         ZStack {
             Color.gridPaper
             pageImage
-            if let holdPoint {
-                // Where the press is, around the finger that covers it.
+            if let holdPoint, model.pointerAt != nil {
+                // Where the press is, around the finger that covers it. Gone when the press is: the server let go of it, or
+                // the app did.
                 Circle().stroke(Color.clay, lineWidth: 3).frame(width: 60, height: 60)
                     .position(holdPoint).allowsHitTesting(false).accessibilityHidden(true)
             }
@@ -692,7 +717,9 @@ private struct BrowserContent: View {
 
     /// A finger held on the page presses there, drags with it, and lets go where it lifts: a slider, a drag puzzle.
     private func holdDown(_ point: CGPoint) {
-        guard let p = viewport.framePointClamped(point, view: viewSize, frame: model.frameSize) else { return }
+        // A press starts on the page itself, as a tap does: a finger resting on the paper beside the page presses nothing
+        // (no press, no ring, no tap you can feel). Only a move or the lift that follows may run off the page.
+        guard let p = viewport.framePoint(point, view: viewSize, frame: model.frameSize) else { return }
         holdPoint = point
         holdCount += 1
         addressFocused = false
@@ -701,8 +728,10 @@ private struct BrowserContent: View {
     }
 
     private func holdMove(_ point: CGPoint) {
+        // Nothing moves without a press: one that never started (beside the page), or that the server let go of.
+        guard model.pointerAt != nil,
+              let p = viewport.framePointClamped(point, view: viewSize, frame: model.frameSize) else { return }
         holdPoint = point
-        guard let p = viewport.framePointClamped(point, view: viewSize, frame: model.frameSize) else { return }
         model.send(.pointer(.move, x: p.x.rounded(), y: p.y.rounded()))
     }
 
