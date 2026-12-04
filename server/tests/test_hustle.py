@@ -12,7 +12,7 @@ import pytest
 from fake_anthropic import fake_claude  # noqa: F401 (fixture)
 from fake_anthropic import tool_call as claude_tool
 from fake_model_server import tool_call
-from helpers import until
+from helpers import set_privacy, until
 from june_server import brain, capabilities, hustle
 from june_server.config import GpuSettings, McpServerSettings, McpSettings
 from june_server.privacy import PrivacyStore
@@ -52,7 +52,7 @@ def june(client):
 
 
 def cloud(client, setting):
-    assert client.patch("/v1/settings/privacy", json={"cloud": setting}).status_code == 200
+    set_privacy(client, {"cloud": setting})
 
 
 def done(events):
