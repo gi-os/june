@@ -1151,13 +1151,14 @@ JobRun { "id", "at", "result": "running|done|failed|skipped|asked", "summary": "
          "activity_ids": ["atv_…"]?, "proposal_ids": ["prop_…"]? }
 ```
 
-- **What's listed.** Everything June will do without you asking at the time: a reminder or a Desk task you or she scheduled, once or on a repeat (`reminder`, `task`); her check-ins (`check_in`); each app's background part (`app`, with `app_id`); and the nightly work (`nightly`: learning and the memory test). Not proposals waiting for you, and not tasks already running.
+- **What's listed.** Everything June will do without you asking at the time: a reminder or a Desk task you or she scheduled, once or on a repeat (`reminder`, `task`); her check-ins (`check_in`); each app's background part (`app`, with `app_id`); and the nightly work (`nightly`: learning and the memory test). Not proposals waiting for you, and not tasks already running. The `app` and `nightly` rows are for reading: `can_change` and `can_delete` are `false`, and what each can do is below. A `nightly` row is listed once a night has run.
 - `when` says when it runs, in words. `at` and `repeat` are the same for one you can change: `at` is its next time, and `repeat` is `once`, `daily`, `weekdays` or `weekly`. `next_at` is left out when it's paused or won't run again. `last` is the newest run; `GET /jobs/{id}/runs` has the rest, for 30 days.
 - `acts` says what a run may do: `tells` (it only tells you, as a reminder or a check-in does), `asks` (it may propose, and you approve), or `acts` (it may act on its own, under its grants or a Just do it setting). `grant_ids` are the grants whose `source` is this job: they cover its runs (see Grants).
 - **Result.** `done`, `failed` (with `summary`), `skipped` (June was paused, or a machine was down), or `asked`: something needed you, and `proposal_ids` names the proposals. `task_id` is the Desk task a run made, and `activity_ids` what it changed.
-- **Pause** stops its runs until you resume, and a run in progress stops before its next step. **Resume** (`paused: false`) and pause apply at once. Pausing an app's job pauses its background part only.
-- **Run now** starts a run as if its time had come, with the same trigger and grants. A job already running is `409 conflict`.
-- **Delete** removes it and ends its grants. App jobs, check-ins and the nightly work can't be deleted (`can_delete: false`, `409 conflict`): pause them, or remove the app.
+- **Pause** stops its runs until you resume, and a run in progress stops before its next step. **Resume** (`paused: false`) and pause apply at once. **An app's job is paused on the app, not here:** `PATCH /jobs/{id}` on an `app` or `nightly` row is `409 conflict`, and an app's background part is paused and resumed with `PATCH /apps/{app_id}` and `{ "paused": true }` (resuming an app June paused waits for your OK there, see App packages). The row's `paused` follows the app, and pausing the app pauses its background part only. The nightly work has no pause: it is set up on the home server, outside the app.
+- **Run now** starts a run as if its time had come, with the same trigger and grants. A job already running is `409 conflict`. An `app` or `nightly` row can't be run from here (`409 conflict`).
+- **Delete** removes it and ends its grants. App jobs, check-ins and the nightly work can't be deleted (`can_delete: false`, `409 conflict`): pause a check-in here, pause an app's on the app, or remove the app.
+- **What an `app` or `nightly` row holds.** `when` is the app's own words for its schedule (`Every 15 minutes`) and `acts` is `tells`; the nightly row's `acts` is `acts`. They have no `next_at` and no `last`, and `GET /jobs/{id}/runs` is an empty list for them (an app's runs are in its own log). An `app` row carries `app_id`, and its `id` is `job_app_` and the app's id.
 - **Changing what or when.** On a job that `tells` or `asks`, `PATCH` with `at`, `repeat` or `prompt` applies at once. On a job that `acts`, it's signed like what the job does: a `job.change` proposal, tier `auth` when any of its grants was signed with `auth` and `tap` otherwise, whose content is the job as it will be. It applies once you approve it. June changing a job herself is always a proposal. Jobs with `can_change: false` (apps, check-ins, the nightly work) change where they're made: the app's settings, the server's config. A bad `at` or `repeat` is `422`.
 - Making a job stays in chat ("every weekday at 7:30, file my newsletters"), as `job.create` (0.10).
 - Each run's decisions are in the gate's log with `trigger` `schedule` and `source` the job id (an app's runs: `trigger` `app` and the app's id). What it changed is in What June Did.
@@ -1481,6 +1482,14 @@ Research is June looking something up on the open web, apart from everything els
 - It stops after 30 minutes or 100 pages, unless the server's config says less, and when June is paused.
 
 ## Changes
+
+### Next version (the number is set when this merges)
+
+Jobs lists an app's background part and the nightly work, for reading.
+
+- **Changed: `GET /jobs`.** Each installed app with a background part has an `app` row (with `app_id`), and the nightly work has a `nightly` row once a night has run. Both have `can_change: false` and `can_delete: false`. They have no `next_at` and no `last`.
+- **Changed: `PATCH /jobs/{id}`, `POST /jobs/{id}/run` and `DELETE /jobs/{id}`** on those rows answer `409 conflict` with words that say where to do it. An app's background part is paused with `PATCH /apps/{app_id}`.
+- **For the app:** for a row of kind `app` or `nightly`, don't offer Pause, Resume, Run now or Delete on the Jobs screen. Point an `app` row to the app's own page. Pausing and running them here is not built; it may come in a later version.
 
 ### 0.12
 
