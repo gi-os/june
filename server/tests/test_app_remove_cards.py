@@ -7,16 +7,18 @@ from __future__ import annotations
 import datetime as dt
 
 from app_rig import make_rig, write_app
-from june_server import intents
+from june_server import clock, intents
 from june_server.app_packages.hooks import StateHooks
 from june_server.app_packages.notes import Item, Note
 from june_server.models import Proposal
+from test_activity import at, now, real, real_settings  # noqa: F401 (fixtures: a real server, its clock held still)
 
 
 def with_library(client, tmp_path):
     """The sample server with the rig's packages (a fake workroom), its hooks and proposals the server's own."""
     state = client.app.state.june
     rig = make_rig(tmp_path)
+    rig.packages._now = lambda: clock.now()  # the clock the test holds still, as the server's own packages read it
     state.packages = rig.packages
     install_id = client.portal.call(rig.install, write_app(tmp_path / "library"))
     rig.packages.proposals = state.proposals
@@ -25,7 +27,7 @@ def with_library(client, tmp_path):
 
 
 def raise_note(state, rig, install_id: str, number: int, title: str, due: str) -> str:
-    now = dt.datetime.now(dt.UTC)
+    now = clock.now()
     note = Note(
         id=f"ntf_{install_id[-4:]}{number}", app_id=install_id, key=f"due-{number}", text=f"{title} is due {due}", priority="normal", account="",
         items=[Item(f"book:{number}", title, {"due": "2026-12-05"})], at=now.isoformat(), expires_at=(now + dt.timedelta(days=7)).isoformat(),
@@ -51,7 +53,9 @@ def on_today(client) -> tuple[set[str], set[str]]:
     return {card["id"] for card in cards}, {card["proposal_id"] for card in cards if card.get("proposal_id")}
 
 
-def test_removing_an_app_takes_its_note_cards_and_its_waiting_tool_cards_off_today(client, tmp_path):
+def test_removing_an_app_takes_its_note_cards_and_its_waiting_tool_cards_off_today(real, now, tmp_path):  # noqa: F811
+    client = real
+    now["now"] = at(10)
     state, rig, install_id = with_library(client, tmp_path)
     kept = raise_note(state, rig, install_id, 1, "Dune", "Dec 5")
     other = raise_note(state, rig, install_id, 2, "Emma", "Dec 5")
