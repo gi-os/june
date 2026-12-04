@@ -64,9 +64,10 @@ from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
 from .life import _event_line, _hhmm
 from .memory.categories import about
+from .memory.personal import RULE, left_out, stays_personal
 from .memory.pagefile import Page, Source as PageSource
 from .memory.review import held
-from .memory.store import ChangedSince, NoSuchPage, OwnersWord, UndoConflict, WikiError, least_trusted
+from .memory.store import ChangedSince, NoSuchPage, OwnersWord, StaysPersonal, UndoConflict, WikiError, least_trusted
 from .models import Change, Question
 
 log = logging.getLogger("june.worker")
@@ -127,6 +128,7 @@ SOURCE_CATEGORY = {
 ANSWERS = {"Family": "Family.", "Friend": "A friend.", "Coworker": "A coworker."}  # as a summary
 ANSWER_FACTS = {"Family": "Is family", "Friend": "Is a friend", "Coworker": "Is a coworker"}  # as a fact, when the summary is yours
 ASK_CHOICES = ["Family", "Friend", "Coworker", "Someone else"]
+MERGE_CHOICES = ["Yes, the same person", "No, someone else"]
 
 MODEL_DOWN = "couldn't reach the model on the GPU box, so this stopped"
 
@@ -1223,6 +1225,9 @@ class Worker:
             about, fact = clean(entry.get("about"), 80), clean_fact(entry.get("fact"), 200)
             if not about or len(fact) < 6 or looks_broken(fact) or not grounded(fact, group.text, names):
                 continue
+            if stays_personal(about, fact):
+                left_out()  # nothing of it is kept: no page for it, no fact, no line in Learned
+                continue
             page = store.find(about)
             if page is None:
                 kind = entry.get("kind")
@@ -1230,6 +1235,8 @@ class Worker:
                     continue
                 try:
                     page = store.create(kind, about, change=pages_change, job="worker")
+                except StaysPersonal:
+                    continue
                 except WikiError as problem:
                     log.info("No page for %s: %s", about, problem)
                     continue
@@ -1242,6 +1249,8 @@ class Worker:
                     source, group.ids[0], page.id, fact, group.day, src, group.at,
                     also=group.ids[1:MOST_MEMBERS], expect=group.expect, origin=learned_origin(group), change=change, job="worker",
                 )
+            except StaysPersonal:
+                continue  # counted where it was refused, and named nowhere
             except WikiError as problem:
                 log.info("Skipped a fact on %s: %s", page.title, problem)
                 continue
@@ -1318,6 +1327,8 @@ class Worker:
     def _page_allowed(self, page: Page, withheld: set[str]) -> bool:
         if categories_of(page) & withheld:
             return False
+        if "personal" in withheld and stays_personal(page.title, *page.aliases, page.summary, *(fact.text for fact in page.facts)):
+            return False  # what stays personal never goes to a cloud model, whoever wrote it, a page's names included (#457)
         if self._cloud():
             # A fact June noted in a chat goes to Claude only if Claude was answering when she noted it.
             marked = self.state.cloud_chat_sources()
@@ -1340,7 +1351,9 @@ class Worker:
             if self._tried(key):
                 continue
             if has_yours(keep) or has_yours(drop):
-                self._mark(key)  # your words are yours; June leaves these two alone
+                self._mark(key)  # your words are yours; June leaves these two alone, and asks you if they are one person
+                if asked := self._ask_merge(keep, drop):
+                    return asked
                 continue
             if not (self._page_allowed(keep, withheld) and self._page_allowed(drop, withheld)):
                 continue
@@ -1362,9 +1375,53 @@ class Worker:
                 return f"no clear answer about {drop.title} and {keep.title}: not merged"
             self._mark(key)
             if said != "same":
+                # "If you're in doubt, answer DIFFERENT": the facts could not settle it, and you know. Two people with names
+                # like these are asked about once.
+                if asked := self._ask_merge(keep, drop):
+                    return asked
                 return f"{drop.title} and {keep.title} are different pages"
             return await asyncio.to_thread(self._do_merge, keep, drop, key, digest)
         return None
+
+    def _ask_merge(self, keep: Page, drop: Page) -> str | None:
+        """Two pages of people whose names fit ("Sam" and "Sam Okafor") that the facts can't settle: ask you once, in Setup's
+        questions, whether they are one person. A yes merges them (it is your word, so even a page of yours is merged); a no
+        leaves them apart for good. One question at a time, as with the one about who someone is."""
+        if keep.kind != "person" or drop.kind != "person":
+            return None
+        key = f"ask_merge:{keep.id}:{drop.id}"
+        onboarding = self.state.onboarding
+        if self._tried(key) or any(question_id not in onboarding.answers for question_id in (self.kept.get("questions") or {})):
+            return None  # asked already, or something else is waiting for you: asked on a later look
+        question_id = f"q_merge_{drop.id}_{keep.id}"
+        question = Question(id=question_id, text=f"Is {drop.title} the same person as {keep.title}?", choices=MERGE_CHOICES)
+        onboarding.ask(question)
+        with self._kept_lock:  # the whole question, so it comes back after a restart
+            self.kept.setdefault("questions", {})[question_id] = {"merge": {"keep": keep.id, "drop": drop.id}, "text": question.text, "choices": question.choices}
+            self._save()
+        self._mark(key)
+        return f"asked whether {drop.title} is {keep.title}"
+
+    def _take_merge_answer(self, kept: dict) -> str | None:
+        """Your answer to "is this the same person?". Yes merges the two pages as you; no leaves them as they are."""
+        pair = kept["merge"]
+        if kept.get("answer") != MERGE_CHOICES[0]:
+            return None
+        store = self.state.mine.store
+        try:
+            keep, drop = store.get(pair["keep"]), store.get(pair["drop"])
+        except NoSuchPage:
+            return None  # one of them is gone already
+        change = f"chg_worker_merge_{secrets.token_hex(4)}"
+        try:
+            _, moved = store.merge(keep.id, drop.id, by="you", change=change, job="worker")
+        except WikiError as problem:
+            log.info("Didn't merge %s into %s: %s", drop.title, keep.title, problem)
+            return None
+        self.state.importer.refile({fact_id: keep.id for fact_id in moved})
+        self._reindex()
+        self._learn(change, "merge", text=f"Merged {drop.title} into {keep.title}, as you said.", keep=keep.id, drop=drop.id, moved=moved)
+        return f"merged {drop.title} into {keep.title}"
 
     def _do_merge(self, keep: Page, drop: Page, key: str, digest: str) -> str | None:
         change = f"chg_worker_merge_{secrets.token_hex(4)}"
@@ -1401,7 +1458,7 @@ class Worker:
                 continue
             facts = self._facts_text(page)
             messages = [
-                {"role": "system", "content": "You keep a person's notes. You write the one-line summary at the top of a page. " + self._you() + " " + WRITE_YOU},
+                {"role": "system", "content": "You keep a person's notes. You write the one-line summary at the top of a page. " + self._you() + " " + WRITE_YOU + " " + RULE},
                 {
                     "role": "user",
                     "content": f"Write the summary of the page called {page.title} ({page.kind}). One sentence under 25 words, in plain words. "
@@ -1418,6 +1475,8 @@ class Worker:
                 await asyncio.to_thread(
                     self.state.mine.store.set_summary, page.id, line, origin=origin, change=self._change_id("summaries"), job="worker"
                 )
+            except StaysPersonal:
+                return "left a summary out: it stays personal"  # no page named: this line is logged
             except WikiError as problem:
                 return f"no summary for {page.title}: {problem}"
             await asyncio.to_thread(self._reindex)
@@ -1486,6 +1545,8 @@ class Worker:
                 importer.copy_fact(fact.id, new.id, fact.text, fact.date, fact.source, origin=fact.origin, change=change, job="worker")
                 store.link(new.id, page.title, change=change, job="worker")
                 store.link(page.id, new.title, change=change, job="worker")
+            except StaysPersonal:
+                continue
             except WikiError as problem:
                 log.info("No page for %s: %s", name, problem)
                 continue
@@ -1532,6 +1593,14 @@ class Worker:
         for question_id, kept in list((self.kept.get("questions") or {}).items()):
             answer = onboarding.answers.get(question_id)
             if answer is None:
+                continue
+            if "merge" in kept:  # "is this the same person?": its own kind of question
+                done = self._take_merge_answer({**kept, "answer": answer})
+                with self._kept_lock:
+                    self.kept["questions"].pop(question_id, None)
+                    self._save()
+                if done:
+                    return done
                 continue
             page_id, said, change = kept["page"], ANSWERS.get(answer), f"chg_worker_noted_{secrets.token_hex(4)}"
             title = None
@@ -1621,7 +1690,7 @@ class Worker:
             {
                 "role": "system",
                 "content": "You help June get ready for someone's day. Your notes are for June to use later, not for them to read. "
-                "Use only what's below. Never make up a time, a name or a detail. " + self._you(),
+                "Use only what's below. Never make up a time, a name or a detail. " + self._you() + " " + RULE,
             },
             {
                 "role": "user",
@@ -1641,6 +1710,9 @@ class Worker:
                 continue
             text, kind = clean(note.get("text"), 200), note.get("kind")
             made_up = any(clock_time not in body for clock_time in re.findall(r"\d{1,2}:\d{2}", text))
+            if stays_personal(text):
+                left_out()
+                continue
             if kind in ("tomorrow", "prepare", "loop") and len(text) >= 8 and not looks_broken(text) and not made_up:
                 kept.append({"kind": kind, "text": text})
         with self._kept_lock:
@@ -1732,6 +1804,9 @@ EXTRACT_GUIDE = (
 - If there is nothing worth keeping, answer {"facts": [], "links": []}.
 - """
     + WRITE_YOU
+    + """
+- """
+    + RULE
     + """
 
 Answer with JSON only, in this shape:

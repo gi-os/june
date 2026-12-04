@@ -212,7 +212,7 @@ class Inbox:
             count = self.store.count("mail")
             if "mail" in self._errors:
                 return "error", self._errors["mail"], count or None
-            return "on", self._reading("mail"), count
+            return "on", self._reading("mail") or self._unreadable(), count
         if not self._flag("messages"):
             return "off", None, None
         if "messages" in self._errors:
@@ -220,6 +220,11 @@ class Inbox:
         if self._phase["messages"] is None:
             return "connecting", None, None
         return "on", self._reading("messages"), self.store.count("messages")
+
+    def _unreadable(self) -> str | None:
+        """What Setup says about mail that could not be read, in plain words, when there is any."""
+        count = self.store.unreadable_count()
+        return f"Could not read {count} message{'s' if count != 1 else ''}" if count else None
 
     def _reading(self, source: str) -> str | None:
         if self._phase[source] == "recent":
@@ -438,12 +443,20 @@ class Inbox:
                 ]  # fmt: skip
                 if gone:
                     self._commit("mail", gen, lambda: self._drop(*self.store.drop(gone)))
-                new = [uid for uid in uids if prefix + str(uid) not in known]
+                unread = self.store.unreadable(account.id, folder.name)
+                lost = [i for i, day in unread.items() if i not in present and day and low <= day and (high is None or day < high)]
+                if lost:  # deleted since: no longer counted
+                    self._commit("mail", gen, lambda: self.store.drop_unreadable(lost))
+                new = [uid for uid in uids if prefix + str(uid) not in known and prefix + str(uid) not in unread]
                 for batch in batches(new):
-                    entries, sent_to = [], []
+                    entries, sent_to, unreadable = [], [], {}
                     for fetched in session.fetch(batch):
                         mail = mailparse.parse(fetched.raw)
                         if mail is None:
+                            # No one sender in its From header (two mailboxes, a group, nobody): not read, so not kept, but not
+                            # lost without a word. One log line without an address or a word of it, and it is counted in Setup.
+                            log.info("A mail was not read: its From header is not one mailbox")
+                            unreadable[prefix + str(fetched.uid)] = fetched.day.isoformat()
                             continue
                         entry = self._mail_entry(account, folder, prefix, fetched, mail)
                         entries.append(entry)
@@ -454,6 +467,8 @@ class Inbox:
                         if sent_to:
                             self.store.note_wrote_to(sent_to)
                         self.store.add(entries)
+                        if unreadable:
+                            self.store.note_unreadable(unreadable)
 
                     self._commit("mail", gen, keep)
                 if folder.role == "sent":
@@ -775,7 +790,10 @@ class Inbox:
                 if verdict is None:
                     self.store.mark_unread(thread.key, thread.version)
                 else:
-                    self.store.mark_learned(thread.key, thread.version, verdict.card_data())
+                    kept = verdict.card_data()
+                    if thread.verdict.get("personal"):
+                        kept["personal"] = True  # once a thread holds something that stays personal, its cards stay quiet
+                    self.store.mark_learned(thread.key, thread.version, kept)
                     if verdict.instructs and thread.source == "mail":
                         self._tell_about_orders(thread)
 

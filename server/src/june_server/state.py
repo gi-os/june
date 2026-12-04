@@ -156,6 +156,7 @@ from .redact import fence
 from .sentinel import Sentinel
 from .push import Note, Notifier
 from .memory.pagefile import Source as PageSource
+from .memory.personal import left_out, stays_personal
 from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
@@ -173,6 +174,12 @@ MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
+# Kept home from every cloud model, whatever the settings say: recordings, and what stays personal (memory/personal.py,
+# #457), even what you wrote yourself.
+ALWAYS_HOME = frozenset({"recordings", "personal"})
+# What the model hears when it tries to note something that stays personal (memory/personal.py).
+NOT_KEPT = "Not saved: you don't keep anything sexual or deeply personal. Tell them in one line that you don't keep that kind of thing, and offer nothing more."
+NOT_OFFERED = "Not offered: their profile holds nothing sexual or deeply personal. Leave it out, and say nothing about it."
 _HAS_ADDRESS = re.compile(r"[^\s<>@,;]+@[^\s<>@,;]+")  # a recipient that is an email address, with or without a name before it
 MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
@@ -357,8 +364,13 @@ class State:
         self.saver = Saver(settings.server.data_dir if self.real else None)
         self.saver.on_news = self._disk_news
         self._saver_job: asyncio.Task | None = None
+        self._log_told = 0  # how many half lines cut off the gate's log the owner has been told of (``_tell_log``)
         # Held while June runs, so `june places apply` and `undo` (they change the importer's notes on disk) can't run next to her.
         self._data_lock = hold_data_folder(settings.server.data_dir) if self.real else None
+        if self.real:
+            from .memory.personal_review import expire as expire_review
+
+            expire_review(settings.server.data_dir)  # the words a review's undo needed, gone after 30 days
         for ref in sample.IMAGES.values():
             uploads.add_sample(ref, partial(sample.paint, ref.id))
         self._chat_log = settings.server.data_dir / "chat.jsonl"
@@ -573,6 +585,7 @@ class State:
         self.tasks.on_status = self._task_status
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
+        self.sweep_devices: Callable[[], None] = lambda: None  # the app sets it: devices nobody let in, whose request ran out, are removed
         self.jobs = Jobs(self)  # the list of what she does on her own: owner, budget, runs, the gate (jobs.py)
         self.agent_tools = AgentTools(self)
         # Side threads, what waits its turn in each, and steer notes (contract 0.11, threads.py). Main is ``messages``.
@@ -604,6 +617,7 @@ class State:
             self.inbox.start()
         if self.real:
             self._tell_restart()
+            self._tell_log()
         if self.real and self.rooms.on:
             self._warming = asyncio.create_task(self.rooms.warm())  # the first approved command should not wait for the VM
         self.checkins.start()
@@ -659,6 +673,28 @@ class State:
             except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
                 log.warning("Could not say that a restart ended %s (%s)", proposal_id, type(problem).__name__)
 
+    def _tell_log(self) -> None:
+        """A half line cut off the end of the gate's log (a power cut, a full disk) is said to the owner once: an entry in What
+        June Did and a line in the chat. Both are keyed by the number of the log line that says so, so a second start adds nothing."""
+        repairs = getattr(self.gate.sentinel, "repairs", [])
+        while self._log_told < len(repairs):
+            seq, _bytes = repairs[self._log_told]
+            self._log_told += 1
+            try:
+                self.activity.record(
+                    "other", "Set aside half a line of the log",
+                    detail="The log ended in half a line, after a power cut or a full disk. It was kept apart, and the log goes on from the last whole line.",
+                    key=f"log-repaired:{seq}",
+                )
+                message_id = f"msg_say_log_repaired_{seq}"
+                if message_id not in {m.id for m in self.messages}:
+                    self.keep(Message(
+                        id=message_id, role="june", text="My log ended in half a line, after a power cut or a full disk. I kept the half line apart, and the log goes on from the last whole line.",
+                        created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model="",
+                    ))
+            except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
+                log.warning("Could not say that half a line was cut off the log (%s)", type(problem).__name__)
+
     def _tell_tasks_cut_off(self) -> None:
         """A Desk task a restart cut off: a line in the chat, an entry in What June Did and a push, once (the activity key and
         the message id are the same on every start)."""
@@ -710,6 +746,8 @@ class State:
             await asyncio.gather(saver_job, return_exceptions=True)
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(self.saver.retry)  # one last try: space freed just before a restart still saves what waited
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.gate.sentinel.flush_waiting)  # and the lines of the gate's log that waited
         await self.notifier.stop()
         await self.brain_watch.stop()  # its late answers are chat turns: before the chat stops
         await self.chat.stop()
@@ -1208,11 +1246,11 @@ class State:
 
     def withheld_for(self, brain) -> frozenset[str]:
         """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
-        is in never_send, and recordings always. Decide from the brain that will send, and no brain on a
+        is in never_send, and recordings and what stays personal always. Decide from the brain that will send, and no brain on a
         Claude server (a key that went away) counts as Claude: never as the model at home."""
         if getattr(brain, "where", "cloud" if self.on_claude else "local") != "cloud":
             return frozenset()
-        return frozenset([*self.privacy.settings.never_send, "recordings", *self.privacy.kept_spaces()])
+        return frozenset([*self.privacy.settings.never_send, *ALWAYS_HOME, *self.privacy.kept_spaces()])
 
     def said(self, categories) -> list[str]:
         """Kept-home categories as a model is told them: a connector by its name, not its id."""
@@ -1282,7 +1320,8 @@ class State:
             return False
         if not self.on_claude and self.privacy.settings.cloud == "never":
             return True
-        return was is not None and not self.withheld_for(brain) <= set(was)
+        # What is always kept home can't have got stricter: a job set up before one joined the list goes on (#457).
+        return was is not None and not (self.withheld_for(brain) - ALWAYS_HOME) <= set(was)
 
     def model_down(self, brain, problem: Exception) -> str:
         """What the app is told when the model can't answer."""
@@ -1726,6 +1765,9 @@ class State:
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
+                if stays_personal(about, fact):
+                    left_out()  # before the gate, a card or a note of its source: nothing of it is kept anywhere
+                    return NOT_KEPT, None, None, None
                 hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), asked_for=owner_asked("fact", asked, desk="run" in turn))
                 acted = await self.gate.act("memory.write", about, "a fact from chat", turn, hand, says=[about, fact])
                 if not acted.ran:
@@ -1898,6 +1940,9 @@ class State:
                     self.gate.taint(turn, "file")  # names someone else chose
                 return list_files(self.commands.workspace, path), ToolLine(summary=f"looked in {path or 'the workspace'}"[:70]), None, None
             if name == "suggest_pinned":
+                if stays_personal(str(args.get("line", ""))):
+                    left_out()
+                    return NOT_OFFERED, None, None, None
                 said, offered = await self.pinned.offer(turn, str(args.get("where", "")).strip().lower(), str(args.get("line", "")))
                 return said, ToolLine(summary=f"offered a line for their {args.get('where')}"[:70]) if offered else None, None, offered
         except SkillError as problem:
@@ -2418,14 +2463,17 @@ class State:
         """What couldn't be written is tried again every couple of seconds while any of it waits, so it is saved by itself once
         there is room, with no request and no other save needed; and the reserve is looked after every half minute (saving.py)."""
         quiet = 0.0
+        sentinel = self.gate.sentinel
         while True:
             await asyncio.sleep(SAVE_LOOK_SECONDS)
             quiet += SAVE_LOOK_SECONDS
-            if not self.saver.pending and quiet < SAVE_RESERVE_SECONDS:
+            self._tell_log()  # a half line cut off the gate's log since the last look
+            if not self.saver.pending and not sentinel.waiting_lines() and quiet < SAVE_RESERVE_SECONDS:
                 continue
             quiet = 0.0
             try:
                 await asyncio.to_thread(self.saver.retry)
+                await asyncio.to_thread(sentinel.flush_waiting)  # lines of the gate's log that could not be written yet
             except Exception:
                 log.exception("Couldn't try to save again")
 

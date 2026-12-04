@@ -202,6 +202,12 @@ class Saver:
             return False
         return True
 
+    def make_room(self) -> bool:
+        """Give the reserve back to the disk, for a write that has to go through (a line of the gate's log). False if there was
+        none. The disk problem is raised until there is room to make it again; the server's timer says so."""
+        with self._lock:
+            return self._use_reserve()
+
     # --- the write ---
 
     def write(
