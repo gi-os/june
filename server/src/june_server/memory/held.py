@@ -150,7 +150,10 @@ class HeldFacts:
                 label = mask(str(source.get("title", ""))) if source and source.get("title") else None
                 if label == "":
                     label = "(label removed)"
-                if text is None and title is None and label is None:
+                # Who wrote it: the name is the sender's own text (the address stays as it is).
+                senders = item.get("senders") if isinstance(item.get("senders"), list) else None
+                names = [mask(str(who.get("name", ""))) if isinstance(who, dict) and who.get("name") else None for who in senders or []]
+                if text is None and title is None and label is None and all(name is None for name in names):
                     kept.append(item)
                     continue
                 changed = dict(item)
@@ -160,6 +163,10 @@ class HeldFacts:
                     changed["page"] = title
                 if label and source is not None:
                     changed["source"] = {**source, "title": label}
+                if senders and any(name is not None for name in names):
+                    changed["senders"] = [
+                        {**who, "name": "(name removed)" if name == "" else name} if name is not None else who for who, name in zip(senders, names)
+                    ]
                 kept.append(changed)
                 masked += 1
             if masked or gone:

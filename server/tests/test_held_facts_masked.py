@@ -92,7 +92,7 @@ def test_a_fact_with_nothing_readable_left_goes_and_a_declined_one_stays_decline
     assert len(texts) == 2 and not any("4242" in t for t in texts)
     assert held(rig)._load()[1] == [{"id": "hld_x", "key": "k", "words": "w"}]  # what the owner removed stays removed
     told = [i for i in rig.state.activity.page().items if "waiting for your review" in i.title]
-    assert len(told) == 1 and "1 fact had nothing readable left" in told[0].detail
+    assert len(told) == 1 and "1 fact had nothing safe left to keep" in told[0].detail
 
 
 def test_the_title_and_the_source_label_are_masked_too(rig):
@@ -143,3 +143,41 @@ def test_a_title_or_label_with_nothing_readable_left_is_replaced_not_kept(rig):
     assert "tango-61-lemon" not in raw and "Sunflower42" not in raw
     (changed,) = [item for item in held(rig).all() if item["id"] == "hld_old0"]
     assert changed["page"] and changed["source"]["title"]  # still something to show
+
+
+# A fact that writes the password after a colon or an equals sign is the usual one: kept, masked once, and a later start leaves it alone.
+WRITTEN_DOWN = [
+    ("Wifi password: sunflower42", ["sunflower42"]),
+    ("Router admin page is on the hall shelf note, password: sunflower42, change it every year", ["sunflower42"]),
+    ("The portal login is sam and the password = Xk9#mPq2 until Friday", ["Xk9#mPq2"]),
+    ("Password: hunter2-Tiger", ["hunter2-Tiger"]),
+    ("tango-61-lemon is your new password", ["tango-61-lemon"]),
+]
+
+
+def test_facts_with_the_password_after_a_colon_or_an_equals_sign_stay_and_are_not_dropped(rig):
+    start_with(rig, [text for text, _ in WRITTEN_DOWN])
+    rig.inbox._mask_unsafe_held()
+    assert len(held(rig).all()) == 1 + len(WRITTEN_DOWN)  # none gone
+    first = held(rig).path.read_bytes()
+    assert not any(value in first.decode("utf-8") for _, values in WRITTEN_DOWN for value in values)
+    told = [i for i in rig.state.activity.page().items if "waiting for your review" in i.title]
+    assert [i.title for i in told] == [f"Masked {len(WRITTEN_DOWN)} facts waiting for your review"] and "removed" not in told[0].detail
+    for _ in range(3):
+        rig.inbox._mask_unsafe_held()
+        assert held(rig).path.read_bytes() == first
+
+
+def test_the_name_of_the_sender_is_masked_like_the_label_and_the_address_stays(rig):
+    start_with(rig, ["Plain words about a dinner."])
+    items = held(rig).all()
+    items[1]["senders"] = [{"name": "Your code is 482913", "address": "@".join(("robin", "example.test"))}, {"name": "Robin Vale", "address": "@".join(("rv", "example.test"))}]
+    held(rig)._write(items)
+    rig.inbox._mask_unsafe_held()
+    raw = held(rig).path.read_text(encoding="utf-8")
+    assert "482913" not in raw
+    (changed,) = [item for item in held(rig).all() if item["id"] == "hld_old0"]
+    assert changed["senders"][0]["address"].startswith("robin@") and changed["senders"][1] == {"name": "Robin Vale", "address": "@".join(("rv", "example.test"))}
+    again = held(rig).path.read_bytes()
+    rig.inbox._mask_unsafe_held()
+    assert held(rig).path.read_bytes() == again

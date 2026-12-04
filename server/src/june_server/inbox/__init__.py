@@ -307,8 +307,8 @@ class Inbox:
     def _mask_unsafe_held(self) -> None:
         """Facts waiting for the owner were made under older, narrower rules: the ones the rules now mask are kept with the mask in them
         (the words, the page title and the source's label), so what the owner is asked about never holds a code or a password and nothing
-        is lost to a rule that masks too much. A fact with nothing readable left goes. Cheap, and the same on every start."""
-        from ..importer import clean, contains_secret, take_out_secrets
+        is lost to a rule that masks too much. A fact with nothing safe left to keep goes. Cheap, and the same on every start."""
+        from ..importer import clean, take_out_secrets
 
         def mask(text: str) -> str | None:
             if learn._clean_of_secrets(text) and take_out_secrets(text) == text:
@@ -319,7 +319,9 @@ class Inbox:
                 if again == masked:
                     break
                 masked = again
-            if contains_secret(masked) or not _READABLE.search(_MASKS.sub("", masked)):
+            else:
+                return ""  # still changing after three looks: not safe to keep
+            if not _READABLE.search(_MASKS.sub("", masked)):
                 return ""  # nothing readable left
             return None if masked == text else masked  # already as cleaned: nothing to do on the next start
 
@@ -335,9 +337,9 @@ class Inbox:
             if masked:
                 title, detail = f"Masked {plural(masked)} waiting for your review", "A code or a password in them was hidden; the rest is still there."
                 if gone:
-                    detail += f" {plural(gone)} had nothing readable left and {'was' if gone == 1 else 'were'} removed."
+                    detail += f" {plural(gone)} had nothing safe left to keep and {'was' if gone == 1 else 'were'} removed."
             else:
-                title, detail = f"Removed {plural(gone)} waiting for your review", "Nothing readable was left of them."
+                title, detail = f"Removed {plural(gone)} waiting for your review", "Nothing safe was left to keep of them."
             self.state.record_change("changed", title, detail=detail, on_her_own=True)
 
     async def stop(self) -> None:
