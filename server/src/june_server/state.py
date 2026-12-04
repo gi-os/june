@@ -103,6 +103,7 @@ from .browser import (
     BrowserBusy,
     BrowserMissing,
     JuneBrowser,
+    PageProblem,
     PlaywrightBackend,
     describe_page,
     domain_of,
@@ -347,6 +348,7 @@ class State:
         # One-time cards (contract 0.11, Buying): with a card service set up, each approved purchase gets its own.
         self.cards = one_time.from_settings(settings, on_change=self._card_changed)
         self.cards.on_extra = self._charged_more
+        self.cards.on_unconfirmed = self._card_unconfirmed
         # A config file means a real home server: your data or nothing, never sample data.
         self.real = settings.source is not None
         # One way to write a change that matters, for every store that does (saving.py): app.py hands it to them.
@@ -502,7 +504,7 @@ class State:
         self.onboarding = Onboarding(
             settings,
             uploads,
-            imported=lambda source: len(self.importer.items(source)),
+            imported=lambda source: len(self.importer.view(source)),
             pages_made=lambda: len(self.mine.store.pages()),
             style_source=self.style.available,
             style_enabled=self.style.enabled,
@@ -1458,16 +1460,23 @@ class State:
             # replaces it in `done` if the voice check changes anything.
             answer: dict = {}
             check()
+            held: list[str] | None = [] if watch.may_ask_again() else None  # words kept back until the facts check has passed
             async for kind, value in brain.turn(prompt, offered):
                 if kind == "text":
                     if self.gate.tainted(turn):
                         value = links.feed(value)  # after outside text, no address June put together reaches the phone
                     if value:
-                        yield "delta", value
+                        if held is None:
+                            yield "delta", value
+                        else:
+                            held.append(value)
                 else:
                     answer = value
             if self.gate.tainted(turn) and (rest := links.flush()):
-                yield "delta", rest
+                if held is None:
+                    yield "delta", rest
+                else:
+                    held.append(rest)
             calls = answer.get("tool_calls") or []
             self.trace.round(len(calls), answer.get("content"))
             if not calls:
@@ -1477,8 +1486,12 @@ class State:
                     draft = tidy((await brain.call(prompt, offered, choice="none")).get("content") or "")
                 if watch.unchecked(draft, prompt):  # a fact with nothing looked up: once, "look it up first"
                     draft = ""
-                    continue
+                    continue  # (what was held is dropped: the app never saw this first answer)
+                for piece in held or ():
+                    yield "delta", piece
                 break
+            for piece in held or ():  # it called tools: what it said first is not an answer to check
+                yield "delta", piece
             prompt.append(_assistant_turn(answer, calls))
             for call in calls:
                 check()
@@ -2497,6 +2510,8 @@ class State:
         except Exception as problem:
             # Never the error's own words: a page can put text in them, and some quote what was typed.
             log.info("A browser step failed: %s", type(problem).__name__)
+            if isinstance(problem, PageProblem):  # said in plain words: a blocked address, no answer, a download
+                return problem.words, None, None, None
             return "That browser step didn't work. Read the page again before trying another way.", None, None, None
         finally:
             self.browser.done()
@@ -3280,6 +3295,11 @@ class State:
         else:  # it settled at what was approved, or was taken back: an earlier warning is no longer true
             self.today.remove(f"card_{card.id}")
 
+    def _card_unconfirmed(self) -> None:
+        """June gave up looking for a one-time card the card service may have made after she stopped waiting: she says so, since
+        whether it was closed is yours to check."""
+        self._june_says("June could not confirm that a one-time card was closed. Check it at your card service.")
+
     def _charged_more(self, card, extra) -> None:
         """A shop charged more than the approved total (a limit the card service rounded up): the extra counts toward
         today's spending too."""
@@ -3614,8 +3634,9 @@ class State:
                 if self._handback is asyncio.current_task():
                     self._handback = None  # this wait is over: a new ask for help from the turn below waits on its own
                 if not handed_back:
-                    if sign_in_handback is not None:
-                        self.browser.stop_waiting()
+                    self.browser.stop_waiting()  # nobody came: the browser is free again, whatever June asked for
+                    if sign_in_handback is None:  # a sign-in page that went stale is quiet, as it was; help they didn't give is said
+                        self._june_says("I stopped waiting for you in the browser, so it is free again. Tell me if you want me to try again.")
                     return
                 if self._tightened(brain or self.brain, was):
                     return
@@ -3827,6 +3848,20 @@ class State:
             return self._local
         return self.cloud_brain() if self.privacy.settings.cloud == "allowed" else None
 
+    def why_not_ready(self, agent: Agent) -> str:
+        """Why this agent can't take a task now, in words (``POST /tasks`` says it when it answers 409)."""
+        if agent.id == RESEARCH:
+            return self._research_needs(self.research_brain())
+        return f"{agent.name} is not ready"
+
+    def _research_needs(self, brain) -> str:
+        """Why research can't start: it reads the web only in a workroom, and needs a model."""
+        if not self.research.ready():
+            if self.rooms.mode == "never":
+                return "Research needs a workroom, and this server has them turned off ([workroom] use is never)."
+            return "Research needs a workroom, and this server has none."
+        return "Research needs a model, and none is ready."
+
     def start_task(self, title: str, agent: Agent, prompt: str, *, trigger: str = "you", source: str = "") -> Task:
         """A Desk task. ``trigger`` and ``source`` say what started it (you, or a ``schedule`` and its job), for grants."""
         if agent.id == RESEARCH:
@@ -3834,7 +3869,7 @@ class State:
             # own words unless a job wrote it.
             brain = self.research_brain()
             if brain is None or not self.research.ready():
-                raise ApiError(409, "conflict", f"{agent.name} is not ready")
+                raise ApiError(409, "conflict", self._research_needs(brain))
             was = self.withheld_for(brain)  # what a cloud model was kept from when it started: stricter since stops it
             task = self.research.start(
                 title, prompt, brain, trigger=trigger, source=source, owner_said=prompt if (trigger or "you") == "you" else "",
