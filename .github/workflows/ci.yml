@@ -33,7 +33,7 @@ jobs:
       ios_nightly: ${{ steps.projects.outputs.ios_nightly }}
       ios_audits: ${{ steps.projects.outputs.ios_audits }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Detect projects
         id: projects
         env:
@@ -200,7 +200,7 @@ jobs:
         SignedApprovalUITests/testAMismatchedDigestRefusesUntilLoadedAgain
         PairingLinkUITests/testALinkAsksBeforePairing
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Build and test
@@ -378,7 +378,7 @@ jobs:
     continue-on-error: true
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: UI tests without the audits
@@ -425,7 +425,7 @@ jobs:
     continue-on-error: true
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Accessibility audits, one simulator each
@@ -465,7 +465,7 @@ jobs:
     if: needs.detect.outputs.server == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           python-version: '3.12'
@@ -489,7 +489,7 @@ jobs:
     continue-on-error: true
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the upgrade test builds the v0.6.0 data folder from the release tag, so it needs the tags
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
