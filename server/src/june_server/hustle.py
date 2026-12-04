@@ -274,6 +274,12 @@ class Watch:
 
     # --- facts need sources ---
 
+    def may_ask_again(self) -> bool:
+        """Whether this round's answer could be sent back for a second round (a question for facts, with nothing looked up
+        yet). Its words are held from the stream until the check has passed, so the owner never watches one answer typed and
+        then another after it."""
+        return not (self._looked_again or self.used or self.recalled) and asks_for_facts(self.text)
+
     def unchecked(self, draft: str, prompt: list[dict]) -> bool:
         """A factual answer with nothing looked up: once a turn, ask for it again with "look it up first" (added to
         ``prompt``) and say so. False when it rests on something, isn't a fact, or was already asked again."""
