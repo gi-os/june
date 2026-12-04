@@ -439,7 +439,8 @@ def test_a_check_in_leaves_out_what_stays_home(on_claude, fake_claude, when):
     assert look(on_claude) == "nothing"
     asked = fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
     assert "Dentist" not in asked and "calendar" not in asked.split("Kept at home")[0]
-    assert "Kept at home, so you can't see it: calendar, recordings, reminders." in asked  # said once, never "nothing on"
+    # said once, never "nothing on"; what stays personal is always kept home too (#457)
+    assert "Kept at home, so you can't see it: calendar, personal, recordings, reminders." in asked
 
 
 def test_the_line_for_a_day_leaves_out_what_stays_home(on_claude, fake_claude):
