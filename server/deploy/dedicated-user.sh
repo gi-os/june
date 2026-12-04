@@ -404,6 +404,8 @@ if [ "$UNDO" = 1 ]; then
     echo "+ copy $KEYS_DIR/secrets/anthropic_key back to the file [claude] api_key_file names, read as $KEYS and written as $NAME, then delete it as $KEYS"
   fi
   run sudo -u "$KEYS" rm -f "$KEYS_DIR/secrets/bw_session"
+  # Outlook's tokens: nothing can use them once Keys is gone, so they go too (June asks you to sign in to Outlook again).
+  run sudo -u "$KEYS" rm -f "$KEYS_DIR/secrets/outlook.json" "$KEYS_DIR/secrets/outlook.floor"
   # 4. The read rules off.
   disallow "$NAME" "$KEYS" read,readattr "$CORE_DATA/audit.jsonl"
   disallow "$NAME" "$KEYS" search "$CORE_DATA" "$HOMEDIR/june" "$HOMEDIR"

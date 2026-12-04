@@ -552,6 +552,7 @@ class State:
         self.worker.start()
         self.notifier.start()
         self.brain_watch.start()
+        self.outlook.start()  # a clear Keys owes from before is tried again
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
 

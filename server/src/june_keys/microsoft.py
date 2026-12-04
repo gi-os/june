@@ -190,6 +190,8 @@ def refuses(found: Granted, client_id: str, *, tenant: str = "", pin: tuple[str,
 def graph_path(target: str) -> str | None:
     """The path and query of a Graph read June may make, or None. Only under the read paths, no dot segments, nothing
     encoded that could turn into one, and no other host."""
+    if not target or any(not 0x21 <= ord(ch) <= 0x7E for ch in target):
+        return None  # a space, a tab, a CR or LF, anything not plain printable ASCII: anywhere, the query too
     parts = urlsplit(target)
     if parts.scheme or parts.netloc or parts.fragment or not target.startswith("/"):
         return None
