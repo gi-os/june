@@ -114,7 +114,7 @@ struct FirstRunView: View {
             title("Could not pair")
             Text(note).font(.body).foregroundStyle(Color.ink2)
             ForEach(FirstRunHelp.advice(for: note), id: \.self) { line in
-                Text(line).font(.body).foregroundStyle(Color.ink2)
+                Text(LocalizedStringKey(line)).font(.body).foregroundStyle(Color.ink2)
             }
         }
     }

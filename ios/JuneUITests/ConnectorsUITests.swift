@@ -65,7 +65,7 @@ final class ConnectorsUITests: XCTestCase {
         if !more.isHittable { app.swipeUp() }
         XCTAssertTrue(more.waitForExistence(timeout: 5), "No More to Connect")
         more.tap()
-        XCTAssertTrue(app.navigationBars["More to Connect"].waitForExistence(timeout: 10), "More to Connect didn't open")
+        XCTAssertTrue(app.navigationBars["More to connect"].waitForExistence(timeout: 10), "More to Connect didn't open")
         XCTAssertTrue(app.staticTexts["Read channels and draft replies"].waitForExistence(timeout: 5), "No line for what Team Chat does")
         XCTAssertTrue(app.staticTexts["Save and find articles"].exists)
         XCTAssertTrue(app.buttons["Connect Team Chat"].exists)
