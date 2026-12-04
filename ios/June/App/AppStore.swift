@@ -153,6 +153,9 @@ final class AppStore {
     /// Answers that stopped short: the stream ended with no `done` and no error (a server that was stopped in the middle
     /// of the answer). By the answer's id, with the question that made it. Chat says so under the half answer.
     private(set) var cutOffAnswers: [String: CutOffAnswer] = [:]
+    /// Answers the model could not give although the server has the message: the stream sent `error` after it opened.
+    /// By the id of June's turn, with the server's own words. The message above it is sent, so it is not "Not sent".
+    private(set) var answerFailures: [String: String] = [:]
     struct CutOffAnswer: Equatable { var question: String; var images: [ImageRef] }
     /// How many sends are in flight. More than one only when the server lets messages wait (`chatQueueing`).
     private(set) var sendingCount = 0
@@ -977,6 +980,7 @@ final class AppStore {
         let result = await consume(stream, pending: pending, mine: mine, handoff: handoff)
         failed = result.failed
         if let cut = result.cutOffID { cutOffAnswers[cut] = CutOffAnswer(question: trimmed, images: uploaded) }
+        if let id = result.failedAnswerID, let why = result.answerError { answerFailures[id] = why }
         if cancelledPending.remove(pending) != nil {
             // Taken back before June started on it: neither sent nor failed, and nothing is left on screen.
             messages.removeAll { $0.id == pending || $0.id == mine }
@@ -987,8 +991,10 @@ final class AppStore {
 
     /// Reads a reply's events into its placeholder. Answers true when it failed. The first event means the server has the
     /// message, so the next one may go.
-    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?, cutOffID: String?) {
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?, cutOffID: String?, failedAnswerID: String?, answerError: String?) {
         var failed = false
+        var opened = false          // any event: the stream is open, so the server has the message
+        var answerError: String?
         var queuedID: String?
         var sawDone = false
         func update(_ change: (inout Message) -> Void) {
@@ -998,6 +1004,7 @@ final class AppStore {
         do {
             for try await event in stream {
                 handoff?.finish()
+                opened = true
                 switch event {
                 case .accepted:
                     break         // only here to let the next message go (above)
@@ -1018,8 +1025,13 @@ final class AppStore {
                     sawDone = true
                     if let i = messages.firstIndex(where: { $0.id == pending }) { messages[i] = final }
                 case .error(_, let message):
-                    errorMessage = message
-                    failed = true
+                    if opened {
+                        // The server has the message and the model could not answer: Chat says so under June's turn.
+                        answerError = message
+                    } else {
+                        errorMessage = message
+                        failed = true
+                    }
                 }
             }
         } catch {
@@ -1030,8 +1042,13 @@ final class AppStore {
         queuedPositions[pending] = nil
         queuedIDs[pending] = nil
         var cutOffID: String?
+        var failedAnswerID: String?
         if let i = messages.firstIndex(where: { $0.id == pending }) {
-            if messages[i].text.isEmpty {
+            if answerError != nil, !failed {
+                // Kept, even when empty, so the note can sit under the message that was sent.
+                messages[i].id = "local_\(UUID().uuidString)"
+                failedAnswerID = messages[i].id
+            } else if messages[i].text.isEmpty {
                 messages.remove(at: i)
                 failed = true
             } else {
@@ -1040,7 +1057,7 @@ final class AppStore {
                 if !sawDone, !failed, !Task.isCancelled { cutOffID = messages[i].id }
             }
         }
-        return (failed, queuedID, cutOffID)
+        return (failed, queuedID, cutOffID, failedAnswerID, answerError)
     }
 
     // MARK: How a waiting message shows
