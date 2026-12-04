@@ -31,6 +31,14 @@ async def meeting(meeting_id: str, state: State = Depends(get_state)) -> Meeting
     return state.meetings.get(meeting_id)
 
 
+def _by(request: Request) -> dict | None:
+    """Which device is sending, by id and the name the owner gave it."""
+    from ..deps import calling_device
+
+    device = calling_device(request)
+    return {"id": device["id"], "name": device.get("device_name") or "a device"} if device else None
+
+
 def _dropped(state: State) -> None:
     """What June Did says an upload from a removed device was dropped, and nothing else about it."""
     state.activity.record("removed", "An upload from a removed device was dropped")
@@ -88,8 +96,8 @@ async def put_part(meeting_id: str, upload_id: str, number: int, request: Reques
 
 
 @router.post("/meetings/{meeting_id}/uploads/{upload_id}/done", status_code=202, response_class=Response)
-async def finish_upload(meeting_id: str, upload_id: str, body: UploadDone, state: State = Depends(get_state)) -> Response:
-    await mine(state, meeting_id).finish(meeting_id, upload_id, body.parts, body.sha256)
+async def finish_upload(meeting_id: str, upload_id: str, body: UploadDone, request: Request, state: State = Depends(get_state)) -> Response:
+    await mine(state, meeting_id).finish(meeting_id, upload_id, body.parts, body.sha256, _by(request))
     return Response(status_code=202)
 
 
@@ -121,7 +129,7 @@ async def recording(meeting_id: str, request: Request, state: State = Depends(ge
     length = request.headers.get("content-length", "")
     try:
         if state.meetings.knows(meeting_id):
-            await state.meetings.receive_recording(meeting_id, body(request), int(length) if length.isdigit() else None)
+            await state.meetings.receive_recording(meeting_id, body(request), int(length) if length.isdigit() else None, _by(request))
             return Response(status_code=202)
         too_big = ApiError(422, "invalid_request", "Recordings can be up to 500 MB")
         if length.isdigit() and int(length) > MAX_RECORDING_BYTES:

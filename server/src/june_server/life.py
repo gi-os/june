@@ -45,6 +45,7 @@ CARD_LIMIT = 8
 SOON = dt.timedelta(hours=3)
 BIRTHDAYS_AHEAD = 7
 MOST_REMINDER_CARDS = 3
+HELD_TRANSCRIBE, HELD_DELETE = "act_transcribe", "act_delete_recording"  # the two `server` actions on a held recording
 REMINDER_DONE = "act_reminder_done"  # the "Done" action on a reminder card (a `server` action)
 
 
@@ -147,6 +148,7 @@ class Life:
         live = list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
         cards += [c for c in live if not (c.stream and c.stream.kept)]
         cards += self._waiting_cards()
+        cards += self._held_recording_cards()
         cards += self.state.connectors.cards()  # an app or service June suggests connecting
         cards += self._recap_cards(now)
         cards += self._next_event_card(now)
@@ -192,6 +194,20 @@ class Life:
                 if (card := self.state.stream.decorate(card, "follow_up", [said])) is not None:
                     owed_cards.append(card)
         return cards + self.state.stream.admit(owed_cards)  # follow-ups come at the stream's pace
+
+    def _held_recording_cards(self) -> list[Card]:
+        """A recording a removed device sent in full waits here until the owner says what to do with it."""
+        return [
+            self._card(
+                f"held:{meeting_id}", kind="other", tag="Held", pebble="ochre",
+                title=f"A recording from '{name}', which you removed, wasn't transcribed",
+                actions=[
+                    Action(id=HELD_TRANSCRIBE, label="Transcribe", kind="server", target=meeting_id),
+                    Action(id=HELD_DELETE, label="Delete", kind="server", target=meeting_id),
+                ],
+            )
+            for meeting_id, name in self.state.meetings.held()
+        ]
 
     def _card(self, key: str, **fields) -> Card:
         fields.setdefault("actions", [])

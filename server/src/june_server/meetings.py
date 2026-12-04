@@ -81,6 +81,7 @@ class _Record:
         self.upload: dict | None = None  # id, started_at, touched_at, done, and parts and sha256 once done
         self.retry_until: dt.datetime | None = None  # a failed recording can be tried again until then
         self.job: asyncio.Task | None = None
+        self.held: str | None = None  # the name of a removed device whose recording waits for the owner to say what to do
 
     @property
     def stage(self) -> str | None:
@@ -101,6 +102,7 @@ class _Record:
             "pending": None if self.pending is None else [segment.model_dump(mode="json", exclude_none=True) for segment in self.pending],
             "upload": self.upload,
             "retry_until": self.retry_until.isoformat() if self.retry_until else None,
+            "held": self.held,
         }
 
     @classmethod
@@ -111,6 +113,7 @@ class _Record:
             record.pending = [TranscriptSegment.model_validate(segment) for segment in data["pending"]]
         record.upload = data.get("upload")
         record.retry_until = dt.datetime.fromisoformat(data["retry_until"]) if data.get("retry_until") else None
+        record.held = data.get("held") or None
         return record
 
 
@@ -378,10 +381,12 @@ class Meetings:
         self._save(record)
         return self._upload_view(record)
 
-    async def finish(self, meeting_id: str, upload_id: str, parts: int, sha256: str) -> None:
+    async def finish(self, meeting_id: str, upload_id: str, parts: int, sha256: str, by: dict | None = None) -> None:
         record = self._open(meeting_id, upload_id, unfinished=False)
         up = record.upload
         assert up is not None
+        if by:
+            up["by"] = by  # the device that finished it: if it is removed before the notes are done, the recording is held
         wanted = sha256.strip().lower()
         if up.get("done"):  # the same answer again (the app didn't hear the first one) is fine
             if up.get("parts") == parts and up.get("sha256") == wanted:
@@ -449,7 +454,7 @@ class Meetings:
             record.job = None
         self._drop_upload(record)
 
-    async def receive_recording(self, meeting_id: str, chunks: AsyncIterator[bytes], declared: int | None) -> None:
+    async def receive_recording(self, meeting_id: str, chunks: AsyncIterator[bytes], declared: int | None, by: dict | None = None) -> None:
         """The 0.3 way: the whole recording in one request. It goes the same way once it is here."""
         record = self._adopt(meeting_id)
         self._expire(record)
@@ -459,7 +464,7 @@ class Meetings:
         if declared is not None and declared > MAX_RECORDING_BYTES:
             raise too_big
         self._forget_audio(record)
-        up = record.upload = self._new_upload(single=True)  # one at a time, as for parts; nobody can name it
+        up = record.upload = self._new_upload(single=True, **({"by": by} if by else {}))  # one at a time, as for parts; nobody can name it
         record.retry_until = None
         self._progress(record, "uploading")
         _private_dir(self._dir(meeting_id))
@@ -622,6 +627,44 @@ class Meetings:
             record.retry_until = clock.now() + KEEP if record.pending is not None else None
         self._progress(record, "failed", None, detail)
         self._save(record)
+
+    # --- a recording from a device that was removed ---
+
+    def hold_for_device(self, device_id: str, name: str) -> list[str]:
+        """A device was removed: a recording it sent in full whose notes are not done is not transcribed by itself. It is
+        held, with its audio, until the owner says Transcribe or Delete (the server cannot tell a lost phone's own audio
+        from a stranger's). The meetings held, by id."""
+        held = []
+        for record in self._records.values():
+            up = record.upload
+            if not up or not up.get("done") or (up.get("by") or {}).get("id") != device_id:
+                continue
+            if record.job is None or record.job.done():
+                continue
+            record.job.cancel()
+            record.job = None
+            record.held = name
+            self._fail(record, "Held until you say what to do with it", keep_audio=True)
+            held.append(record.meeting.id)
+        return held
+
+    def held(self) -> list[tuple[str, str]]:
+        """The recordings held for the owner: (meeting id, the removed device's name)."""
+        return [(record.meeting.id, record.held) for record in self._records.values() if record.held and self._audio(record).exists()]
+
+    def transcribe_held(self, meeting_id: str) -> None:
+        record = self._records.get(meeting_id)
+        if record is None or not record.held:
+            raise ApiError(409, "conflict", "Nothing is held for this meeting")
+        record.held = None
+        self.retry(meeting_id)
+
+    def discard_held(self, meeting_id: str) -> None:
+        record = self._records.get(meeting_id)
+        if record is None or not record.held:
+            raise ApiError(409, "conflict", "Nothing is held for this meeting")
+        record.held = None
+        self._drop_upload(record)
 
     # --- deleting ---
 

@@ -172,3 +172,55 @@ def test_a_phone_that_hangs_up_in_the_middle_leaves_nothing_and_no_trace(home, c
     assert kept(before, client) == set()
     assert home.get(meeting)["recording"] == "none"
     assert not [record for record in caplog.records if "ASGI" in record.getMessage() or "ClientDisconnect" in record.getMessage()]
+
+
+# --- a recording that arrived in full before the phone was removed ---
+
+
+def sent_and_removed(home, removal):
+    """A recording the second phone sent in full (the model is still reading it) and then the phone is removed."""
+    client = home.client
+    token, device_id = second_phone(client)
+    home.meetings.transcriber.delay = 30  # still being transcribed
+    meeting = home.new()["id"]
+    answer = client.post(f"/v1/meetings/{meeting}/recording", content=audio(3000), headers={"Content-Type": "audio/mp4", "Authorization": f"Bearer {token}"})
+    assert answer.status_code == 202
+    removal(client.app, device_id, token)
+    client.get("/v1/status")  # a request from the owner: the server looks at its devices (a removal from the terminal is seen here)
+    return meeting
+
+
+def held_card(client, meeting):
+    cards = [card for card in client.get("/v1/today").json()["cards"] if card["title"].startswith("A recording from")]
+    return next((card for card in cards if card["actions"] and card["actions"][0]["target"] == meeting), None)
+
+
+@pytest.mark.parametrize("removal", REMOVALS)
+def test_a_recording_that_arrived_in_full_is_held_not_transcribed_and_the_owner_is_asked(home, removal):  # noqa: F811
+    meeting = sent_and_removed(home, removal)
+    card = held_card(home.client, meeting)
+    assert card is not None
+    assert card["title"] == "A recording from 'Second phone', which you removed, wasn't transcribed"
+    assert [(action["label"], action["kind"]) for action in card["actions"]] == [("Transcribe", "server"), ("Delete", "server")]
+    assert home.get(meeting)["progress"]["stage"] == "failed"  # not being transcribed
+    assert any("audio.mp4" in name for name in files(home.client))  # the audio is kept, for the owner to decide
+
+
+def test_transcribe_on_a_held_recording_goes_on_as_before(home):  # noqa: F811
+    meeting = sent_and_removed(home, by_id)
+    home.meetings.transcriber.delay = 0
+    card = held_card(home.client, meeting)
+    done = home.client.post(f"/v1/cards/{card['id']}/actions/{card['actions'][0]['id']}")
+    assert done.status_code == 200
+    assert home.finished(meeting)["recording"] == "done"
+    assert held_card(home.client, meeting) is None
+
+
+def test_delete_on_a_held_recording_removes_the_audio_and_the_card(home):  # noqa: F811
+    meeting = sent_and_removed(home, by_id)
+    card = held_card(home.client, meeting)
+    done = home.client.post(f"/v1/cards/{card['id']}/actions/{card['actions'][1]['id']}")
+    assert done.status_code == 200
+    assert held_card(home.client, meeting) is None
+    assert not any("audio.mp4" in name for name in files(home.client))
+    assert home.get(meeting)["recording"] == "none"

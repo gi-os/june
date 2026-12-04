@@ -78,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """The one place a removed device's holdings end, whichever way it was removed (here, by id, from the terminal,
         or the phone forgetting itself). A new thing a device can hold is ended here."""
         app.state.streams.end_device(device_id)  # event streams and sockets
+        app.state.june.meetings.hold_for_device(device_id, name)  # a recording it sent in full waits for the owner (a card)
         told(name, app.state.june.grants.end_device(device_id), device_id)  # what it approved for more than one action
         app.state.web_sessions.end_device(device_id)  # a browser's sign-ins
 

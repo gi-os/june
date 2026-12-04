@@ -133,7 +133,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .inbox.drafts_folder import Copy, ImapDrafts
 from .inbox.imap import MailError
-from .life import REMINDER_DONE, Life
+from .life import HELD_DELETE, HELD_TRANSCRIBE, REMINDER_DONE, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
@@ -809,6 +809,9 @@ class State:
             if not acted.ran:
                 raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
             return acted.value
+        if action_id in (HELD_TRANSCRIBE, HELD_DELETE) and card.id.startswith("card_") and action.target:
+            (self.meetings.transcribe_held if action_id == HELD_TRANSCRIBE else self.meetings.discard_held)(action.target)
+            return card.model_copy(update={"actions": []})
         raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
     # --- feedback ---
