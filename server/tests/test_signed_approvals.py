@@ -69,13 +69,32 @@ class Device:
         return self.post(f"/v1/proposals/{proposal_id}", {"decision": "approve", "revision": self.proposal(proposal_id)["revision"]})
 
 
-def pair(client: TestClient, name: str = "iPhone", phone: Phone | None = None, scope: str | None = None) -> Device:
+def request_for(owner: Device, device: Device) -> str:
+    """The id of the owner's request to approve a device that waits. The device itself is given none (it follows nothing);
+    its owner's list shows it."""
+    found = next(item for item in ok(owner.get("/v1/devices"), [contract.DEVICE]) if item["id"] == device.id)
+    return found["proposal_id"]
+
+
+def switch_on(client: TestClient, device: Device) -> None:
+    """The owner's OK, given at the terminal: the device's token works from now on."""
+    assert client.app.state.devices.approve_here(device.id) is not None
+
+
+def pair(client: TestClient, name: str = "iPhone", phone: Phone | None = None, scope: str | None = None, waits: bool = False) -> Device:
+    """Pair a device. While a phone that signs is paired, a new device waits for its owner's OK and opens nothing until then (the contract's
+    "Waiting for approval"). Most tests are about what a device that is in may do, so one that would wait is let in at the terminal as it
+    pairs, and a test written without knowing the rule keeps passing. ``waits=True`` leaves it waiting: for the tests that are about
+    waiting (``test_device_waits.py``) or about being let in."""
     body = {"code": PAIR_CODE, "device_name": name}
     if phone is not None:
         body["keys"] = phone.keys()
     if scope is not None:
         body["scope"] = scope
-    return Device(client, ok(client.post("/v1/pair", json=body), contract.PAIR), phone)
+    device = Device(client, ok(client.post("/v1/pair", json=body), contract.PAIR), phone)
+    if device.paired.get("waiting") and not waits:
+        switch_on(client, device)
+    return device
 
 
 @pytest.fixture
@@ -186,10 +205,10 @@ def test_a_new_install_whose_first_app_signs_is_signed_only_from_its_first_pairi
 def test_a_first_phone_that_signs_isnt_paired_if_signed_only_cant_be_saved(server, monkeypatch):
     """Signed only must never be on now and off after a restart: if signing.json can't be written, the pairing fails
     and nothing changes."""
-    def full_disk(path, text):
+    def full_disk(path, text, mode=0o600):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(signing, "write_private", full_disk)
+    monkeypatch.setattr("june_server.saving.put", full_disk)  # every write the saver makes fails
     phone = Phone()
     body = {"code": PAIR_CODE, "device_name": "iPhone", "keys": phone.keys()}
     fails(server.post("/v1/pair", json=body), 503, "unavailable")
@@ -405,8 +424,8 @@ def test_approving_while_paused_is_refused_except_your_own_settings(server):
     phone = pair(server, "iPhone", Phone())
     server.app.state.sentinel.pause("hold on", by="terminal")
     fails(phone.approve("prop_table", key="tap"), 409, "paused")
-    newcomer = pair(server, "iPad", Phone())  # letting a device in only changes your own devices
-    assert ok(phone.approve(newcomer.paired["proposal_id"]), contract.PROPOSAL)["status"] == "approved"
+    newcomer = pair(server, "iPad", Phone(), waits=True)  # letting a device in only changes your own devices
+    assert ok(phone.approve(request_for(phone, newcomer)), contract.PROPOSAL)["status"] == "approved"
 
 
 def test_a_cap_set_in_the_sentinels_policy_counts(server):
@@ -526,10 +545,10 @@ def test_a_cart_total_that_changed_stops_the_purchase(server):
 
 def test_a_new_device_cant_approve_until_one_that_signs_lets_it_in(server):
     phone = pair(server, "iPhone", Phone())
-    ipad = pair(server, "iPad", Phone())
-    asked = ipad.paired["proposal_id"]
-    assert ipad.paired["can_approve"] is False and asked
-    fails(ipad.approve("prop_table", key="tap"), 403, "signature_required")
+    ipad = pair(server, "iPad", Phone(), waits=True)
+    asked = request_for(phone, ipad)
+    assert ipad.paired["can_approve"] is False and ipad.paired["waiting"] is True and "proposal_id" not in ipad.paired and asked
+    fails(ipad.get("/v1/proposals"), 403, "not_approved")  # it waits: nothing opens, approving least of all
     listed = {item["id"]: item for item in ok(phone.get("/v1/devices"), [contract.DEVICE])}
     assert listed[ipad.id]["can_approve"] is False and listed[ipad.id]["proposal_id"] == asked
     letting_in = phone.proposal(asked)
@@ -537,7 +556,7 @@ def test_a_new_device_cant_approve_until_one_that_signs_lets_it_in(server):
     assert letting_in["grant_options"] == ["once"]
     assert intents.fingerprint(ipad.phone.keys()["auth"]) in phone.get(f"/v1/proposals/{asked}/content").text
     fails(phone.approve(asked, key="tap"), 403, "bad_signature")  # a new device needs Face ID
-    fails(ipad.approve(asked), 403, "signature_required")  # it can't let itself in
+    fails(ipad.post(f"/v1/proposals/{asked}", {"decision": "approve", "revision": 1}), 403, "not_approved")  # it can't let itself in
     assert ok(phone.approve(asked), contract.PROPOSAL)["status"] == "approved"
     assert finished(phone, asked)["status"] == "done"
     assert ok(ipad.approve("prop_table", key="tap"), contract.PROPOSAL)["approved_by"]["device_id"] == ipad.id
@@ -547,22 +566,20 @@ def test_a_device_without_keys_also_waits_once_a_device_signs(server):
     """Leaving the keys out doesn't skip being let in: once a device signs, a new app device waits for it."""
     today = pair(server, "iPhone")  # first, no keys: in at once, signed only stays off
     phone = pair(server, "New iPhone", Phone())  # nobody signed yet: in at once
-    tablet = pair(server, "iPad")  # no keys, but a device signs now
-    asked = tablet.paired["proposal_id"]
+    tablet = pair(server, "iPad", waits=True)  # no keys, but a device signs now
+    asked = request_for(phone, tablet)
     assert tablet.paired["can_approve"] is False and asked
-    fails(tablet.approve_unsigned("prop_table"), 403, "signature_required")
+    fails(tablet.get("/v1/today"), 403, "not_approved")
     content = phone.get(f"/v1/proposals/{asked}/content").text
     assert "Keys: none" in content and tablet.id in content
     fails(today.approve_unsigned(asked), 403, "signature_required")  # a device.add needs a signature once one signs
     assert ok(phone.approve(asked), contract.PROPOSAL)["status"] == "approved"
     assert finished(phone, asked)["status"] == "done"
     assert ok(tablet.approve_unsigned("prop_table"), contract.PROPOSAL)["approved_by"]["signed_with"] == "none"
-    # Adding keys while waiting replaces the request: the one without keys can't be approved any more.
+    # A device that is in and adds keys now asks to approve with them: the request shows the keys it sent.
     waiting = pair(server, "Old Mac")
-    first = waiting.paired["proposal_id"]
     waiting.phone = Phone()
     second = ok(waiting.put("/v1/devices/keys", waiting.phone.keys()), contract.DEVICE)["proposal_id"]
-    assert second != first and phone.proposal(first)["status"] == "expired"
     assert intents.fingerprint(waiting.phone.keys()["auth"]) in phone.get(f"/v1/proposals/{second}/content").text
 
 
@@ -571,14 +588,21 @@ def test_keys_added_after_a_let_in_was_approved_stop_it(server):
     were never shown, so the device isn't let in."""
     pair(server, "iPhone")
     phone = pair(server, "New iPhone", Phone())
-    tablet = pair(server, "iPad")
-    asked = tablet.paired["proposal_id"]
+    tablet = pair(server, "iPad", waits=True)
+    asked = request_for(phone, tablet)
     june, devices = server.app.state.june, server.app.state.devices
+
+    def keys_arrive():
+        """Keys on the record after the approval: a device that waits can't send them (``PUT /devices/keys`` refuses), so this
+        reaches into the file, as a bug would."""
+        with devices._changing():
+            devices._by_id(tablet.id)["keys"] = Phone().keys()
+            devices._save()
 
     async def race():
         intent = june.proposals.get(asked).intent
         june.proposals.decide(asked, "approve", 1, vet=lambda _p: signing.Approval(phone.id, "New iPhone", "auth", signature="s", nonce=intent.nonce))
-        devices.set_keys(tablet.token, Phone().keys())  # after the approval, before it runs
+        keys_arrive()  # after the approval, before it runs
         for _ in range(200):
             if june.proposals.get(asked).status != "approved":
                 break
@@ -586,7 +610,7 @@ def test_keys_added_after_a_let_in_was_approved_stop_it(server):
 
     server.portal.call(race)
     assert june.proposals.get(asked).status == "failed"
-    assert devices.record(tablet.token)["let_in"] is False
+    assert devices.record(tablet.token)["let_in"] is False and devices.record(tablet.token)["held"] is True
     assert devices.let_in(tablet.id, None) is False  # and the store itself refuses keys it wasn't shown
 
 
@@ -603,19 +627,19 @@ def test_a_desk_approval_for_any_command_kind_needs_face_id_and_covers_the_works
 
 def test_an_answer_and_an_expiry_at_the_same_moment_keep_the_answer(server):
     phone = pair(server, "iPhone", Phone())
-    stranger = pair(server, "Unknown", Phone())
-    asked = stranger.paired["proposal_id"]
+    stranger = pair(server, "Unknown", Phone(), waits=True)
+    asked = request_for(phone, stranger)
     assert ok(phone.post(f"/v1/proposals/{asked}", {"decision": "deny", "revision": 1}), contract.PROPOSAL)["status"] == "denied"
     server.app.state.june.proposals.expire(asked)  # a PUT /devices/keys racing the no: it can't overwrite it
     assert phone.proposal(asked)["status"] == "denied"
-    fails(stranger.get("/v1/today"), 401, "unauthorized")
+    fails(stranger.get("/v1/today"), 403, "not_approved")
 
 
 def test_saying_no_to_a_new_device_unpairs_it(server):
     phone = pair(server, "iPhone", Phone())
-    stranger = pair(server, "Unknown", Phone())
-    assert ok(phone.post(f"/v1/proposals/{stranger.paired['proposal_id']}", {"decision": "deny", "revision": 1}), contract.PROPOSAL)["status"] == "denied"
-    fails(stranger.get("/v1/today"), 401, "unauthorized")
+    stranger = pair(server, "Unknown", Phone(), waits=True)
+    assert ok(phone.post(f"/v1/proposals/{request_for(phone, stranger)}", {"decision": "deny", "revision": 1}), contract.PROPOSAL)["status"] == "denied"
+    fails(stranger.get("/v1/today"), 403, "not_approved")
 
 
 def test_an_outside_apps_sign_in_always_needs_face_id(moved):
@@ -675,8 +699,8 @@ def test_an_older_device_approves_unsigned_until_signed_only(moved):
     phone = pair(server, "iPhone", Phone())
     assert phone.paired["can_approve"] is True  # nobody signed yet: the code is the proof
     # Once a device signs, an old token can't let a new device in.
-    newcomer = pair(server, "iPad", Phone())
-    fails(old.approve_unsigned(newcomer.paired["proposal_id"]), 403, "signature_required")
+    newcomer = pair(server, "iPad", Phone(), waits=True)
+    fails(old.approve_unsigned(request_for(phone, newcomer)), 403, "signature_required")
     devices.moving.set_signed_only(True, devices)
     fails(old.approve_unsigned("prop_landlord_email"), 403, "signature_required")
     assert ok(phone.approve("prop_landlord_email"), contract.PROPOSAL)["status"] == "approved"
@@ -744,8 +768,8 @@ def test_a_grant_is_signed_checked_and_handed_to_the_grants_store(server):
     fails(phone.approve("prop_latte", grant="until", grant_cap="20.00"), 422, "invalid_request")  # until needs grant_until
     fails(phone.approve("prop_latte", grant="task"), 422, "invalid_request")  # money needs a cap
     # Only once: a new device, and a kind the gate never asks about (a booking), so a grant on it could never be used.
-    newcomer = pair(server, "iPad", Phone())
-    fails(phone.approve(newcomer.paired["proposal_id"], grant="task"), 422, "invalid_request")
+    newcomer = pair(server, "iPad", Phone(), waits=True)
+    fails(phone.approve(request_for(phone, newcomer), grant="task"), 422, "invalid_request")
     fails(phone.approve("prop_table", key="tap", grant="until", grant_until=until), 422, "invalid_request")
     assert grants.made == []
     # Grants may spend only up to the daily Just do it limit (Autonomy): with none set, a grant for money is refused.
@@ -786,6 +810,58 @@ def test_an_approval_with_a_grant_makes_one_in_the_grants_store(settings):
         assert command["intent"]["kind"] == "command.run" and command["grant_options"] == ["once"]
         fails(phone.approve(command["id"], grant="task"), 422, "invalid_request")
         assert store.active() == []
+
+
+def test_removing_the_phone_that_signed_a_grant_ends_it_and_the_same_action_asks_again(settings):
+    """The real order: a second phone that signs approves with an ``until`` grant (the real route, a signed approval), the
+    owner's phone removes that phone, the grant is no longer listed and no longer covers the next one."""
+    settings.server.data_dir.mkdir(parents=True, exist_ok=True)
+    (settings.server.data_dir / "sentinel.json").write_text(json.dumps({"just_do_it_cap": "40"}))  # grants may spend
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as server:
+        owner = pair(server, "iPhone", Phone())
+        second = pair(server, "iPad", Phone(), waits=True)
+        ok(owner.approve(request_for(owner, second)), contract.PROPOSAL)  # let in: it signs now
+        store = server.app.state.june.grants
+        until = (clock.now() + dt.timedelta(days=2)).replace(microsecond=0).isoformat()
+        seen = second.proposal("prop_latte")
+        ok(second.approve("prop_latte", grant="until", grant_until=until, grant_cap="20.00"), contract.PROPOSAL)
+        [made] = store.active()
+        assert made.device_id == second.id and made.signed_with == "auth"
+        assert [grant["id"] for grant in owner.get("/v1/grants").json()] == [made.id]
+        assert store.covering(made.kind, made.target, cost=seen["intent"].get("amount")) is not None  # it covers the next one
+
+        assert owner.delete(f"/v1/devices/{second.id}").status_code == 204
+
+        assert owner.get("/v1/grants").json() == []
+        assert store.active() == []
+        assert store.covering(made.kind, made.target, cost=seen["intent"].get("amount")) is None  # the next one is a card again
+        assert not store.still(made.id)  # and what was already on its way finds it gone
+
+
+def test_made_by_is_set_by_the_server_never_taken_from_a_request_or_a_stored_proposal(settings):
+    """A grant is marked a device's where the approve route makes it. A body that says otherwise, or a stored proposal that
+    carries the word, cannot make a terminal or job grant: the only code that passes those values runs at the terminal or in
+    a job, and no route reads the field."""
+    settings.server.data_dir.mkdir(parents=True, exist_ok=True)
+    (settings.server.data_dir / "sentinel.json").write_text(json.dumps({"just_do_it_cap": "40"}))
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as server:
+        phone = pair(server, "iPhone", Phone())
+        store = server.app.state.june.grants
+        until = (clock.now() + dt.timedelta(days=2)).replace(microsecond=0).isoformat()
+        # A stored proposal and its saved approval that carry the word: nothing reads it.
+        june = server.app.state.june
+        june.proposals._resume["prop_latte"] = {"made_by": "terminal"}
+        june.proposals._approvals["prop_latte"] = {"made_by": "job"}
+        # A body that carries it: ignored. The grant that comes out is a device's.
+        seen = phone.proposal("prop_latte")
+        grant = {"grant": "until", "grant_until": until, "grant_cap": "20.00"}
+        body = {
+            "decision": "approve", "revision": seen["revision"], "signed_with": "auth",
+            "signature": phone.phone.sign(seen["intent"], key="auth", **grant), **grant, "made_by": "terminal",
+        }
+        answer = phone.post("/v1/proposals/prop_latte", body)
+        assert answer.status_code == 200, answer.text  # the field is ignored, not read
+        assert [made.made_by for made in store.active()] == ["device"]
 
 
 # --- Desk approvals are proposals -----------------------------------------------------------------------------

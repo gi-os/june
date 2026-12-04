@@ -26,9 +26,9 @@ services:
       #   - "TAILSCALE-ADDRESS:8787:8787"   (Tailscale only: this machine's 100.x address)
       #   - "8787:8787"                     (everything that can reach this machine; use only on a network you trust)
       - "127.0.0.1:8787:8787"
-    # With published ports the server cannot tell where a request came from,
-    # and refuses to approve anything that costs money. To allow that, delete
-    # the `ports:` lines above and use the host's network instead:
+    # With published ports the server cannot always tell where a request came
+    # from, and then refuses to pair a phone or approve anything. To allow that,
+    # delete the `ports:` lines above and use the host's network instead:
     # network_mode: host
     volumes:
       # Not read-only: `june setup` writes the config here.
@@ -36,6 +36,12 @@ services:
       - ./data:/srv/june/data
       # June's personality. Point the left side at SOUL.md in the repository.
       - ../../SOUL.md:/srv/june/SOUL.md:ro
+    # Docker's default log has no size limit. This one keeps three files of 10 MB.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # June needs no extra Linux powers: drop them all, and never let a
     # program gain more than it started with.
     cap_drop:

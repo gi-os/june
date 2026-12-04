@@ -217,6 +217,13 @@ class GatePolicy:
         if self.activities.get(activity.who) is activity:
             del self.activities[activity.who]
 
+    def refused(self, host: str, port: int, method: str, path: str | None, who: str | None, reason: str) -> None:
+        """A request the proxy turned away before it asked the policy (a private address): a line in the gate's log, with the
+        reason, so a command that tries the home network leaves a trace like any other request out of a room."""
+        activity = self.activities.get(who or "")
+        detail = activity.detail if activity is not None else (_detail(who) if who else "June can't tell which of her rooms asked")
+        self.gate.sentinel.refused("net.fetch", f"{host}:{port}{path or ''}", reason, rule="address", detail=detail)
+
     async def __call__(self, host: str, port: int, method: str, path: str | None, *, who: str | None = None) -> tuple[Verdict, str]:
         target = f"{host}:{port}{path or ''}"
         if who is None:
@@ -556,7 +563,7 @@ class RoomWorkspace:
                     try:
                         data = await self.room.get(f"{INSIDE}/{name}")
                     except WorkroomError as problem:
-                        return missed(name, f"{name}: {problem}")
+                        return missed(name, f"{name}: {problem.plain}")
                     if _sha(data) != now[name][2]:
                         return missed(name, f"{name}: it changed while being copied")
                     path = os.path.join(staging, str(number))
@@ -732,6 +739,10 @@ async def _session_streams(spawned: Spawned):
                 text = line.decode("utf-8", "replace").strip()
                 if not text:
                     continue
+                if text.startswith('{"june_stopped"'):  # a launcher's word for why the program stopped: not a message
+                    with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+                        spawned.last_words = " ".join(str(json.loads(text)["june_stopped"]).split())[:300]
+                    continue
                 try:
                     message = SessionMessage(mcp_types.jsonrpc_message_adapter.validate_json(text, by_name=False))
                 except ValueError as problem:
@@ -808,13 +819,27 @@ class Rooms:
 
     # --- rooms ---
 
+    async def warm(self) -> None:
+        """Start what the workroom runs on, if it is already there (a Mac's stopped VM), when the server starts, so the first
+        approved command does not wait about a minute for it. It only boots: nothing is created, downloaded or run inside, and
+        no room is started. A failure is only logged: the command that needs it says what is wrong."""
+        if not self.on:
+            return
+        try:
+            await self.backend.warm()
+        except asyncio.CancelledError:
+            raise
+        except Exception as problem:  # noqa: BLE001
+            log.warning("The workroom did not warm up (%s). It starts when something needs it.", type(problem).__name__)
+
     async def proxy(self) -> EgressProxy:
         """The one proxy every room goes out through, started once: callers that come at the same time all wait
         for it and get the same one."""
         async with self._proxy_lock:
             if self._proxy is None or self._proxy.address is None:
                 proxy = EgressProxy(
-                    self.policy, keep_open=lambda: not self.gate.paused, **({"connect": self._connect} if self._connect else {})
+                    self.policy, keep_open=lambda: not self.gate.paused, refused=self.policy.refused,
+                    **({"connect": self._connect} if self._connect else {}),
                 )
                 await proxy.start()
                 self._proxy = proxy  # only once it listens
@@ -890,7 +915,7 @@ class Rooms:
                     missed = await copy.bring_back()
                 except (WorkroomError, OSError) as problem:  # it ran: say so, and what didn't come back
                     self._workspace = None  # copy it all next time
-                    missed = f"(The workspace didn't come back from the workroom: {problem})"
+                    missed = f"(The workspace didn't come back from the workroom: {getattr(problem, 'plain', problem)})"
             finally:
                 self._idle = asyncio.get_running_loop().call_later(IDLE_STOP, self._stop_when_idle)
         if result.timed_out:

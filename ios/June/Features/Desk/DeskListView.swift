@@ -5,12 +5,16 @@ struct DeskListView: View {
     @Environment(AppStore.self) private var store
     @Environment(DeskStore.self) private var desk
     @State private var creating = false
+    @State private var headerHeight: CGFloat = 0
 
     var body: some View {
         ZStack {
-            Color.paper.ignoresSafeArea()
+            // Water Lilies, as `docs/design.md` says, with the same light wash and header scrim as the Map.
+            PaintingBackground(name: "WaterLilies", focus: UnitPoint(x: 0.5, y: 0.6))
+            Color.paper.opacity(0.35).ignoresSafeArea().allowsHitTesting(false)
+            EdgeScrim(height: headerHeight + 4)
             VStack(alignment: .leading, spacing: 0) {
-                header
+                header.readHeight($headerHeight)
                 if desk.tasks.isEmpty {
                     empty
                 } else {
@@ -26,12 +30,6 @@ struct DeskListView: View {
             }
         }
         .task(id: store.apiVersion) { await desk.load() }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { creating = true } label: { Image(systemName: "plus") }
-                    .accessibilityLabel("New task")
-            }
-        }
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $creating) { NewTaskSheet() }
@@ -45,6 +43,12 @@ struct DeskListView: View {
                     .font(.footnote).foregroundStyle(Color.ink3)
             }
             Spacer()
+            // Desk only shows on the wide layout, where the tab bar floats over this page's top corner (the iPad),
+            // so the button sits in the header and not in the toolbar slot under the bar.
+            Button { creating = true } label: {
+                Image(systemName: "plus").font(.title3).frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("New task")
         }
         .padding(.horizontal, 20)
         .padding(.top, 6)
@@ -53,8 +57,12 @@ struct DeskListView: View {
     private var empty: some View {
         VStack(spacing: 8) {
             Spacer()
-            Text(desk.isLoading ? "Loading" : (desk.errorMessage ?? "No tasks yet."))
+            Text(desk.isLoading ? "Loading" : (desk.errorMessage ?? "No tasks yet. Tap the plus button to give June one."))
                 .font(.subheadline).foregroundStyle(Color.ink2)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.line, lineWidth: 1))
+                .padding(.horizontal, 20)
             Spacer()
         }
         .frame(maxWidth: .infinity)
@@ -93,7 +101,7 @@ extension DeskTask.Status {
     var label: String {
         switch self {
         case .working: "Working"
-        case .needsYou: "Needs you"
+        case .needsYou: "Needs your OK"
         case .done: "Done"
         case .failed: "Failed"
         }
@@ -133,13 +141,13 @@ struct NewTaskSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            SheetForm {
                 Section {
                     TextField("Title", text: $title)
                         .frame(minHeight: 44)
                     Picker("Agent", selection: $agentId) {
                         ForEach(ready) { agent in
-                            Text("\(agent.name) · \(agent.where == .cloud ? "Cloud" : "On your Mac")").tag(agent.id)
+                            Text("\(agent.name) · \(agent.where == .cloud ? "Cloud" : "At home")").tag(agent.id)
                         }
                     }
                     .frame(minHeight: 44)

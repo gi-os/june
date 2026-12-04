@@ -45,18 +45,22 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from pydantic import Field, field_validator
 
-from . import clock, gate as hands
+from . import clock, gate as hands, signing
 from .config import PrivateFileError, Settings, private_text, under_data_dir
 from .errors import ApiError
 from .models import Body, Model
+from .saving import Saver
+from .memory.personal import stays_personal
 
 log = logging.getLogger("june.push")
 
 KINDS = ("needs_you", "reminders", "done", "suggestions", "recap")
+BROWSER_REMINDER = "card_browser:again"  # the one reminder while a Desk task waits for you in the browser
 GENERIC_TITLE = "June has something for you"
 SET_REMINDER_CARD = "card_reminder_"  # the key prefix of a reminder June set herself (schedule.CARD_PREFIX, which imports this module)
 DESK_PROPOSAL = "prop_apr_"  # the ids of a Desk task's approvals (State._desk_proposal): the model worded them
 COMMAND_PROPOSAL = "prop_cmd_"  # the ids of "Run a command" proposals (see State._run_command)
+DEVICE_PROPOSAL = "prop_dev_"  # the ids of a new device's request (signing.ask_to_let_in): its name is a stranger's text
 
 # Notification categories. The app registers these same ids (see server/docs/notifications.md).
 CATEGORY_APPROVE = "june.needs_you"  # a proposal to approve or deny from the lock screen: Approve, Deny
@@ -140,6 +144,22 @@ class PushRegistration(Body):
         return value.lower()
 
 
+def wait_ends(now: dt.datetime, seconds: float, quiet: Quiet | None) -> dt.datetime:
+    """When a Desk task waiting for you in the browser stops waiting: ``seconds`` from ``now``, or, when that falls inside
+    your quiet hours, an hour after they end, so the reminder held through them still gives you an hour."""
+    ends = now + dt.timedelta(seconds=seconds)
+    if quiet is None or quiet.from_ == quiet.to or not in_quiet_hours(NotificationSettings(quiet=quiet), ends):
+        return ends
+    here = f"{ends.hour:02d}:{ends.minute:02d}"
+    day = ends.date() + dt.timedelta(days=1) if quiet.from_ > quiet.to and here >= quiet.from_ else ends.date()
+    return clock.at(day, quiet.to) + dt.timedelta(hours=1)
+
+
+def remind_at(now: dt.datetime, ends: dt.datetime) -> dt.datetime:
+    """The one reminder: an hour before the wait ends, or halfway through a wait shorter than two hours."""
+    return ends - dt.timedelta(hours=1) if ends - now >= dt.timedelta(hours=2) else now + (ends - now) / 2
+
+
 def in_quiet_hours(settings: NotificationSettings, now: dt.datetime) -> bool:
     quiet = settings.quiet
     if quiet is None or quiet.from_ == quiet.to:
@@ -184,6 +204,7 @@ class PushStore:
         self._path = folder / "push.json"
         self._ledger_path = folder / "push_sent.json"
         self._lock = threading.RLock()
+        self.saver = Saver(folder)  # saving.py: the server gives every store the same one. Only a settings change uses it
         self._devices: dict[str, dict] = {}
         self._settings = NotificationSettings()
         self._ledger: dict[str, dict] = {}
@@ -214,9 +235,13 @@ class PushStore:
         except (OSError, ValueError, TypeError, AttributeError):
             log.warning("push_sent.json can't be read, so it starts empty")
 
+    def _text(self, settings: NotificationSettings | None = None) -> str:
+        saved = {"devices": self._devices, "settings": (settings or self._settings).model_dump(mode="json", by_alias=True)}
+        return json.dumps(saved, indent=2)
+
     def _save(self) -> None:
-        saved = {"devices": self._devices, "settings": self._settings.model_dump(mode="json", by_alias=True)}
-        _write_private(self._path, json.dumps(saved, indent=2))
+        _write_private(self._path, self._text())
+        self.saver.cancel(self._path)  # a settings change that was waiting to be written is older than this file
 
     def _save_ledger(self) -> None:
         _write_private(self._ledger_path, json.dumps(self._ledger))
@@ -276,9 +301,27 @@ class PushStore:
                     setattr(changed.kinds, name, value)
             if "quiet" in patch.model_fields_set:
                 changed.quiet = patch.quiet
-            self._settings = changed
-            self._save()
+            if changed == self._settings:
+                return changed.model_copy(deep=True)
+            if self._loosens(self._settings, changed):
+                # More pushes, or more words in them: written first, and not made if it can't be (saving.py).
+                self.saver.write(self._path, self._text(changed), takes=False)
+                self._settings = changed
+            else:
+                # Fewer pushes or fewer words: in effect first, and kept if it can't be saved yet, so a restart doesn't undo it.
+                self._settings = changed
+                self.saver.write(self._path, self._text(), takes=True)
             return changed.model_copy(deep=True)
+
+    @staticmethod
+    def _loosens(old: NotificationSettings, new: NotificationSettings) -> bool:
+        """Whether ``new`` sends more than ``old``: pushes turned on, a kind turned on, words in a push, or other quiet hours."""
+        return bool(
+            (new.on and not old.on)
+            or (old.private and not new.private)
+            or any(getattr(new.kinds, name) and not getattr(old.kinds, name) for name in KINDS)
+            or new.quiet != old.quiet
+        )
 
     # --- one push per card ---
 
@@ -481,6 +524,14 @@ class Note:
     # The privacy categories of what its words were made from (a reminder's facts from memory). When set, it is checked
     # again each time it is looked at, against the settings of that moment: it may wait a while before it is sent.
     categories: tuple[str, ...] = ()
+    # A proposal June raised after the task read outside text (contract 0.10): never approved from the notification.
+    read_outside: bool = False
+    # A card raised only because a note from outside came up (issue 534): where it came from. It opens the app, never Approve.
+    outside_note: str | None = None
+    check: bool = False  # it asks you about a person check: at most PUSHED_CHECKS of these reach you in an hour
+
+
+PUSHED_CHECKS = 3  # person-check pushes an hour, across all sites (issue 410); more wait on the Today card
 
 
 def one_line(text: str | None, most: int) -> str:
@@ -498,6 +549,10 @@ def plain_payload(note: Note) -> dict:
         june["proposal_id"] = note.proposal_id
         if note.revision is not None and not note.private:
             june["revision"] = note.revision
+    if note.read_outside:
+        june["read_outside"] = True
+    if note.outside_note:
+        june["outside_note"] = note.outside_note
     alert = {"title": GENERIC_TITLE if note.private else one_line(note.title, MOST_TITLE) or GENERIC_TITLE}
     body = None if note.private else one_line(note.body, MOST_BODY)
     if body:
@@ -583,6 +638,8 @@ class Notifier:
         self._jobs: list[asyncio.Task] = []
         self._tries: Counter[str] = Counter()
         self._suggested: set[str] = set()
+        self._reminder: dt.datetime | None = None  # when a Desk task waiting in the browser stops: its one reminder is due
+        self._check_pushes: list[dt.datetime] = []  # when person-check pushes reached you, for PUSHED_CHECKS
         # Reminders (and "done" alerts) the gate held back, such as while June was paused: tried again at each sweep, sent
         # when she goes on, dropped when they are too old to be worth it.
         self._parked: dict[str, tuple[Note, dt.datetime]] = {}
@@ -590,6 +647,9 @@ class Notifier:
         # with ``june devices revoke``, gets nothing and its token goes.
         self.paired: Callable[[str], bool] = lambda owner: True
         self.digest_of: Callable[[str], str | None] = lambda device_id: None  # a phone's key from its ``dev_…`` id (set by the app)
+        # Whether a phone, by its key in the store, signs its approvals (set by the app). One that doesn't (an older app) gets no
+        # proposal id for a card raised after outside text, so its notification can only open the app (contract 0.10).
+        self.signs: Callable[[str], bool] = lambda owner: False
 
     @property
     def on(self) -> bool:
@@ -703,12 +763,23 @@ class Notifier:
             self.notify(self.done_note(proposal))  # a Desk approval only lets its task go on: the task says when it is done
 
     def browser_changed(self, state: str, note: str | None) -> None:
+        if state != "needs_you":
+            self._reminder = None  # what it reminded you of is over
         if self.apns is None:
             return
         if state == "needs_you":
             self.wake()
         else:
             self._forget_later("card_browser")
+            self._forget_later(BROWSER_REMINDER)
+
+    def remind_browser(self, ends: dt.datetime) -> None:
+        """A Desk task still waits for you in the browser and stops waiting at ``ends``: one more push, now, or when your
+        quiet hours end (the sweep builds it again until it goes out or the wait is over)."""
+        if self.state.browser.state != "needs_you":
+            return
+        self._reminder = ends
+        self.wake()
 
     def task_changed(self, task) -> None:
         if self.apns is None:
@@ -727,10 +798,11 @@ class Notifier:
     # --- privacy: nothing that must stay home goes through Apple ---
 
     def blocked(self) -> frozenset[str]:
-        """The privacy categories that never go in a push: never_send, recordings and Money always, and the
-        spaces whose content stays home."""
+        """The privacy categories that never go in a push: never_send, meetings and Money always, and the spaces whose
+        content stays home. Meetings stay out of a push even when they may go to Claude: what the owner's key signs to let
+        them out names Claude, not the push service (issue 763)."""
         privacy = self.state.privacy
-        return frozenset([*privacy.settings.never_send, "recordings", "money", *privacy.kept_spaces()])
+        return frozenset([*privacy.settings.never_send, "meetings", "money", *privacy.kept_spaces()])
 
     def is_private(self, *, categories: tuple[str, ...] = (), text: str = "") -> bool:
         from .brain import SOURCE_CATEGORY
@@ -740,9 +812,11 @@ class Notifier:
         wanted = {SOURCE_CATEGORY.get(kind, kind) for kind in categories}
         return bool(
             wanted & self.blocked()
+            or stays_personal(text)  # a push never carries words that stay personal (#457): only June's generic ones
             or privacy.touches(text)
             or privacy.touches_spaces(text)
             or _TOUCHES["money"].search(text)
+            or _TOUCHES["meetings"].search(text)  # meeting notes or a transcript in words, whatever the list says
         )
 
     def categories_of(self, pages, words: list[str] | None = None) -> set[str]:
@@ -787,13 +861,22 @@ class Notifier:
     def waiting_note(self, proposal) -> Note:
         card = next((card for card in self.state.today.cards.values() if card.proposal_id == proposal.id), None)
         card_id = card.id if card else self.state.life.waiting_card(proposal).id
+        if proposal.id.startswith(DEVICE_PROPOSAL):
+            # A new device waits for the owner's OK: fixed words, never the device's name (a stranger's text) and not its
+            # code. The owner opens the app to compare the code and approve with Face ID (tier auth: never from the lock screen).
+            return Note(
+                kind="needs_you", key=card_id, title=signing.REQUEST_TITLE, body="Open June to check its code and approve it.",
+                card_id=card_id, proposal_id=proposal.id, revision=None, category=CATEGORY_OPEN, expires=proposal.expires_at,
+            )
         suggested = proposal.id in self._suggested
         # A Desk approval is worded by the model, which may have read anything: only the generic words go out. A command's
         # one line is too (it carries no sources to check).
         # A Desk approval is worded by the model; a reminder's words may come from what the turn read, which can be a source
         # that stays home: only the generic words go out for either.
         private = self.proposal_private(proposal) or proposal.id.startswith(DESK_PROPOSAL) or proposal.kind == "reminder"
-        by_hand = proposal.cost or proposal.tier == "auth"  # the lock screen can't sign: it opens the app
+        # The lock screen can't sign Face ID, and a card raised after outside text, or by a note from outside, is approved
+        # in the app: all of them open it.
+        by_hand = proposal.cost or proposal.tier == "auth" or proposal.read_outside or proposal.outside_note
         return Note(
             kind="suggestions" if suggested else "needs_you",
             key=card_id,
@@ -806,6 +889,8 @@ class Notifier:
             category=CATEGORY_OPEN if by_hand else CATEGORY_APPROVE,
             expires=proposal.expires_at,
             private=private,
+            read_outside=bool(proposal.read_outside),
+            outside_note=proposal.outside_note,
         )
 
     def done_note(self, proposal) -> Note:
@@ -832,15 +917,39 @@ class Notifier:
         )
 
     def browser_note(self) -> Note:
+        """The browser waiting on you, worded like its Today card: the site and the kind of help, then June's note."""
+        from .browser import help_body, help_title
+
         browser = self.state.browser
+        title, body = help_title(browser.help), help_body(browser.help, browser.note)
         return Note(
             kind="needs_you",
             key="card_browser",
-            title="June needs you in the browser",
-            body=browser.note,
+            title=title,
+            body=body,
             link="june://browser",
             card_id="card_browser",
-            private=self.is_private(text=browser.note or ""),
+            private=self.is_private(text=f"{title} {body or ''}"),
+            check=(browser.help or {}).get("reason") == "person_check",
+        )
+
+    def browser_reminder_note(self, ends: dt.datetime) -> Note:
+        """The one reminder for a Desk task waiting in the browser: the same words as the first, then when it stops."""
+        from .browser import help_title
+
+        title = help_title(self.state.browser.help)
+        at = f"{ends.hour % 12 or 12}:{ends.minute:02d} {'AM' if ends.hour < 12 else 'PM'}"
+        body = f"Still waiting. The task stops at {at}."
+        return Note(
+            kind="needs_you",
+            key=BROWSER_REMINDER,
+            title=title,
+            body=body,
+            link="june://browser",
+            card_id="card_browser",
+            expires=ends,
+            private=self.is_private(text=f"{title} {body}"),
+            check=(self.state.browser.help or {}).get("reason") == "person_check",  # under the same hourly ceiling
         )
 
     def _approval_shown(self, task, shown: set[str]) -> bool:
@@ -907,9 +1016,12 @@ class Notifier:
         notes += [self.waiting_note(proposal) for proposal in waiting]
         if self.state.browser.state == "needs_you":
             notes.append(self.browser_note())
+            if self._reminder is not None:
+                notes.append(self.browser_reminder_note(self._reminder))
         shown = {proposal.id for proposal in waiting}
         for task in self.state.tasks.all():
-            if task.status == "needs_you" and not self._approval_shown(task, shown):
+            # A task waiting for you in the browser is told by the browser's own push, never a second one.
+            if task.status == "needs_you" and not self._approval_shown(task, shown) and task.id not in getattr(self.state, "browser_waits", ()):
                 notes.append(self.task_waiting_note(task))
         for key, (parked, since) in list(self._parked.items()):
             if now - since > (BRAIN_HELD_FOR if key.startswith("brain:") else HELD_FOR) or (parked.expires is not None and parked.expires <= now):
@@ -960,7 +1072,16 @@ class Notifier:
             if not devices:
                 self.store.mark(note.key, note.kind)
                 return "no device"
+            if note.check:
+                # At most a few an hour ring your phone, across all sites and whenever they were asked: a page that fakes
+                # checks can't keep calling you. The rest stay on the Today card, and are not sent later.
+                self._check_pushes = [at for at in self._check_pushes if now - at < dt.timedelta(hours=1)]
+                if len(self._check_pushes) >= PUSHED_CHECKS:
+                    self.store.mark(note.key, note.kind)
+                    return "capped"
             result = await self._deliver(note, devices, now)
+            if note.check and result == "sent":
+                self._check_pushes.append(now)  # one for the alert, however many phones it went to
             # A model-box alert is told once (``brain:``), so a quiet hour must not lose it: it is sent when they end.
             # A reminder June set herself, or a "done": sent when she goes on. A reminder from the phone is not parked: it may
             # be changed or done by then, so the sweep builds it again from what the phone says now.
@@ -975,6 +1096,10 @@ class Notifier:
         collapse = hashlib.sha256(note.key.encode()).hexdigest()[:32]
 
         def payload_for_phone(device: Device) -> Callable[[], dict]:
+            shown = note
+            if (note.read_outside or note.outside_note) and not self.signs(device.owner):  # approved in the app only
+                shown = dataclasses.replace(note, proposal_id=None, revision=None)
+
             def payload() -> dict:
                 # Read when this push is really sent, phone by phone: if the owner turns private on while the first one is
                 # on its way, the next ones carry no words. A phone that can't fetch gets the plain alert with no words (while
@@ -983,8 +1108,8 @@ class Notifier:
                 notification_id = None
                 if private and device.fetches:
                     notification_id = Words.new_id()
-                    self.words.put(notification_id, plain_payload(note))  # what the phone's extension fetches, kept at home
-                return payload_for(note, private=private, notification_id=notification_id)
+                    self.words.put(notification_id, plain_payload(shown))  # what the phone's extension fetches, kept at home
+                return payload_for(shown, private=private, notification_id=notification_id)
 
             return payload
 

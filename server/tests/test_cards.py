@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -45,11 +46,11 @@ def shop(browsing):
         settled=True,
     )
 
-    async def fill_card(card: dict, origin: str) -> str:
+    async def fill_card(card: dict, origin: str, may=None) -> str:
         filled.append(card["number"])
         if how.at_fill:  # a shop that checks the card as it goes in
             how.early = issuer.charge(card["number"], how.descriptor, "1.00")
-        return await fill(card, origin)
+        return await fill(card, origin, may=may)
 
     async def click_marked(pin: str) -> bool:
         done = await click(pin)
@@ -93,7 +94,8 @@ def test_an_approved_purchase_gets_its_own_card_capped_at_its_total_and_closed_a
     done = approve(client, proposal)
     assert done["status"] == "done", done
     assert done["result"] == "Placed the order on lamps.example with a one-time card ending 1111. Look for the confirmation."
-    assert issuer.made == [(Decimal("42.50"), "June: lamps.example")]
+    assert [limit for limit, _ in issuer.made] == [Decimal("42.50")]
+    assert re.fullmatch(r"June: lamps\.example #[0-9a-f]{8}", issuer.made[0][1])  # the shop, and a mark for finding the card again
     assert [origin for _, origin in fake.cards_filled] == ["https://lamps.example"] and fake.clicked == ["e2"]
     assert fake.cards_filled[0][0]["name"] == "Sam Shopper"  # the owner's name, for a checkout that asks
     card = june.cards.all()[0]
@@ -239,9 +241,9 @@ def test_a_purchase_that_stops_before_the_order_closes_its_card(shop):
     client, june, fake, issuer = shop.client, shop.june, shop.fake, shop.issuer
     fill = fake.fill_card
 
-    async def fill_and_raise_the_total(card, origin):
+    async def fill_and_raise_the_total(card, origin, may=None):
         fake.total = "49.00"  # the card brought shipping with it
-        return await fill(card, origin)
+        return await fill(card, origin, may=may)
 
     fake.fill_card = fill_and_raise_the_total
     _, _, proposal = buy(client, june)

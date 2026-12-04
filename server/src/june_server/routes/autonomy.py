@@ -3,26 +3,19 @@
 from fastapi import APIRouter, Depends, Request
 
 from ..autonomy import AutonomyPatch, AutonomyService, AutonomyView, Changed
-from ..deps import get_state
 from ..errors import ApiError
-from ..state import State
-from .proposals import approver, sentinel_of
+from .proposals import approver
 
 # Served now, and left out of the OpenAPI schema until contract 0.10 (PR 124) is on main and lists them
 # (tests/test_contract_doc.py checks the schema against docs/api.md). Then drop ``include_in_schema``.
 router = APIRouter(tags=["Autonomy"], include_in_schema=False)
 
 
-def service(request: Request, state: State = Depends(get_state)) -> AutonomyService:
-    """One service for the server, made the first time it is asked for (it keeps the proposal a looser change waits on)."""
+def service(request: Request) -> AutonomyService:
+    """The server's one service (made with the app): it keeps the proposal a looser change waits on."""
     found = getattr(request.app.state, "autonomy_service", None)
     if found is None:
-        sentinel = sentinel_of(request, state)
-        if sentinel.autonomy is None:
-            raise ApiError(503, "unavailable", "June's autonomy settings aren't available on this server")
-        found = request.app.state.autonomy_service = AutonomyService(
-            sentinel.autonomy, sentinel, request.app.state.devices, state.proposals, state.settings,
-        )
+        raise ApiError(503, "unavailable", "June's autonomy settings aren't available on this server")
     return found
 
 

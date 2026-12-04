@@ -97,7 +97,6 @@ struct ChatView: View {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("june").serif(28, relativeTo: .title)
-                    Text("One conversation since Oct 2").font(.footnote).foregroundStyle(Color.ink3)
                 }
                 Spacer()
             }
@@ -121,6 +120,15 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     let items = visible
+                    if items.isEmpty, store.chatLoadFailed, !store.chatLoaded, !searching {
+                        LoadFailedLine(text: "Could not load messages") { store.reload() }
+                            .padding(.top, 8)
+                    } else if items.isEmpty, store.chatLoaded, !searching {
+                        Text("Say hello, or ask about your day.")
+                            .serif(22, italic: true, relativeTo: .title3)
+                            .foregroundStyle(Color.ink2)
+                            .padding(.top, 8)
+                    }
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, message in
                         if index == 0 || DayKey.key(items[index - 1].createdAt) != DayKey.key(message.createdAt) {
                             DayDivider(label: dayLabel(message.createdAt))
@@ -130,7 +138,9 @@ struct ChatView: View {
                                         queuedPosition: store.queuedPositions[message.id],
                                         queued: store.queuedInfo(for: message),
                                         failed: store.failedMessageIDs.contains(message.id),
+                                        cutOff: store.cutOffAnswers[message.id] != nil,
                                         onRetry: { store.retry(message.id) },
+                                        onRetryCutOff: { store.retryCutOff(message.id) },
                                         onOpenImage: { viewing = $0 })
                                 .id(message.id)
                         }
@@ -187,23 +197,9 @@ struct ChatView: View {
     // MARK: Composer
 
     private var slashRow: some View {
-        HStack(spacing: 6) {
-            ForEach(["/remember", "/brief", "/map"], id: \.self) { command in
-                Button {
-                    draft = command + " "
-                    composerFocused = true
-                } label: {
-                    Text(command)
-                        .font(.mono())
-                        .foregroundStyle(Color.ink3)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 32)
-                        .background(Color.card.opacity(0.75), in: Capsule())
-                        .overlay(Capsule().stroke(Color.chipLine, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Command \(command)")
-            }
+        SlashChips { command in
+            draft = command + " "
+            composerFocused = true
         }
     }
 
@@ -304,11 +300,11 @@ struct ChatView: View {
             .onSubmit(sendDraft)
             .accessibilityLabel("Message June")
         let mic = Button { showCall = true } label: {
-            Image(systemName: "mic").font(.system(size: 16)).foregroundStyle(Color.ink2)
+            Image(systemName: "phone").font(.system(size: 16)).foregroundStyle(Color.ink2)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("Talk")
+        .accessibilityLabel("Call June")
         // While June works, a message waits its turn (on a server that has the queue), and a note can steer her.
         let canQueue = store.chatQueueing
         let send = PebbleButton(systemName: "arrow.up", label: store.isSending ? "Send and wait" : "Send", action: sendDraft)
@@ -366,7 +362,10 @@ private struct MessageView: View {
     /// This message of yours waits its turn: where, and what to do about it.
     var queued: QueuedInfo?
     var failed = false
+    /// June's answer stopped short (the server stopped in the middle of it).
+    var cutOff = false
     var onRetry: () -> Void = {}
+    var onRetryCutOff: () -> Void = {}
     var onOpenImage: (ImageRef) -> Void = { _ in }
 
     /// A message the server knows by its own id (not one still being sent) can start a thread.
@@ -408,7 +407,7 @@ private struct MessageView: View {
         }
     }
 
-    /// "3 replies" under a message that threads started from.
+    /// "3 messages" under a message that threads started from.
     @ViewBuilder private var repliesLine: some View {
         if !threadLinks.isEmpty, threads.available == true {
             ForEach(threadLinks) { link in
@@ -418,7 +417,7 @@ private struct MessageView: View {
                         else { await threads.start(.message, id: message.id, title: titleHint) }
                     }
                 } label: {
-                    Label(link.repliesText, systemImage: "text.bubble")
+                    Label(link.messagesText, systemImage: "text.bubble")
                         .font(.caption.weight(.semibold)).foregroundStyle(Color.ink3)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
@@ -472,12 +471,37 @@ private struct MessageView: View {
                         .accessibilityHint("Cancels this message before June starts on it")
                         .accessibilityIdentifier("takeBack")
                 }
+                if let why = store.answerFailures[message.id] {
+                    if !message.text.isEmpty { Text(message.text).serif(19, relativeTo: .body).foregroundStyle(Color.ink) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("Could not answer.", systemImage: "exclamationmark.circle").font(.caption.weight(.semibold))
+                        if !why.isEmpty { Text(verbatim: why).font(.caption) }
+                    }
+                    .foregroundStyle(Color(hex: 0x8A3F24))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("June could not answer. \(why)")
+                    .accessibilityIdentifier("couldNotAnswer")
+                } else {
                 Text(message.text.isEmpty ? (queuedPosition.map(QueueText.line(position:)) ?? "…") : message.text)
                     .serif(19, relativeTo: .body)
                     .foregroundStyle(message.text.isEmpty && queuedPosition != nil ? Color.ink3 : Color.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(message.text.isEmpty && queuedPosition != nil
                                         ? QueueText.line(position: queuedPosition ?? 1) : "June: \(message.text)")
+                if cutOff {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                        Text("This answer was cut off.")
+                        Button("Try again", action: onRetryCutOff)
+                            .fontWeight(.semibold)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("retryCutOff")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color(hex: 0x8A3F24))
+                    .accessibilityIdentifier("cutOffNote")
+                }
+                }
                 imageGrid(alignment: .leading)
                 MessageExtras(message: message)
                 ForEach(message.memory, id: \.self) { ref in

@@ -94,7 +94,7 @@ private final class MockWikiStore: @unchecked Sendable {
             links: [.init(id: "pg_gpu_box", title: "GPU box"), .init(id: "pg_home_server", title: "Home server")],
             updatedAt: at("2026-11-24", 9, 5), images: [lilies])
 
-        return Dictionary(uniqueKeysWithValues: [macMini, z13, server, setup].map { ($0.id, $0) })
+        return Dictionary(uniqueKeysWithValues: ([macMini, z13, server, setup] + MockJuneAPI.samplePlacePages).map { ($0.id, $0) })
     }
 }
 
@@ -102,6 +102,13 @@ private final class MockWikiStore: @unchecked Sendable {
 struct MockJuneAPI: JuneAPI {
     static let todayKey = "2026-11-30"
     var history: [Message]? = nil
+    /// The sample server has no cloud model: no Claude in its model list, and no Claude agent. By default it has one,
+    /// as a server with a model at home and Claude ready as an agent does. `-JuneHomeOnly YES` turns it on for UI tests.
+    var homeOnly = LaunchFlags.bool("JuneHomeOnly")
+    /// The server is off: Today, a day, the chat history, the map and the nights fail as a stopped server does. Tests
+    /// set it; `-JuneServerOff YES` turns it on for screenshots and UI tests.
+    var offline = LaunchFlags.bool("JuneServerOff")
+    private func checkOnline() async throws { if offline { throw URLError(.cannotConnectToHost) } }
     var draftState: MockState = .shared
     /// Connecting a connector opens a sign-in page and waits for it, as a real server does. Off in sample mode, where a
     /// connector is connected at once; tests of the sign-in turn it on.
@@ -134,12 +141,12 @@ struct MockJuneAPI: JuneAPI {
 
     func status() async throws -> ServerStatus {
         ServerStatus(version: "0.1.0",
-                     brain: .init(where: .local, model: "local-model"),
+                     brain: Self.cloudBrainDemo ? .init(where: .cloud, model: "claude-opus-5-5") : .init(where: .local, model: "local-model"),
                      machines: [.init(role: .gpu, online: true, detail: "GPU box, model ready"),
                                 .init(role: .server, online: true, detail: "Home server, up 12 days"),
                                 .init(role: .mac, online: false, detail: "Mac mini, offline")],
-                     models: [.init(id: "local-model", where: .local, ready: true),
-                              .init(id: "Claude", where: .cloud, ready: true)])
+                     models: [.init(id: "local-model", where: .local, ready: true)]
+                            + (homeOnly ? [] : [.init(id: "Claude", where: .cloud, ready: true)]))
     }
 
     // MARK: Images
@@ -181,9 +188,10 @@ struct MockJuneAPI: JuneAPI {
 
     func today() async throws -> TodayResponse {
         await pause()
+        try await checkOnline()
         return TodayResponse(
             date: Self.todayKey,
-            greeting: "Good morning.",
+            greeting: Greeting.text(),
             summary: "a few things worth your time",
             cards: MockState.shared.allCards())
     }
@@ -196,6 +204,7 @@ struct MockJuneAPI: JuneAPI {
 
     func day(_ date: String) async throws -> DayPage {
         await pause()
+        try await checkOnline()
         guard date == Self.todayKey else {
             return DayPage(date: date, weekday: DayKey.weekdayWide(date), moon: .waning,
                            entries: [.init(time: "07:45", text: "Morning brief, 3 cards", source: nil, ink: .clay),
@@ -237,6 +246,7 @@ struct MockJuneAPI: JuneAPI {
 
     func chatMessages(before: String?, limit: Int, thread: String?) async throws -> [Message] {
         await pause()
+        try await checkOnline()
         if let thread, thread != "main" {
             let all = MockThreadsState.shared.history(thread)
             let end = before.flatMap { id in all.firstIndex { $0.id == id } } ?? all.endIndex
@@ -277,6 +287,8 @@ struct MockJuneAPI: JuneAPI {
     /// `-JuneCheckIn YES` adds a morning check-in to Today and puts it behind a long conversation,
     /// so its Reply has to page back through the chat (for UI tests).
     static let checkInDemo = LaunchFlags.bool("JuneCheckIn")
+    /// `-JuneCloudBrain YES`: the sample server answers as a Claude server, for screenshots and UI tests.
+    static let cloudBrainDemo = LaunchFlags.bool("JuneCloudBrain")
     static let checkInMessage = Message(id: "msg_checkin_morning", role: .june,
                                         text: "The GPU box is still offline. Want the SSH steps before tonight?",
                                         createdAt: at(todayKey, 7, 45), memory: [], tools: [], skills: [], model: "local-model")
@@ -326,6 +338,24 @@ struct MockJuneAPI: JuneAPI {
                 if let thread, thread != "main" {
                     MockThreadsState.shared.keep(Message(id: mine, role: .you, text: text, createdAt: .now, memory: [], tools: [],
                                                          skills: [], model: nil, thread: thread), in: thread)
+                }
+                // The model cannot answer after the server took the message (`[boom]`), or the stream drops before it opens
+                // (`[drop]`), for tests.
+                if text.hasPrefix("[boom]") {
+                    continuation.yield(.accepted)
+                    continuation.yield(.error(code: "unavailable", message: "Could not reach the model on the GPU box."))
+                    continuation.finish()
+                    return
+                }
+                if text.hasPrefix("[drop]") {
+                    continuation.finish(throwing: URLError(.networkConnectionLost))
+                    return
+                }
+                // A reply that stops in the middle, as when the server is stopped (`[cutoff]`, for tests).
+                if text.hasPrefix("[cutoff]") {
+                    continuation.yield(.delta("Taking my time with this one. First I look at"))
+                    continuation.finish()
+                    return
                 }
                 let lower = text.lowercased()
                 let searching = lower.contains("search the web")
@@ -444,6 +474,7 @@ struct MockJuneAPI: JuneAPI {
     // MARK: Map
 
     func map() async throws -> MapResponse {
+        try await checkOnline()
         await pause()
         let homeLab = Board(
             id: "board_home", title: "home lab", pebble: .sage, count: 3,
@@ -470,6 +501,7 @@ struct MockJuneAPI: JuneAPI {
 
     func nights(limit: Int) async throws -> [Night] {
         await pause()
+        try await checkOnline()
         return [
             Night(date: "2026-11-26", pebble: .sage, note: "I learned your Friday routine and stopped pinging you after 6 pm.",
                   changes: [.init(id: "chg_a1", kind: .habit, text: "No pings after 6 pm on Fridays.", undoLabel: "Undo")], score: nil),
@@ -500,8 +532,8 @@ struct MockJuneAPI: JuneAPI {
     // MARK: Desk
 
     func agents() async throws -> [Agent] {
-        [Agent(id: "agent_local", name: "June", model: "local-model", where: .local, ready: true),
-         Agent(id: "agent_claude", name: "Claude", model: "Claude", where: .cloud, ready: true)]
+        [Agent(id: "agent_local", name: "June", model: "local-model", where: .local, ready: true)]
+            + (homeOnly ? [] : [Agent(id: "agent_claude", name: "Claude", model: "Claude", where: .cloud, ready: true)])
     }
 
     func tasks() async throws -> [DeskTask] { MockTaskStore.shared.all() }

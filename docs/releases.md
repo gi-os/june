@@ -4,7 +4,7 @@ A June release is a **signed tag** named `v1.2.3` on a commit of `main`. It is t
 
 Cutting a release takes four steps, from your own computer:
 
-1. Merge a small release pull request (the version, the changelog).
+1. Merge a small release pull request (the version, the changelog, the contract's number when the contract changed, and the app catalog's signature when the catalog changed).
 2. Run `tools/release-check`.
 3. Sign and push the tag with the commands it prints.
 4. Read the draft release GitHub makes, and publish it.
@@ -15,7 +15,7 @@ There is **one release number for the whole repository**: `MAJOR.MINOR.PATCH`, a
 
 - **Plain digits only.** No `-rc1`, no `+build`. The updater picks the newest `v*` tag by sorting the names, and `v0.7.0-rc1` sorts above `v0.7.0`.
 - **The server's version is the release number.** It is written in three places that must say the same thing: `version` in `server/pyproject.toml`, `__version__` in `server/src/june_server/__init__.py`, and the `june-server` entry in `server/uv.lock` (`uv lock` updates that one). The server reports it at `GET /status`, so the number you tag is the number the phone shows.
-- **The contract has its own number** (`docs/api.md`, `CONTRACT_VERSION` in the server, currently 0.8). It only moves in a pull request labeled `contract`. Each release says which contract it speaks. A release that changes the contract in a way the app can't ignore needs a new minor number (or a major one after 1.0).
+- **The contract has its own number** (the first line of `docs/api.md`, and `CONTRACT_VERSION` in the server). It moves once for each release, in the release pull request (see "Set the contract's number" below). Each release says which contract it speaks. A release that changes the contract in a way the app can't ignore needs a new minor number (or a major one after 1.0).
 - **The iPhone app has its own number** too: `MARKETING_VERSION` in `ios/Config/June.xcconfig`, and a build number from `ios/release.sh`. It is not a release tag, and `tools/release-check` shows it but doesn't check it. App and server are matched by the contract version, not by the release number.
 - **Which number to pick.** Before 1.0: a new feature or a contract change raises the minor number (`0.6.0` to `0.7.0`), a fix raises the patch number (`0.6.0` to `0.6.1`). June is 1.0.0 when you decide it is ready for other people. Never reuse a number, and never go down: home servers only move forward.
 
@@ -31,6 +31,40 @@ So the release pull request for 0.6.0 does these small things:
 4. Renames `## Unreleased` in `CHANGELOG.md` to `## 0.6.0 (date)` and adds a new empty `## Unreleased` above it.
 
 `server/` belongs to pond, so that pull request can be one from pond, or one you approve as the owner. After the first release is out, also change the line in [`SECURITY.md`](../SECURITY.md) that says June has no releases yet, so it says which versions get fixes. How to report a problem in a release is in that file, and how to send a change is in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
+
+## Set the contract's number
+
+Between releases, a pull request that changes the contract (`docs/api.md`, labeled `contract`) adds an entry with its own title under "### Next version" in the list of changes at the end of that file, and leaves the number alone. So several of them can land in any order.
+
+When that list has entries, the release pull request gives them their number, the next one after the number at the top of `docs/api.md`. It changes four places, together:
+
+1. The first line of `docs/api.md`: `**Version 0.NN**`.
+2. The heading "### Next version (...)" in the list of changes becomes `### 0.NN`.
+3. `CONTRACT_VERSION` in `server/src/june_server/__init__.py`.
+4. `VERSION` in `server/tests/contract.py`.
+
+Label that pull request `contract` too, and get the server side's approval: it touches `server/`. `tools/release-check` refuses a release where the number in `docs/api.md` and the server's differ. With no entries under "Next version", skip this.
+
+## Sign the app catalog
+
+The apps that come with June are listed in `server/src/june_server/app_catalog/index.toml`. A home server uses that list only when the file next to it, `index.toml.sig`, is a signature from the release key. With no signature, or one that no longer fits, the catalog counts as empty and `june app catalog` says why. The signature is a file in the repository, so it goes into the release pull request, before the tag.
+
+Sign when `index.toml` changed since the last release or has no signature yet, and sign last: any later change to `index.toml`, even to a comment, makes the signature wrong.
+
+On the release branch, on your own computer:
+
+```bash
+ssh-keygen -Y sign -f ~/.ssh/june_release -n june-catalog server/src/june_server/app_catalog/index.toml
+```
+
+```bash
+ssh-keygen -Y verify -f <your copy of allowed_signers> -I <the name on its line> -n june-catalog -s server/src/june_server/app_catalog/index.toml.sig < server/src/june_server/app_catalog/index.toml
+```
+
+The first writes `index.toml.sig`; if it asks to write over an old one, answer `y`. The second must say `Good "june-catalog" signature`. Then commit `index.toml.sig` to the release pull request.
+
+- **The signer line must allow it.** It reads `namespaces="git,june-catalog"`, in your copy and on each home server ("Signed updates" in [`server/docs/deploy.md`](../server/docs/deploy.md)). A home server whose line says only `namespaces="git"` still takes the tags, and its catalog stays empty until you change the line.
+- **Check again on `main`.** `tools/release-check` doesn't look at this signature yet ([#839](https://github.com/gi-os/june/issues/839)). After the release pull request is merged, run the second command once more before you tag.
 
 ## Before you tag
 
@@ -82,7 +116,7 @@ Run them on your own computer, in that order. The key, the allowed-signers file 
 
 **On GitHub**, the `Release` workflow starts ([`.github/workflows/release.yml`](../.github/workflows/release.yml)). It re-runs the same `tools/release-check` on the tagged commit, runs the tool and server tests, builds the server wheel, writes the parts list and `SHA256SUMS`, and opens a **draft** release with those three files and notes: the changelog section, then the merged pull requests since the last release. It has no secrets and can't create, move or delete a tag. Nothing is public until you open the draft on the Releases page, read it, and press Publish. If the workflow fails, read why, fix it, and re-run its jobs; the tag stays as it is. If the fix needs a change to the code, that is a new version, not a moved tag. The workflow doesn't check the tag's signature (it has no key); the home servers do.
 
-**On each home server**, within 10 minutes, the updater (`server/deploy/update.sh`) fetches the tags, takes the newest `v*` one whose signature checks out against its allowed-signers file, moves to it, installs the locked dependencies, runs the server tests and restarts June. If the tests fail it goes back to the version that was running and doesn't try that tag again. Its log is `~/Library/Logs/june-update.log`.
+**On each home server**, within 10 minutes, the updater (`server/deploy/update.sh`) fetches the tags, takes the newest `v*` one whose signature checks out against its allowed-signers file, tries it in a folder of its own (installs the locked dependencies, runs the new version's config check against the config June's service really starts with, runs the server tests), and only if all of that passes moves to it and restarts June. It then waits for June to answer. If June doesn't, it goes back to the version that was running, unless the new version has already started (it writes a stamp in the data folder before it touches anything): then it may have changed its data, so the updater leaves it in place and says so, and you look at its log. If the config check or the tests fail it stays where it is: a refused config is tried again on the next check and said once in the log, a failed test run is not tried again, and the last lines of what failed are in the log. A copy with changes that aren't committed is never updated. If an update is cut off between moving and restarting, the next run finishes it (or goes back), but only for the commit of a signed release: a copy somebody moved to any other commit is left alone, with one line in the log. Its log is `~/Library/Logs/june-update.log`.
 
 ## Taking back a bad release
 
@@ -99,7 +133,7 @@ Why a tag is never moved or deleted:
 - Deleting a tag doesn't remove the code from any machine that installed it.
 - A moved tag means two machines hold different code under one name. The signature, the parts list and the release notes then describe something that isn't what some of them run, and nobody can tell which.
 
-A server that can't wait for the fix: stop its updater, then go back to the last good tag by hand as described under "To update by hand" in `server/docs/deploy.md`.
+A server that can't wait for the fix: stop its updater, then go back to the last good tag by hand as described under "To update by hand" in `server/docs/deploy.md`. A server that has already run 0.7.0 or later and goes back to 0.6.0 or earlier must also put its kept policy file back first, or it runs without its profile, caps and verdicts: see "Going back to a version before Autonomy" there.
 
 ## The parts list
 

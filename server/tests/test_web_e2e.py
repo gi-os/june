@@ -19,7 +19,9 @@ import pytest
 import uvicorn
 
 from conftest import PAIR_CODE
+from helpers import until
 from june_server.app import create_app
+from phone import Phone
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -155,4 +157,105 @@ def test_every_screen_fits_a_phone(live, chromium):
     page.get_by_role("link", name="Approvals").click()
     expect(page.locator(".facts").first).to_be_visible()
     assert "object HTMLElement" not in page.locator("main").inner_text()
+    context.close()
+
+
+def a_browser_on_the_virtual_authenticator(chromium):
+    context = chromium.new_context()
+    page = context.new_page()
+    cdp = context.new_cdp_session(page)
+    cdp.send("WebAuthn.enable")
+    cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+        "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
+        "isUserVerified": True, "automaticPresenceSimulation": True,
+    }})
+    return page, context
+
+
+def the_phone_lets_the_browser_in(base, phone, token):
+    """A function that has the phone let the web browser in: its ``device.add`` card, signed on the phone."""
+    other = httpx.Client(base_url=base)
+    auth = {"Authorization": f"Bearer {token}"}
+
+    def browser_record() -> dict:
+        return next(item for item in other.get("/v1/devices", headers=auth).json() if item.get("client") == "web")
+
+    def let_in() -> None:
+        card = browser_record()["proposal_id"]
+        seen = other.get(f"/v1/proposals/{card}", headers=auth).json()
+        body = {"decision": "approve", "revision": seen["revision"], "signature": phone.sign(seen["intent"]), "signed_with": "auth", "grant": "once"}
+        assert other.post(f"/v1/proposals/{card}", headers=auth, json=body).status_code == 200
+        until(lambda: browser_record()["can_approve"])
+
+    return let_in
+
+
+def waiting_behind_a_phone(live, chromium):
+    """A browser that paired and made its passkey on a server where a phone that signs is already paired, so it waits for its owner's OK
+    behind the waiting screen and opens nothing. Returns its page and a function that has the phone let it in."""
+    _, base = live
+    phone = Phone()
+    paired = httpx.Client(base_url=base).post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone", "keys": phone.keys()}).json()
+    page, context = a_browser_on_the_virtual_authenticator(chromium)
+    page.goto(f"{base}/web/#code={PAIR_CODE}")
+    page.get_by_label("Name").fill("Test laptop")
+    page.get_by_label("Name").press("Enter")
+    page.get_by_role("button", name="Create passkey").click()
+    playwright.expect(page.get_by_role("heading", name="Waiting for approval on your other phone", level=1)).to_be_visible()
+    return page, context, the_phone_lets_the_browser_in(base, phone, paired["token"])
+
+
+def asking_to_approve_behind_a_phone(live, chromium):
+    """A browser that paired before any phone signed, so it is in, and made its passkey after one did: it does not wait as a whole, it asks to
+    approve (a ``device.add`` card on the phone), and until the phone lets it in its Approve buttons are off. Returns its page and a function
+    that has the phone let it in."""
+    _, base = live
+    phone = Phone()
+    page, context = a_browser_on_the_virtual_authenticator(chromium)
+    page.goto(f"{base}/web/#code={PAIR_CODE}")
+    page.get_by_label("Name").fill("Test laptop")
+    page.get_by_label("Name").press("Enter")
+    playwright.expect(page.get_by_role("button", name="Create passkey")).to_be_visible()  # paired, and in: no phone signs yet
+    paired = httpx.Client(base_url=base).post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone", "keys": phone.keys()}).json()
+    page.get_by_role("button", name="Create passkey").click()
+    playwright.expect(page.get_by_role("link", name="Approvals")).to_be_visible()
+    return page, context, the_phone_lets_the_browser_in(base, phone, paired["token"])
+
+
+def test_a_browser_waiting_behind_a_phone_goes_on_by_itself_when_the_phone_lets_it_in_and_can_approve(live, chromium):
+    page, context, let_in = waiting_behind_a_phone(live, chromium)
+    expect = playwright.expect
+    expect(page.get_by_text("Check that your other phone shows")).to_be_visible()
+    expect(page.get_by_role("link", name="Approvals")).to_have_count(0)  # nothing of June is behind the waiting screen
+    let_in()
+    expect(page.get_by_role("link", name="Approvals")).to_be_visible(timeout=15000)  # it looks again every 3 seconds and goes on by itself
+    page.get_by_role("link", name="Approvals").click()
+    expect(page.locator("li.card", has_text="Order a latte").get_by_role("button", name="Approve")).to_be_enabled()
+    context.close()
+
+
+def test_a_browser_the_phone_lets_in_can_approve_when_it_opens_approvals_again_without_a_reload(live, chromium):
+    page, context, let_in = asking_to_approve_behind_a_phone(live, chromium)
+    expect = playwright.expect
+    page.get_by_role("link", name="Approvals").click()
+    latte = page.locator("li.card", has_text="Order a latte")
+    expect(latte.get_by_role("button", name="Approve")).to_be_disabled()  # right so far: it has not been let in
+    let_in()
+    page.get_by_role("link", name="Chat").click()  # somewhere else, and back: the page is not reloaded
+    page.get_by_role("link", name="Today").click()
+    page.get_by_role("link", name="Approvals").click()
+    expect(page.locator("li.card", has_text="Order a latte").get_by_role("button", name="Approve")).to_be_enabled()
+    context.close()
+
+
+def test_a_browser_sitting_on_approvals_notices_it_was_let_in_when_the_page_is_shown_again(live, chromium):
+    page, context, let_in = asking_to_approve_behind_a_phone(live, chromium)
+    expect = playwright.expect
+    page.get_by_role("link", name="Approvals").click()
+    expect(page.locator("li.card", has_text="Order a latte").get_by_role("button", name="Approve")).to_be_disabled()
+    expect(page.locator("#banner")).to_contain_text("Waiting for a device you already use")
+    let_in()
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # the tab comes back to the front
+    expect(page.locator("li.card", has_text="Order a latte").get_by_role("button", name="Approve")).to_be_enabled()
+    expect(page.locator("#banner")).to_be_hidden()
     context.close()

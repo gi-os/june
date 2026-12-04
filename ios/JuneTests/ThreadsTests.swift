@@ -15,7 +15,8 @@ struct ThreadDecodingTests {
         """)
         #expect(thread.id == "thr_1" && thread.from.kind == .card && thread.count == 4 && thread.archived == true)
         #expect(thread.shownTitle == "About: Order a latte")
-        #expect(ThreadText.fromLine(thread) == "About a card: Order a latte")
+        #expect(ThreadText.fromCaption(thread) == "From a card")
+        #expect(ThreadText.fromText(thread) == "Order a latte")
     }
 
     @Test func aThreadWithNoTitleUsesWhatItStartedFrom() throws {
@@ -30,8 +31,8 @@ struct ThreadDecodingTests {
           "threads": [ { "id": "thr_1", "title": "About: Hi", "count": 3 }, { "id": "thr_2", "count": 1 } ], "steer": true }
         """)
         #expect(message.thread == "main" && message.steer == true)
-        #expect(message.threads?.map(\.repliesText) == ["3 replies", "1 reply"])
-        #expect(ThreadLink(id: "x", title: nil, count: nil).repliesText == "Thread")
+        #expect(message.threads?.map(\.messagesText) == ["3 messages", "1 message"])
+        #expect(ThreadLink(id: "x", title: nil, count: nil).messagesText == "Thread")
         let plain = try decode(Message.self, #"{ "id": "m", "role": "you", "text": "x", "created_at": "2026-12-03T09:00:00Z" }"#)
         #expect(plain.thread == nil && plain.threads == nil && plain.steer == nil)
     }
@@ -66,7 +67,9 @@ struct ThreadDecodingTests {
         #expect(QueueText.speech(text: "Hi", position: 2) == "Queued message: Hi. 2nd in line.")
         #expect(QueueText.answering == "June is still answering.")
         let thread = ChatThread(id: "t", title: "A", from: .init(kind: .message, id: "m", title: nil), count: 1)
-        #expect(ThreadText.rowDetail(thread) == "1 message, from a message")
+        #expect(ThreadText.rowDetail(thread) == "1 message")
+        let fromCard = ChatThread(id: "t", title: "A", from: .init(kind: .card, id: "c", title: nil), count: 2)
+        #expect(ThreadText.rowDetail(fromCard) == "2 messages · from a card")
     }
 }
 
@@ -343,7 +346,7 @@ enum SharedThreadsState {
             let chat = makeStore()
             #expect(!chat.canSteer)
             let sent = await chat.steer("too late")
-            #expect(!sent && chat.errorMessage == "June isn't writing a reply right now. Send a message instead.")
+            #expect(!sent && chat.errorMessage == "June is not writing a reply right now. Send a message instead.")
             #expect(chat.steerNotes.isEmpty)
         }
 
@@ -497,7 +500,7 @@ enum SharedThreadsState {
             let busy = JuneAPIError.server(status: 409, code: "conflict", message: "Too many notes are waiting")
             #expect(ThreadChatStore.steerMessage(busy) == "Too many notes are waiting. Give June a moment.")
             let none = JuneAPIError.server(status: 409, code: "conflict", message: "No reply in progress")
-            #expect(ThreadChatStore.steerMessage(none) == "June isn't writing a reply right now. Send a message instead.")
+            #expect(ThreadChatStore.steerMessage(none) == "June is not writing a reply right now. Send a message instead.")
         }
     }
 
@@ -674,7 +677,7 @@ enum SharedThreadsState {
         @Test func aNoteWithNothingInProgressIsTurnedDownAndSaysWhy() async {
             let app = makeApp()
             #expect(!(await app.steer("hello?")))
-            #expect(app.steerError == "June isn't writing a reply right now. Send a message instead.")
+            #expect(app.steerError == "June is not writing a reply right now. Send a message instead.")
             #expect(!(await app.steer(String(repeating: "a", count: SteerLimits.longest + 1))))
             #expect(app.steerError == "That note is too long.")
         }

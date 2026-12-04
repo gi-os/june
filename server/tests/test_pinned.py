@@ -247,11 +247,12 @@ def test_once_signed_only_is_on_an_unsigned_approval_of_instructions_is_refused(
     from phone import Phone
     from test_signed_approvals import pair as pair_phone
 
+    reader = other("read")  # paired before a device signs: a device that pairs after one waits, and opens nothing
     pair_phone(client, "Signing phone", Phone())
     devices = client.app.state.devices
     devices.moving.set_signed_only(True, devices)
     client.patch(URL, json={"instructions": "Answer in French."})  # the owner's own edit needs no approval
-    client.patch(URL, json={"instructions": "Answer in German."}, headers=other("read"))
+    client.patch(URL, json={"instructions": "Answer in German."}, headers=reader)
     [card] = waiting(client)
     refused = client.post(f"/v1/proposals/{card['id']}", json={"decision": "approve", "revision": card["revision"]})
     fails(refused, 403, "signature_required")
@@ -262,9 +263,10 @@ def test_instructions_change_when_the_phone_signs_the_approval(client, other):
     from phone import Phone
     from test_signed_approvals import pair as pair_phone
 
+    reader = other("read")  # paired before a device signs: a device that pairs after one waits, and opens nothing
     phone = pair_phone(client, "Signing phone", Phone())
     client.patch(URL, json={"instructions": "Answer in French."})
-    client.patch(URL, json={"instructions": "Answer in German."}, headers=other("read"))
+    client.patch(URL, json={"instructions": "Answer in German."}, headers=reader)
     [card] = waiting(client)
     assert phone.approve(card["id"]).status_code == 200
     until(lambda: client.get(f"/v1/proposals/{card['id']}").json()["status"] == "done")

@@ -83,6 +83,8 @@ final class AppStore {
     var activityRoute = UserDefaults.standard.bool(forKey: "JuneActivity")
     /// The notification settings, showing as a sheet. Settings shows the same screen as a row. `-JuneNotifications YES` opens it on launch.
     var notificationSettingsRoute = UserDefaults.standard.bool(forKey: "JuneNotifications")
+    /// June's gate or What June Does On Her Own, opened from a link (`june://gate`, `june://settings/autonomy`).
+    var gateRoute: GateRoute?
     /// Set once a phone is paired: the app offers notifications when the person is back on the main screen.
     var notificationOfferPending = false
     /// A notification tapped while a wiki page or a draft is open. It waits, so unsaved text isn't thrown away.
@@ -142,8 +144,23 @@ final class AppStore {
     var ratings: [String: Rating] = [:]
     var dayPages: [String: DayPage] = [:]
     var messages: [Message] = []
+    /// True once the chat history has come in, so an empty chat is a new one and not one still loading.
+    private(set) var chatLoaded = false
+    /// What could not be loaded, so a screen says so instead of looking empty (or spinning for good).
+    private(set) var chatLoadFailed = false
+    private(set) var nightsLoadFailed = false
+    private(set) var dayLoadFailed: Set<String> = []
+    /// The same for the Map's boards.
+    private(set) var boardsLoaded = false
     /// Your messages that didn't get a reply. Chat shows "Not sent" and Try again under them.
     var failedMessageIDs: Set<String> = []
+    /// Answers that stopped short: the stream ended with no `done` and no error (a server that was stopped in the middle
+    /// of the answer). By the answer's id, with the question that made it. Chat says so under the half answer.
+    private(set) var cutOffAnswers: [String: CutOffAnswer] = [:]
+    /// Answers the model could not give although the server has the message: the stream sent `error` after it opened.
+    /// By the id of June's turn, with the server's own words. The message above it is sent, so it is not "Not sent".
+    private(set) var answerFailures: [String: String] = [:]
+    struct CutOffAnswer: Equatable { var question: String; var images: [ImageRef] }
     /// How many sends are in flight. More than one only when the server lets messages wait (`chatQueueing`).
     private(set) var sendingCount = 0
     var isSending: Bool { sendingCount > 0 }
@@ -167,6 +184,26 @@ final class AppStore {
     var brain: ServerStatus.Brain?
     /// True when the server runs on Claude: everything June does goes through the cloud.
     var runsInTheCloud: Bool { brain?.where == .cloud }
+    /// True once `/status` answered for this server. Until then June can't say where she runs.
+    var statusLoaded = false
+    /// The models `/status` lists, with where each runs and whether it is ready.
+    var statusModels: [ServerStatus.Model] = []
+    /// True once `GET /agents` answered for this server.
+    var agentsLoaded = false
+    /// A cloud model the server can use now: as its brain, in its model list, or as an agent that is ready.
+    var cloudModelAvailable: Bool {
+        brain?.where == .cloud
+            || statusModels.contains { $0.where == .cloud && $0.ready }
+            || agents.contains { $0.where == .cloud && $0.ready }
+    }
+    /// True only when the server has said it has no cloud model at all: not as its brain, and not as an agent that is
+    /// ready. A server on a model at home with Claude ready as an agent can still send things to Claude (a task, or an
+    /// "ask" answer), so it does not count. Unknown counts as not at home, so a promise of privacy is never made before
+    /// the server has said so.
+    /// True when the server has said its own model runs at home. Cloud agents may still be ready; the Settings note and
+    /// the Call label say what this model does, and name the cloud agents themselves.
+    var brainAtHome: Bool { (statusLoaded || brain != nil) && brain?.where != .cloud }
+    var staysAtHome: Bool { (statusLoaded || brain != nil) && agentsLoaded && !cloudModelAvailable }
     /// From `GET /agents`. The Chat chip and the Call screen take their labels from the one in use.
     var agents: [Agent] = []
     /// The board the Map draws in full. Nil means the first board.
@@ -353,6 +390,11 @@ final class AppStore {
         return true
     }
 
+    /// The session pairing talks through. Tests replace it with one that answers by itself.
+    @ObservationIgnored var pairingSession: URLSession = HTTPJuneAPI.defaultSession
+    /// Keeps a token for a server. Tests replace it with one that refuses.
+    @ObservationIgnored var saveToken: (_ token: String, _ key: String) -> Bool = { Keychain.set($0, for: $1) }
+
     /// Asks `server` for a token and saves it for that address only, with new signing keys when this phone can make them.
     /// Nothing else changes, so a code the server turns down leaves the current server and its pairing as they were.
     private func requestToken(server: String, code: String) async -> PairResponse? {
@@ -362,18 +404,29 @@ final class AppStore {
         pairingNote = nil
         defer { isPairing = false }
         do {
-            let unpaired = try HTTPJuneAPI(serverAddress: server, token: nil)
+            let unpaired = try HTTPJuneAPI(serverAddress: server, token: nil, session: pairingSession)
             let keys = await Self.keysForPairing()
-            let answer = try await unpaired.pair(code: trimmed, deviceName: "iPhone", keys: keys?.publicKeys)
+            let answer = try await unpaired.pair(code: trimmed, deviceName: DeviceName.current, keys: keys?.publicKeys)
             // `server` was captured before the request, so the token is saved for the server that issued it
             // even if the field changed meanwhile.
-            Keychain.set(answer.token, for: Keys.token(for: server))
+            guard saveToken(answer.token, Keys.token(for: server)) else {
+                // The server made a device for this token, and the phone cannot keep the token: give the device back.
+                await giveBack(token: answer.token, server: server)
+                pairingNote = "Could not save the pairing on this device. Try again, or restart the device."
+                return nil
+            }
             keep(keys, for: server, answer: answer)
             return answer
         } catch {
             pairingNote = error.userMessage
             return nil
         }
+    }
+
+    /// Asks the server to drop a token the phone could not keep, so the device it made is not left behind unused. Best effort.
+    private func giveBack(token: String, server: String) async {
+        guard let client = try? HTTPJuneAPI(serverAddress: server, token: token, session: pairingSession) else { return }
+        try? await client.revokeDevice()
     }
 
     /// Starts using a server this phone just paired with, if it's still the one in the field.
@@ -492,8 +545,9 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; steerError = nil; queuedIDs = [:]; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; brain = nil; statusLoaded = false; statusModels = []; agentsLoaded = false; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; steerError = nil; queuedIDs = [:]; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
+        chatLoaded = false; boardsLoaded = false; chatLoadFailed = false; nightsLoadFailed = false; dayLoadFailed = []
         unsentPhotos = [:]
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
@@ -506,6 +560,8 @@ final class AppStore {
         let loadedStatus = try? await api.status()   // where June runs; without it, assume at home
         guard current() else { return }
         brain = loadedStatus?.brain
+        statusLoaded = loadedStatus != nil
+        statusModels = loadedStatus?.models ?? []
         let loadedSetup = try? await api.setup()   // older servers have no /setup; that is fine
         guard current() else { return }
         setup = loadedSetup
@@ -513,10 +569,11 @@ final class AppStore {
         do {
             let v = try await chatHistory(from: api); guard current() else { return }
             messages = v; chatSeenUpTo = v.last?.createdAt ?? .distantPast
-        } catch { if current() { fail(error) } }
-        do { let v = try await api.map().boards; guard current() else { return }; boards = v } catch { if current() { fail(error) } }
-        do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
-        do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
+            chatLoaded = true
+        } catch { if current() { chatLoadFailed = true; fail(error) } }
+        do { let v = try await api.map().boards; guard current() else { return }; boards = v; boardsLoaded = true } catch { if current() { fail(error) } }
+        do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { nightsLoadFailed = true; fail(error) } }
+        do { let v = try await api.agents(); guard current() else { return }; agents = v; agentsLoaded = true } catch { if current() { fail(error) } }
         guard current() else { return }
         await loadDay(todayKey)
     }
@@ -539,7 +596,10 @@ final class AppStore {
             let page = try await api.day(key)
             guard version == apiVersion else { return }   // another server took over meanwhile
             if dayPages[key] != page { dayPages[key] = page }
-        } catch { if version == apiVersion, dayPages[key] == nil { fail(error) } }
+            dayLoadFailed.remove(key)
+        } catch {
+            if version == apiVersion, dayPages[key] == nil { dayLoadFailed.insert(key); fail(error) }
+        }
     }
     @ObservationIgnored private var loadingDays: Set<String> = []
 
@@ -672,6 +732,8 @@ final class AppStore {
         case .activity: openActivity()
         case .connect(let id): onConnect?(id)
         case .notificationSettings: openSettings("notifications")
+        case .autonomySettings: openGate(.autonomy)
+        case .gate: openGate(.gate)
         case .meeting(let id): meetingRoute = id
         case .screen(let tab, let detail):
             self.tab = tab
@@ -753,9 +815,13 @@ final class AppStore {
         guard let api else { return }
         let version = apiVersion
         await loadTask?.value
-        guard !Task.isCancelled, version == apiVersion,
-              let loaded = try? await api.nights(limit: 7), !Task.isCancelled, version == apiVersion else { return }
+        guard !Task.isCancelled, version == apiVersion else { return }
+        guard let loaded = try? await api.nights(limit: 7), !Task.isCancelled, version == apiVersion else {
+            if nights.isEmpty, !Task.isCancelled, version == apiVersion { nightsLoadFailed = true }   // what is shown stays if there is any
+            return
+        }
         nights = loaded
+        nightsLoadFailed = false
     }
 
     /// The ids of what June says by herself, not as the reply to a message sent from here (the server's
@@ -904,6 +970,17 @@ final class AppStore {
         _ = start(text, images: images, api: api)
     }
 
+    /// Asks the question of a cut-off answer again. The half answer and the question above it go, and the question is
+    /// sent as new.
+    func retryCutOff(_ answerID: String) {
+        guard !isSending || chatQueueing, let api, let cut = cutOffAnswers[answerID],
+              let i = messages.firstIndex(where: { $0.id == answerID }) else { return }
+        messages.remove(at: i)
+        cutOffAnswers[answerID] = nil
+        if let q = messages[..<min(i, messages.count)].lastIndex(where: { $0.role == .you && $0.text == cut.question }) { messages.remove(at: q) }
+        _ = start(cut.question, images: cut.images, api: api)
+    }
+
     private func send(_ trimmed: String, images: [ImageRef], agent: SendMessageRequest.Agent, api: any JuneAPI, after before: Handoff?, handoff: Handoff) async {
         defer { sendingCount -= 1; handoff.finish() }
         let mine = "local_\(UUID().uuidString)"
@@ -935,6 +1012,8 @@ final class AppStore {
         let stream = api.sendMessage(text: trimmed, agent: agent, images: uploaded.map(\.id))
         let result = await consume(stream, pending: pending, mine: mine, handoff: handoff)
         failed = result.failed
+        if let cut = result.cutOffID { cutOffAnswers[cut] = CutOffAnswer(question: trimmed, images: uploaded) }
+        if let id = result.failedAnswerID, let why = result.answerError { answerFailures[id] = why }
         if cancelledPending.remove(pending) != nil {
             // Taken back before June started on it: neither sent nor failed, and nothing is left on screen.
             messages.removeAll { $0.id == pending || $0.id == mine }
@@ -945,9 +1024,12 @@ final class AppStore {
 
     /// Reads a reply's events into its placeholder. Answers true when it failed. The first event means the server has the
     /// message, so the next one may go.
-    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?) {
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?, cutOffID: String?, failedAnswerID: String?, answerError: String?) {
         var failed = false
+        var opened = false          // any event: the stream is open, so the server has the message
+        var answerError: String?
         var queuedID: String?
+        var sawDone = false
         func update(_ change: (inout Message) -> Void) {
             guard let i = messages.firstIndex(where: { $0.id == pending }) else { return }
             change(&messages[i])
@@ -955,6 +1037,7 @@ final class AppStore {
         do {
             for try await event in stream {
                 handoff?.finish()
+                opened = true
                 switch event {
                 case .accepted:
                     break         // only here to let the next message go (above)
@@ -972,10 +1055,16 @@ final class AppStore {
                 case .proposal(let proposal): update { $0.proposals = ($0.proposals ?? []) + [proposal] }
                 case .consent(let consent): consentAuthMessage = nil; pendingConsent = consent
                 case .done(let final):
+                    sawDone = true
                     if let i = messages.firstIndex(where: { $0.id == pending }) { messages[i] = final }
                 case .error(_, let message):
-                    errorMessage = message
-                    failed = true
+                    if opened {
+                        // The server has the message and the model could not answer: Chat says so under June's turn.
+                        answerError = message
+                    } else {
+                        errorMessage = message
+                        failed = true
+                    }
                 }
             }
         } catch {
@@ -985,15 +1074,23 @@ final class AppStore {
         handoff?.finish()
         queuedPositions[pending] = nil
         queuedIDs[pending] = nil
+        var cutOffID: String?
+        var failedAnswerID: String?
         if let i = messages.firstIndex(where: { $0.id == pending }) {
-            if messages[i].text.isEmpty {
+            if answerError != nil, !failed {
+                // Kept, even when empty, so the note can sit under the message that was sent.
+                messages[i].id = "local_\(UUID().uuidString)"
+                failedAnswerID = messages[i].id
+            } else if messages[i].text.isEmpty {
                 messages.remove(at: i)
                 failed = true
             } else {
                 messages[i].id = "local_\(UUID().uuidString)"
+                // Words came but the stream ended with no `done` and no error: the server stopped in the middle of it.
+                if !sawDone, !failed, !Task.isCancelled { cutOffID = messages[i].id }
             }
         }
-        return (failed, queuedID)
+        return (failed, queuedID, cutOffID, failedAnswerID, answerError)
     }
 
     // MARK: How a waiting message shows

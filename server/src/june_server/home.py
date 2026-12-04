@@ -13,11 +13,10 @@ from __future__ import annotations
 
 import os
 import tempfile
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import LOCAL_CONFIG, find_config
+from .config import LOCAL_CONFIG, find_config, read_table
 
 HOME_ENV = "JUNE_HOME"
 
@@ -176,10 +175,6 @@ class View:
 
 def load_view(path: Path) -> View:
     """The config file at ``path`` (empty if it is not there). Raises ``ValueError`` if it is damaged."""
-    try:
-        with path.open("rb") as handle:
-            return View(path, tomllib.load(handle))
-    except FileNotFoundError:
+    if not path.exists():
         return View(path, {})
-    except tomllib.TOMLDecodeError as problem:
-        raise ValueError(f"{path} is not valid TOML: {problem}") from None
+    return View(path, read_table(path))

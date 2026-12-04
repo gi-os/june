@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -320,6 +321,38 @@ def test_an_upload_with_no_new_part_for_a_day_is_deleted(home, monkeypatch):
     assert home.files(meeting) == ["parts/000001"]
 
 
+def test_a_sweep_that_fails_does_not_end_the_sweeping(home, monkeypatch, caplog):
+    """A full disk or a permission error is one bad sweep. The loop says so and sweeps again, so audio kept "for a day"
+    is still deleted after it, and so are the parts of an upload nobody finished."""
+    from june_server import meetings
+
+    calls: list[int] = []
+
+    def sweep() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(home.meetings, "sweep", sweep)
+    monkeypatch.setattr(meetings, "SWEEP_EVERY", 0.01)
+
+    async def run() -> bool:
+        task = asyncio.create_task(home.meetings._sweep_forever())
+        for _ in range(750):
+            if len(calls) >= 3 or task.done():
+                break
+            await asyncio.sleep(0.02)
+        ended = task.done()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return ended
+
+    with caplog.at_level("ERROR", logger="june.meetings"):
+        ended = asyncio.run(run())
+    assert not ended and len(calls) >= 3  # the failed sweep did not end the loop: it went on, twice more
+    assert "Couldn't clear out old recordings" in caplog.text
+
+
 # --- when transcribing fails ---------------------------------------------------------------------------------
 
 
@@ -433,6 +466,23 @@ def test_a_paused_june_does_not_start_the_job_until_she_is_resumed(home):
     assert home.done(meeting, upload, audio(), parts=3, sha256=home.meetings._records[meeting].upload["sha256"]).status_code == 202  # the same answer again changes nothing
     home.state.gate.sentinel.resume()
     assert home.finished(meeting)["notes"]["items"] and home.files(meeting) == []
+
+
+def test_a_paused_june_is_not_asked_again_and_again_for_the_job_that_waits(home):
+    """The job looks every minute (here every hundredth of a second) for as long as she is paused. Each ask of the gate
+    writes a line in her log, so it must not ask while she is paused: the log stays as it was, and a resume still starts it."""
+    meeting = home.new()["id"]
+    home.state.gate.sentinel.pause("test")
+    home.send(meeting, audio())
+    until(lambda: home.get(meeting)["progress"].get("detail") and home.get(meeting))
+    asked = lambda: [entry for entry in home.state.gate.sentinel.tail(1000) if entry.get("kind") == "model.background" and entry.get("target") == "meeting"]
+    before = len(asked())
+    start = time.monotonic()
+    while time.monotonic() - start < 0.5:  # fifty more looks
+        time.sleep(0.05)
+    assert len(asked()) == before == 0
+    home.state.gate.sentinel.resume()
+    assert home.finished(meeting)["notes"]["items"]
 
 
 # --- outside text -------------------------------------------------------------------------------------------------
@@ -893,7 +943,7 @@ def test_a_meeting_june_recorded_stays_off_the_calendar_a_cloud_model_reads(home
     today = dt.date.today().isoformat()
     tools = home.state.agent_tools
     assert "Quarterly planning" in tools.calendar({"from": today}, frozenset(), {})[0]  # at home it is there
-    said = tools.calendar({"from": today}, frozenset({"recordings"}), {})[0]
+    said = tools.calendar({"from": today}, frozenset({"recordings", "meetings"}), {})[0]  # meetings are in never_send by default
     assert "Quarterly planning" not in said and meeting["id"] not in said
 
 
@@ -1022,3 +1072,29 @@ def test_an_address_that_cannot_be_dialled_at_all_goes_on_to_the_next(monkeypatc
     assert sock.family == socket.AF_INET and sock.address == (ip(192, 168, 1, 20), 8080) and made == [socket.AF_INET]
     with pytest.raises(OSError):  # and with nothing that works, the last error comes out
         transcribe._dial(connection, found[:1])
+
+
+def test_the_notes_model_never_reads_a_password_or_a_code_in_the_transcript():
+    import asyncio
+
+    from june_server.meeting_notes import ModelNotes
+    from june_server.models import TranscriptSegment
+
+    class Brain:
+        def __init__(self):
+            self.prompts = []
+
+        async def complete(self, messages, max_tokens=0):
+            self.prompts.append(messages[-1]["content"])
+            return '{"summary": "A call about the account.", "items": []}'
+
+    segments = [
+        TranscriptSegment(at_s=0, until_s=5, who="Robin", text="The temporary password is: tango-61-lemon-zebra and the code is 482913."),
+        TranscriptSegment(at_s=6, until_s=9, who="Sam", text="Ihr Passwort lautet Sonnenblume42, thanks."),
+    ]
+    brain = Brain()
+    asyncio.run(ModelNotes(brain).write(segments))
+    seen = " ".join(brain.prompts)
+    for value in ("tango-61-lemon-zebra", "482913", "Sonnenblume42"):
+        assert value not in seen, value
+    assert "Robin" in seen and "Sam" in seen

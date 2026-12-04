@@ -45,6 +45,7 @@ from . import clock, intents
 from .errors import ApiError
 from .home import write_private
 from .models import Money, Proposal, ProposalDetail, iso
+from .saving import NotSaved, Saver
 from .sentinel import KINDS, ORDER, PROFILES, Sentinel
 
 log = logging.getLogger("june.autonomy")
@@ -157,6 +158,7 @@ class Autonomy:
         self._money: dict[str, Decimal] = {}
         self._send_mail = False  # sending mail is its own switch, off until the owner turns it on (a policy.change)
         self._lock = threading.RLock()
+        self.saver = Saver(path.parent if path is not None else None)  # saving.py: the server gives every store the same one
         self.exists = False
         self._load()
 
@@ -211,7 +213,9 @@ class Autonomy:
         self.problem = f"{FILE} can't be read ({why})"
         log.warning("%s. Every group that was Just do it asks until it is fixed.", self.problem)
 
-    def _save(self) -> None:
+    def _save(self, takes: bool = False) -> None:
+        """Write the settings (saving.py): ``NotSaved``, a 503, if they can't be. ``takes``: they only make June do less, so
+        they are in effect already, and are kept and tried again."""
         if self.path is None:
             return
         if self.problem:
@@ -221,10 +225,7 @@ class Autonomy:
             saved["send_mail"] = True
         if self.adopted:
             saved["adopted"] = self.adopted
-        try:
-            write_private(self.path, json.dumps(saved, indent=2, sort_keys=True) + "\n")
-        except OSError as problem:
-            raise ApiError(503, "unavailable", "June couldn't save the setting. Try again.") from problem
+        self.saver.write(self.path, json.dumps(saved, indent=2, sort_keys=True) + "\n", takes=takes)
         self.exists = True
 
     # --- reading them ---
@@ -258,8 +259,11 @@ class Autonomy:
 
     def set(
         self, choices: dict[str, str] | None = None, money: dict[str, Decimal | None] | None = None, send_mail: bool | None = None,
+        *, takes: bool = False,
     ) -> None:
-        """Keep these choices and amounts (None clears an amount). All or nothing: a failed save changes nothing."""
+        """Keep these choices and amounts (None clears an amount). All or nothing: a failed save changes nothing, unless they
+        only make June do less (``takes``): then they stay in effect, and the answer is a 503 that says they are not saved
+        yet (saving.py), until they are."""
         with self._lock:
             was = (dict(self._choices), dict(self._money), self._send_mail)
             try:
@@ -272,9 +276,10 @@ class Autonomy:
                         self._money.pop(name, None)
                     else:
                         self._money[name] = amount
-                self._save()
-            except BaseException:
-                self._choices, self._money, self._send_mail = was
+                self._save(takes=takes)
+            except BaseException as problem:
+                if not (takes and isinstance(problem, NotSaved)):
+                    self._choices, self._money, self._send_mail = was
                 raise
 
     # --- taking over a policy file ---
@@ -556,22 +561,50 @@ class AutonomyService:
             return Changed(autonomy=self.view(), proposal=proposal)
 
     def _apply(self, changes: dict[str, Any], by: str, how: str) -> None:
-        """Carry out changes that are already allowed. The signing switch goes last: it is the one that can refuse."""
+        """Carry out changes that are already allowed. The signing switch goes last: it is the one that can refuse.
+
+        What makes June do less (``how`` is "stricter") is in effect first: if it can't be saved it stays, the rest is done
+        all the same (what the policy file said is left as it is, the log gets its line), and the answer is the 503 that says
+        so (saving.py). What makes her do more is saved first, and the first thing that can't be saved stops it, unchanged."""
         choices = {key.removeprefix("group:"): value for key, value in changes.items() if key.startswith("group:")}
         money = {name: changes[name] for name in MONEY_NAMES if name in changes}
+        taking = how == "stricter"
+        unsaved: NotSaved | None = None
+
+        def keep(work) -> bool:
+            """Do it. False when it is in effect but couldn't be saved yet, and the 503 is for later."""
+            nonlocal unsaved
+            try:
+                work()
+            except NotSaved as problem:
+                if not problem.kept:
+                    raise
+                unsaved = unsaved or problem
+                return False
+            return True
+
         if choices or money:
             # The group's entries in the policy file go, so what is shown and what holds are the same. A strict profile,
-            # which names kinds in several groups, is carried into the other groups first.
-            self._fold_profile()
-            self.store.set(choices, money)
-            self.sentinel.drop_from_file([kind for group_id in choices for kind in BY_ID[group_id].kinds], caps=list(money))
+            # which names kinds in several groups, is carried into the other groups first. Not while the settings aren't
+            # on the disk: the file only ever makes a group stricter, and a restart must not find it looser.
+            saved = keep(self._fold_profile)
+            saved = keep(lambda: self.store.set(choices, money, takes=taking)) and saved
+            if saved:
+                try:
+                    self.sentinel.drop_from_file([kind for group_id in choices for kind in BY_ID[group_id].kinds], caps=list(money))
+                except OSError as problem:
+                    log.warning("Couldn't tidy the policy file (%s). It only keeps a group stricter, so it stays as it is.", problem.strerror)
         if "send_mail" in changes:
-            self.store.set(send_mail=bool(changes["send_mail"]))
+            keep(lambda: self.store.set(send_mail=bool(changes["send_mail"]), takes=taking))
         if "signed_only" in changes:
-            self.devices.moving.set_signed_only(bool(changes["signed_only"]), self.devices)
+            keep(lambda: self.devices.moving.set_signed_only(bool(changes["signed_only"]), self.devices))
         for key, value in changes.items():
             shown = SHOWN_AS.get(value) if key.startswith("group:") else ("on" if value is True else "off" if value is False else "none" if value is None else plain(value))
             self.sentinel.admin("autonomy", key.removeprefix("group:"), f"{how}: {shown}", by=by)
+        if money or "signed_only" in changes:
+            self.sentinel.changed()  # the gate shows the caps and signed only: its watchers look again
+        if unsaved is not None:
+            raise unsaved
 
     def _fold_profile(self) -> None:
         """Move a strict profile's verdicts into the groups that hold the kinds it names, then drop the profile: it
@@ -587,8 +620,8 @@ class AutonomyService:
             group = group_of(kind)
             if group is not None:
                 found[group.id] = strictest(found.get(group.id, "allow"), said)
-        self.store.set({group_id: strictest(self.store.choice(group_id), said) for group_id, said in found.items()})
-        self.sentinel.drop_from_file([], profile=True)
+        self.store.set({group_id: strictest(self.store.choice(group_id), said) for group_id, said in found.items()}, takes=True)
+        self.sentinel.drop_from_file([], profile=True)  # only once the groups hold what it said: ``NotSaved`` above skips this
 
     # --- what waits for the owner ---
 
@@ -672,7 +705,8 @@ class AutonomyService:
                 for key, value in still.items():  # the floors, once more: a setting a newer server tightened can't be passed
                     if key.startswith("group:") and ORDER[value] < ORDER[BY_ID[key.removeprefix("group:")].floor]:
                         return False, "That is looser than this group is allowed to be."
-                self._apply(still, "app", "approved")
+                who = self.proposals.get(proposal_id).approved_by  # the phone that said yes, by the name it was given
+                self._apply(still, (who.name if who and who.name else "app"), "approved")
             except ApiError as problem:
                 return False, problem.message
             return True, "Done. June's settings are changed."

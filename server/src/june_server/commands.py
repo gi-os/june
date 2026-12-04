@@ -25,13 +25,17 @@ read-only basics still run here. ``where`` says which, and the gate's command ha
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 import logging
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from . import sandbox
@@ -40,6 +44,119 @@ from .config import DEFAULT_GIT_COMMIT_EMAIL
 log = logging.getLogger("june.commands")
 
 TIMEOUT_SECONDS = 60
+GRACE_SECONDS = 2.0  # a command told to stop has this long to end by itself before it is killed
+
+
+DRAIN_SECONDS = 5.0  # after a command was killed, the pipes are read for this long and then let go
+
+
+def _drain(child: subprocess.Popen) -> None:
+    """Collect what a killed command left in its pipes, for a bounded time: a program that detached itself (``setsid``) can hold a
+    pipe open after the group is gone, and the caller must not wait on it. The pipes are closed if it does."""
+    try:
+        child.communicate(timeout=DRAIN_SECONDS)
+    except subprocess.TimeoutExpired:
+        for pipe in (child.stdout, child.stderr):
+            if pipe is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
+        with contextlib.suppress(ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+            child.wait(timeout=DRAIN_SECONDS)
+
+
+def end_group(child: subprocess.Popen, grace: float = GRACE_SECONDS) -> None:
+    """End a command and everything it started: ``child`` leads its own process group (``start_new_session``), so the whole
+    group is sent SIGTERM, then, if any of it is still there after ``grace`` seconds, SIGKILL. A program that starts itself
+    in a session of its own (``setsid``) is outside the group and is not reached."""
+    # Safe only while ``child`` has not been collected: once ``communicate`` or ``wait`` has reaped the leader, its number is
+    # free and the system may give it to another group. The calls after ``communicate`` below run when a stop came just as
+    # the command ended, so the window is a few microseconds and a miss only signals a group that is already gone.
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return  # nothing left in the group
+    try:
+        child.wait(timeout=grace)  # the leader may end by itself within the grace time
+    except subprocess.TimeoutExpired:
+        pass
+    # Whether or not it did, something it started may still be there: the group gets the signal that can't be ignored.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(child.pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=5)
+
+
+# A server that is killed outright cannot end its commands (``stop_all`` runs only on a normal stop). So each command is started
+# through a small wrapper that leaves a watcher in the command's group: a background shell that waits for one line from a pipe
+# the server holds. The pipe is the wrapper's standard input: it goes on descriptor 3 for the watcher and is closed for the
+# command, which gets /dev/null as before, so no descriptor number is handed over and the command never holds the pipe. The
+# server sends "done" when the command is over. If the pipe closes without it, the server is gone, and the watcher ends the
+# whole group. The wrapper then becomes the command (``exec``, so the group is still the command's number), and the watcher,
+# being a member of the group, keeps the group's number from being given to another. The watcher has no output of its own: it
+# must not hold the command's pipes open, or the command would seem to run on. It cannot be started from outside afterwards:
+# a process may not join a group of another session. A command that starts a session of its own is out of reach, as before.
+SHELL = "/bin/sh"  # what runs the wrapper: dash on Debian and Ubuntu, bash on a Mac. Only the forms every one of them takes are used (``kill -s KILL``, a one-digit ``<&3``).
+WRAP = 'exec 3<&0; group=$$; ( IFS= read -r line <&3; [ "$line" = done ] || kill -s KILL -- -"$group" ) >/dev/null 2>&1 & exec "$@" 3<&- </dev/null'
+
+
+def _unwatch(pipe: int | None) -> None:
+    """The command is over: tell its watcher so, and it ends without touching the group."""
+    if pipe is None:
+        return
+    with contextlib.suppress(OSError):
+        os.write(pipe, b"done\n")
+    with contextlib.suppress(OSError):
+        os.close(pipe)
+
+
+# The commands running now, in their own sessions. A command in its own session is not in the server's process group, so
+# nothing ends it when the server does (launchd ends the server's group, not theirs): the server ends each one itself
+# when it stops (``stop_all``, from ``State.stop``).
+_RUNNING: set[subprocess.Popen] = set()
+_RUNNING_LOCK = threading.Lock()
+
+
+def stop_all(grace: float = GRACE_SECONDS) -> int:
+    """End every command that is running, each with its group: the server is stopping. How many there were. A server that
+    is killed outright cannot run this."""
+    with _RUNNING_LOCK:
+        found = list(_RUNNING)
+    threads = [threading.Thread(target=end_group, args=(child, grace)) for child in found]
+    for thread in threads:  # together, so a stop with several running takes one grace time, not several
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return len(found)
+
+
+# The stop handle of the command the caller is running now. ``gate.command`` sets it around the worker thread (a thread started
+# with ``asyncio.to_thread`` takes the caller's context), so ``run`` needs no extra argument from the code that calls it.
+CURRENT_STOP: contextvars.ContextVar["StopHandle | None"] = contextvars.ContextVar("june_command_stop", default=None)
+
+
+class StopHandle:
+    """How another thread ends a command that ``Commands.run`` started (or is about to start): the run attaches its process,
+    ``stop`` ends it (the group, with a short grace time, then a kill) and returns once it has ended. A stop that comes
+    before the process exists ends it the moment it does."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._child: subprocess.Popen | None = None
+        self.stopped = False
+
+    def attach(self, child: subprocess.Popen) -> None:
+        with self._lock:
+            self._child = child
+            stopped = self.stopped
+        if stopped:
+            end_group(child)
+
+    def stop(self) -> None:
+        with self._lock:
+            self.stopped = True
+            child = self._child
+        if child is not None:
+            end_group(child)
 MOST_OUTPUT = 4000
 
 # Read-only basics that run without asking.
@@ -240,14 +357,15 @@ class Commands:
                 command, workspace=self.workspace, folder=inside, env=self._git_env(), timeout=TIMEOUT_SECONDS, turn=turn
             )
         except (WorkroomError, WorkroomUnavailable) as problem:
-            return 126, f"The workroom didn't run it: {problem}"
+            log.warning("The workroom didn't run a command: %s", problem)  # what a tool printed stays here, not on the card
+            return 126, getattr(problem, "plain", str(problem))
         except OSError as problem:  # a file in the workspace that couldn't be read to take in
             return 126, f"The workroom didn't run it: {problem.strerror or type(problem).__name__}"
         if len(output) > MOST_OUTPUT:
             output = "…" + output[-MOST_OUTPUT:]
         return code, output
 
-    def run(self, command: str, *, shell: bool, folder: str = "", network: bool = False) -> tuple[int, str]:
+    def run(self, command: str, *, shell: bool, folder: str = "", network: bool = False, stop: StopHandle | None = None) -> tuple[int, str]:
         """Run in the workspace (or a folder in it). Returns the exit code and the output (the end of it, if long).
 
         A command that is not a read-only basic runs in the sandbox (see the top of this file).
@@ -266,9 +384,9 @@ class Commands:
             # A safe chain runs part by part, without a shell, stopping at the first that fails.
             outputs = []
             for part in self.parts(command):
-                code, output = self.run(part, shell=False, folder=folder, network=network)
+                code, output = self.run(part, shell=False, folder=folder, network=network, stop=stop)
                 outputs.append(output)
-                if code != 0:
+                if code != 0 or (stop is not None and stop.stopped):
                     return code, "\n".join(o for o in outputs if o)
             return 0, "\n".join(o for o in outputs if o)
         argv = ["/bin/sh", "-c", command] if shell else shlex.split(command)
@@ -297,20 +415,48 @@ class Commands:
             else:
                 log.warning("No sandbox on this machine (macOS sandbox-exec or Linux bubblewrap): running unsandboxed.")
         try:
-            done = subprocess.run(
-                argv, cwd=where, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT_SECONDS
-            )
-        except subprocess.TimeoutExpired:
-            return 124, f"stopped after {TIMEOUT_SECONDS} s"
+            # Its own session, so the command and what it starts are one group that can be ended together (``end_group``).
+            # Through the wrapper (WRAP): a watcher in the group ends it if this process is killed.
+            held, watching = os.pipe()  # the watcher reads ``held``; this process keeps ``watching`` and nothing else has it
+            try:
+                child = subprocess.Popen(
+                    [SHELL, "-c", WRAP, "june-run", *argv], cwd=where, env=env, stdin=held,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    start_new_session=True,  # bytes: what it prints is read as it is, then decoded without assuming it is valid text
+                )
+            except BaseException:
+                os.close(watching)
+                raise
+            finally:
+                os.close(held)
         except OSError as problem:
-            return 127, str(problem)
-        finally:
             if private_temp is not None:
                 shutil.rmtree(private_temp, ignore_errors=True)
-        output = (done.stdout + done.stderr).strip()
+            return 127, str(problem)
+        with _RUNNING_LOCK:
+            _RUNNING.add(child)
+        stop = stop or CURRENT_STOP.get()
+        if stop is not None:
+            stop.attach(child)
+        try:
+            try:
+                out, err = child.communicate(timeout=TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                end_group(child, 0)  # out of time: the whole group goes, not only the command
+                _drain(child)
+                return 124, f"stopped after {TIMEOUT_SECONDS} s"
+            if stop is not None and stop.stopped:
+                end_group(child, 0)  # the leader may have gone with children left: they go too
+        finally:
+            with _RUNNING_LOCK:
+                _RUNNING.discard(child)
+            _unwatch(watching)
+            if private_temp is not None:
+                shutil.rmtree(private_temp, ignore_errors=True)
+        output = ((out or b"") + (err or b"")).decode("utf-8", "replace").strip()
         if len(output) > MOST_OUTPUT:
             output = "…" + output[-MOST_OUTPUT:]
-        return done.returncode, output
+        return child.returncode, output
 
 
 MOST_FILE = 200_000

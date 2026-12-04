@@ -21,7 +21,7 @@ import contract
 from conftest import PAIR_CODE
 from fake_anthropic import fake_claude, tool_call  # noqa: F401 (fixture)
 from fake_oauth_mcp import INJECTION, Running, query_of
-from helpers import fails, live, ok, until
+from helpers import approve_waiting, fails, live, ok, set_privacy, until
 from june_server import clock, connector_catalog
 from june_server.app import create_app
 from june_server.config import (
@@ -426,7 +426,7 @@ url = "https://notion-eu.example/mcp"
         ('id = "con_acme"\nurl = "http://acme.example/mcp"', "url is https"),
         ('id = "con_acme"\nname = ""', "name is needed"),
         ('id = "con_acme"\ndomains = ["Not A Domain"]', "domains are lower-case host names"),
-        ('id = "con_acme"\ndomains = "acme.example"', "domains is a list"),
+        ('id = "con_acme"\ndomains = "acme.example"', "domains accepts only a list of text"),
         ('id = "con_acme"\nasks = ["(unclosed"]', "isn't a regular expression"),
     ],
 )
@@ -775,7 +775,12 @@ def test_a_suggestion_sends_nothing_to_any_service(june, acme, fake_model):
 
 
 def keep_home(client, *ids):
-    return client.patch("/v1/settings/privacy", json={"never_send": list(ids)})
+    """Set what is kept home, as the owner does on the phone: a source taken out waits for the key, and is approved."""
+    answer = client.patch("/v1/settings/privacy", json={"never_send": list(ids)})
+    if answer.status_code == 200 and answer.json().get("proposal"):
+        approve_waiting(client, answer.json()["proposal"])
+        return client.get("/v1/settings/privacy")
+    return answer
 
 
 def claude_server(real_settings, acme, **changes):
@@ -924,7 +929,7 @@ def test_a_message_that_names_a_connector_kept_home_stays_home_on_auto(june):
 
 def test_the_cloud_off_means_no_cloud_agent_sees_a_connector(june, acme, fake_claude):
     sign_in(june, acme)
-    assert june.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200
+    set_privacy(june, {"cloud": "never"})
     fails(june.post("/v1/chat/messages", json={"text": "find my garden page", "agent": "claude"}), 409, "conflict")
     assert fake_claude.calls == [] and acme.calls == []
 
@@ -938,7 +943,7 @@ def test_the_privacy_store_keeps_connector_ids_in_order(tmp_path):
     assert store.settings.never_send == ["mail", "con_a", "con_b"]
     assert PrivacyStore(1.0, path=tmp_path / "privacy.json", connector_ids=("con_a", "con_b")).settings.never_send == ["mail", "con_a", "con_b"]
     (tmp_path / "privacy.json").write_text(json.dumps({"cloud": "ask", "never_send": ["mail", "shoes"], "remembered": []}))
-    assert PrivacyStore(1.0, path=tmp_path / "privacy.json").settings.never_send == ["mail", "messages", "health", "money", "location"]  # unreadable: the careful defaults (mail joined them in 0.11)
+    assert PrivacyStore(1.0, path=tmp_path / "privacy.json").settings.never_send == ["mail", "messages", "meetings", "health", "money", "location"]  # unreadable: the careful defaults (mail joined them in 0.11)
 
 
 # --- what a review of this change found -----------------------------------------------------------
@@ -1114,24 +1119,6 @@ def test_only_public_addresses_and_the_services_own_host_are_reachable():
     asyncio.run(own())
 
 
-def test_the_sign_in_code_stays_out_of_the_access_log(anon):
-    import logging
-
-    from june_server import connector_page
-
-    hide = connector_page.HideSignInCodes()
-    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
-                               ("client", "GET", "/connectors/callback?code=abc123&state=xyz789", "1.1", 200), None)
-    hide.filter(record)
-    assert record.args[2] == "/connectors/callback?code=…&state=…" and "abc123" not in record.getMessage()
-    other = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("c", "GET", "/v1/today?code=1", "1.1", 200), None)
-    hide.filter(other)
-    assert other.args[2] == "/v1/today?code=1"  # nothing else is touched
-    connector_page.hide_codes_in_logs()
-    connector_page.hide_codes_in_logs()
-    assert len([f for f in logging.getLogger("uvicorn.access").filters if isinstance(f, connector_page.HideSignInCodes)]) == 1
-
-
 def test_a_connector_card_can_be_rated_on_the_sample_server(client):
     empty = client.post("/v1/feedback", json={"target_type": "card", "target_id": "card_con_todoist", "rating": "up"})
     assert empty.status_code == 204
@@ -1283,8 +1270,8 @@ def test_signing_out_ends_the_grants_for_its_tools_and_signing_in_again_does_too
 
     state = june.app.state.june
     sign_in(june, acme)
-    grant = state.grants.add(kind="mcp.call", target=f"{ACME}/create_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
-    other = state.grants.add(kind="mcp.call", target="con_other/create_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
+    grant = state.grants.add(made_by="terminal", kind="mcp.call", target=f"{ACME}/create_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
+    other = state.grants.add(made_by="terminal", kind="mcp.call", target="con_other/create_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
     june.delete(f"/v1/sources/{ACME}")
     until(lambda: not state.grants.get(grant.id).active)
     assert state.grants.get(other.id).active  # another service's grants are not touched

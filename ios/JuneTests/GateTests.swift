@@ -137,15 +137,15 @@ struct GateTextTests {
     }
 
     @Test func unsignedApprovers() {
-        #expect(GateText.unsignedLine(1) == "1 device can approve without signing. Update June on it.")
-        #expect(GateText.unsignedLine(3) == "3 devices can approve without signing. Update June on them.")
+        #expect(GateText.unsignedLine(1, biometry: .faceID) == "1 device can approve without Face ID. Update June on it.")
+        #expect(GateText.unsignedLine(3, biometry: .touchID) == "3 devices can approve without Touch ID. Update June on them.")
     }
 
     @Test func limitRowsSkipWhatTheServerLeftOut() {
         #expect(GateText.limitRows(Gate(paused: false)).isEmpty)
         let rows = GateText.limitRows(Gate(paused: false, spentToday: Money(amount: "12.50"),
-                                           caps: .init(perDay: Money(amount: "100.00")), signedOnly: true))
-        #expect(rows.map(\.label) == ["Spent today", "Daily limit", "Signed approvals only"])
+                                           caps: .init(perDay: Money(amount: "100.00")), signedOnly: true), biometry: .faceID)
+        #expect(rows.map(\.label) == ["Spent today", "Daily limit", "Approve only with Face ID"])
         #expect(rows.last?.value == "On")
     }
 
@@ -160,7 +160,7 @@ struct GateTextTests {
         let waiting = Device(id: "dev_c", name: "iPad", scope: "app", signs: true, canApprove: false)
         #expect(DeviceText.warning(waiting) == "Waiting to be allowed on another device")
         let unsigned = Device(id: "dev_d", name: "Old phone", scope: "app", signs: false, canApprove: true)
-        #expect(DeviceText.warning(unsigned) == "Approves without signing")
+        #expect(DeviceText.warning(unsigned, biometry: .touchID) == "Approves without Touch ID")
         #expect(DeviceText.kind(Device(id: "dev_e", scope: "read", client: "web")) == "Web browser, view only")
         #expect(DeviceText.name(Device(id: "dev_f")) == "Device")
         #expect(DeviceText.spoken(phone).hasPrefix("iPhone, this phone. Phone or tablet"))
@@ -435,6 +435,7 @@ struct GateWireTests {
         let client = try HTTPJuneAPI(serverAddress: "https://\(host)", token: "t", session: URLSession(configuration: config))
         GatePathStubProtocol.answer(host: host, path: "/v1/gate", status: 404, body: #"{"error":{"code":"not_found","message":"Not found"}}"#)
         GatePathStubProtocol.answer(host: host, path: "/v1/devices", status: 200, body: #"[{"id":"dev_a","name":"iPhone","this_device":true},{"id":"dev_b","name":"Browser"}]"#)
+        GatePathStubProtocol.answer(host: host, path: "/v1/settings/autonomy", status: 404, body: "{}")
         let store = GateStore(api: client)
         await store.load()
         #expect(store.available == false && store.devicesAvailable == true && store.devices.map(\.id) == ["dev_a", "dev_b"])
@@ -448,9 +449,84 @@ struct GateWireTests {
         let client = try HTTPJuneAPI(serverAddress: "https://\(host)", token: "t", session: URLSession(configuration: config))
         GatePathStubProtocol.answer(host: host, path: "/v1/gate", status: 404, body: "{}")
         GatePathStubProtocol.answer(host: host, path: "/v1/devices", status: 404, body: "{}")
+        GatePathStubProtocol.answer(host: host, path: "/v1/settings/autonomy", status: 404, body: "{}")
         let store = GateStore(api: client)
         await store.load()
-        #expect(store.available == false && store.devicesAvailable == false && store.errorMessage == nil)
+        #expect(store.available == false && store.devicesAvailable == false && store.autonomyAvailable == false && store.errorMessage == nil)
+    }
+
+    // MARK: A 0.7.0 server: autonomy answers, the gate does not
+
+    private static let notFound = #"{"error":{"code":"not_found","message":"Not found"}}"#
+    private static let autonomyBody = """
+    { "groups": [ { "id": "reminders", "label": "Reminders", "choice": "ask" } ],
+      "money": { "per_day": { "amount": "100.00", "currency": "USD" } }, "signed_only": true, "send_mail": false }
+    """
+
+    private func pathClient(_ host: String, _ routes: [String: (Int, String)]) throws -> HTTPJuneAPI {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatePathStubProtocol.self]
+        for (path, answer) in routes { GatePathStubProtocol.answer(host: host, path: "/v1/" + path, status: answer.0, body: answer.1) }
+        return try HTTPJuneAPI(serverAddress: "https://\(host)", token: "t", session: URLSession(configuration: config))
+    }
+
+    @MainActor @Test func autonomyLoadsOnItsOwnWhenThereIsNoGate() async throws {
+        let client = try pathClient("gate-autonomy-only.example.com", [
+            "gate": (404, Self.notFound), "devices": (404, Self.notFound), "settings/autonomy": (200, Self.autonomyBody)])
+        let store = GateStore(api: client)
+        await store.load()
+        #expect(store.available == false && store.devicesAvailable == false && store.autonomyAvailable == true)
+        #expect(store.autonomy?.groups.map(\.id) == ["reminders"] && store.autonomy?.signedOnly == true)
+        #expect(store.gate == nil && store.errorMessage == nil)
+    }
+
+    @MainActor @Test func aServerWithAGateAndNoAutonomyLeavesAutonomyOut() async throws {
+        let client = try pathClient("gate-no-autonomy.example.com", [
+            "gate": (200, #"{ "paused": false }"#), "devices": (200, "[]"), "settings/autonomy": (404, Self.notFound)])
+        let store = GateStore(api: client)
+        await store.load()
+        #expect(store.available == true && store.autonomyAvailable == false && store.autonomy == nil && store.errorMessage == nil)
+    }
+
+    @MainActor @Test func aSettingChangedWithNoGateStillRefreshesAfterApproval() async throws {
+        let host = "gate-autonomy-refresh.example.com"
+        let client = try pathClient(host, [
+            "gate": (404, Self.notFound), "devices": (404, Self.notFound), "settings/autonomy": (200, Self.autonomyBody)])
+        let store = GateStore(api: client)
+        await store.load()
+        GatePathStubProtocol.answer(host: host, path: "/v1/settings/autonomy", status: 200,
+                                    body: Self.autonomyBody.replacingOccurrences(of: #""choice": "ask""#, with: #""choice": "allow""#))
+        await store.refreshAfterApproval()
+        #expect(store.autonomy?.groups.first?.choice == .allow)
+    }
+
+    @MainActor @Test func aGateWithoutPauseOrResumeLeavesThoseOutAndShowsNoError() async throws {
+        let client = try pathClient("gate-no-pause.example.com", [
+            "gate": (200, #"{ "paused": false }"#), "devices": (200, "[]"), "settings/autonomy": (200, Self.autonomyBody),
+            "gate/pause": (404, Self.notFound), "gate/resume": (404, Self.notFound)])
+        let store = GateStore(api: client)
+        await store.load()
+        #expect(store.canPause == nil)
+        await store.pause()
+        #expect(store.canPause == false && store.errorMessage == nil)
+        await store.resume()
+        #expect(store.canPause == false && store.errorMessage == nil)
+        store.reset()
+        #expect(store.canPause == nil)
+    }
+
+    @Test func settingsOffersWhatTheServerAnswers() {
+        // The gate answers: one row, and the gate screen holds devices and autonomy.
+        #expect(GateRows.settings(gateAvailable: true, devicesAvailable: true, autonomyAvailable: true) == [.gate])
+        #expect(GateRows.settings(gateAvailable: nil, devicesAvailable: nil, autonomyAvailable: nil) == [.gate])
+        // No gate, autonomy answers: a way in to it.
+        #expect(GateRows.settings(gateAvailable: false, devicesAvailable: false, autonomyAvailable: true) == [.autonomy])
+        #expect(GateRows.settings(gateAvailable: false, devicesAvailable: true, autonomyAvailable: true) == [.devices, .autonomy])
+        #expect(GateRows.settings(gateAvailable: false, devicesAvailable: true, autonomyAvailable: false) == [.devices])
+        // Neither answers: nothing.
+        #expect(GateRows.settings(gateAvailable: false, devicesAvailable: false, autonomyAvailable: false).isEmpty)
+        #expect(GateRows.footer(for: [.autonomy]) == "Choose what June may do on her own.")
+        #expect(GateRows.footer(for: [.devices, .autonomy]) == "See your devices, and choose what June may do on her own.")
     }
 
     @MainActor @Test func aWrongScopeSaysToPairAgain() async throws {
@@ -459,7 +535,7 @@ struct GateWireTests {
         GateStubProtocol.answer(host: host, status: 403, body: #"{"error":{"code":"wrong_scope","message":"No"}}"#)
         let store = GateStore(api: client)
         await store.pause()
-        #expect(store.errorMessage == "This phone's pairing can't change that. Pair it again in Settings.")
+        #expect(store.errorMessage == "This phone's pairing cannot change that. Pair it again in Settings.")
     }
 }
 
@@ -525,4 +601,67 @@ private final class GatePathStubProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+/// `june://gate` and `june://settings/autonomy`.
+@Suite(.serialized) @MainActor
+struct GateLinkTests {
+    private func parse(_ text: String, from origin: DeepLink.Origin = .outside) -> DeepLink? {
+        URL(string: text).flatMap { DeepLink.parse($0, from: origin) }
+    }
+
+    @Test func theTwoLinksAreKnownAndNothingAroundThemIs() {
+        #expect(parse("june://settings/autonomy") == .autonomySettings)
+        #expect(parse("june://settings/autonomy", from: .server) == .autonomySettings)
+        #expect(parse("june://gate") == .gate)
+        #expect(parse("june://settings/notifications") == .notificationSettings)
+        for text in ["june://settings/autonomy/x", "june://settings/autonomy?x=1", "june://gate/pause", "june://gate?x=1",
+                     "june://settings/other", "june://settings", "june://gate#x", "june://settings/autonomy#x"] {
+            #expect(parse(text) == nil, "\(text) should be dropped")
+        }
+        #expect(parse("june://gate")?.asksFirst == false)
+    }
+
+    @Test func followingTheLinksSetsTheRouteAndClosesSettings() {
+        let app = AppStore(defaults: UserDefaults(suiteName: "GateLinkTests-\(UUID().uuidString)")!)
+        app.showWelcome = false
+        app.showSettings = true
+        app.open(URL(string: "june://settings/autonomy")!)
+        #expect(app.gateRoute == .autonomy && !app.showSettings)
+        app.gateRoute = nil
+        app.open(URL(string: "june://gate")!)
+        #expect(app.gateRoute == .gate)
+    }
+
+    @Test func theSheetShowsWhatTheServerHas() {
+        // june://gate: the gate when there is one, Autonomy when there is none, nothing when there is neither.
+        #expect(GateRoute.gate.screen(gateAvailable: true, autonomyAvailable: true) == .gate)
+        #expect(GateRoute.gate.screen(gateAvailable: false, autonomyAvailable: true) == .autonomy)
+        #expect(GateRoute.gate.screen(gateAvailable: false, autonomyAvailable: false) == .nothing)
+        #expect(GateRoute.gate.screen(gateAvailable: nil, autonomyAvailable: nil) == .loading)
+        #expect(GateRoute.gate.screen(gateAvailable: false, autonomyAvailable: nil) == .loading)
+        // june://settings/autonomy: Autonomy whenever the server answers it, gate or no gate.
+        #expect(GateRoute.autonomy.screen(gateAvailable: false, autonomyAvailable: true) == .autonomy)
+        #expect(GateRoute.autonomy.screen(gateAvailable: true, autonomyAvailable: true) == .autonomy)
+        #expect(GateRoute.autonomy.screen(gateAvailable: true, autonomyAvailable: false) == .nothing)
+        #expect(GateRoute.autonomy.screen(gateAvailable: nil, autonomyAvailable: nil) == .loading)
+    }
+}
+
+/// A link that arrives behind another sheet is kept, not dropped: the sheet on top asks `AppStore` which route is set.
+@Suite(.serialized) @MainActor
+struct LinkBehindSheetTests {
+    @Test func aLinkWaitsWhileSetupOrAnotherSheetIsUp() {
+        let app = AppStore(defaults: UserDefaults(suiteName: "LinkBehindSheetTests-\(UUID().uuidString)")!)
+        app.showWelcome = false
+        app.setupDismissed = false          // Setup is showing
+        app.open(URL(string: "june://settings/autonomy")!)
+        #expect(app.gateRoute == .autonomy)
+        app.setupDismissed = true           // Setup closes: the route is still there for the next sheet
+        #expect(app.gateRoute == .autonomy)
+        // A sheet that was already up (Activity) is closed by the link, and the route is the one that shows.
+        app.activityRoute = true
+        app.open(URL(string: "june://gate")!)
+        #expect(app.gateRoute == .gate && !app.activityRoute)
+    }
 }

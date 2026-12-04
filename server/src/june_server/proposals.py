@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from . import clock, intents
+from . import clock, intents, taint
 from .errors import ApiError, not_found
 from .intents import Parts
 from .models import Action, ApprovedBy, Card, Draft, DraftPatch, DraftSaved, Money, Proposal, ProposalDetail, ProposalEdit
@@ -47,9 +47,10 @@ MOST_DRAFTS = 50  # June's drafts kept on a real server, the oldest going first:
 DRAFT_CARD = "card_draft_"  # a draft's card on Today is DRAFT_CARD + its id
 
 
-def draft_card(draft: Draft) -> Card:
-    """The card on Today that opens a draft June wrote ("See the draft"). The body of a card with a ``draft`` action is the draft."""
-    who = ", ".join(draft.to or [])
+def draft_card(draft: Draft, to: list[str] | None = None) -> Card:
+    """The card on Today that opens a draft June wrote ("See the draft"). The body of a card with a ``draft`` action is the draft.
+    ``to`` is who it says the draft is to (``Drafts.shown_to``): the draft's own words when it is left out."""
+    who = ", ".join((draft.to or []) if to is None else to)
     return Card(
         id=f"{DRAFT_CARD}{draft.id}", kind="other", tag="Draft", pebble="mist",
         title=(f"Draft {draft.kind}" + (f" to {who}" if who else ""))[:100], body=draft.text[:600],
@@ -61,6 +62,7 @@ MOST_OF_ONE_THING = 20
 LIFETIME = dt.timedelta(hours=24)  # how long a proposal can wait, at most
 LIFETIME_WITH_COST = dt.timedelta(hours=1)  # and one that spends money
 KEEP_DAYS = 7  # days of approved amounts kept; only today's count against the cap
+REMOVED = "The phone that approved this was removed before it started, so nothing ran."
 NOT_DECIDED = "June restarted before this was decided. Ask again."
 NOT_FINISHED = "June restarted while this was running. It may or may not have happened. Check before you try again."
 CHANGED = "Not done: what it would do changed after you approved it. Ask again to see the new version."
@@ -80,6 +82,8 @@ class Approver:
 
 
 class Proposals:
+    device_here: Callable[[str], bool] | None = None  # whether the device that approved is still paired (set by the app)
+
     def __init__(
         self, delay: float, on_change: Callable[[Proposal], None] | None = None, path: Path | None = None,
     ) -> None:
@@ -93,7 +97,8 @@ class Proposals:
         # Proposals that do something real: the action runs on approval and says (ok, result).
         self._actions: dict[str, Callable[[], Awaitable[tuple[bool, str]]]] = {}
         self._each: dict[str, Decimal] = {}  # the price of one, where a quantity can change
-        self._approved: list[tuple[dt.date, Decimal]] = []
+        self._approved: list[tuple[dt.date, Decimal, str]] = []  # (day, cost, the proposal it came from; "" if kept without one)
+        self._spending: set[str] = set()  # approved purchases that came to the step that can move money: their cost stays counted
         self._jobs: set[asyncio.Task] = set()
         self._linked: dict[str, str] = {}  # proposal id -> the Desk task awaiting it, for proposals whose intent doesn't name one (a browser step)
         self._parts: dict[str, Parts] = {}  # how to write each proposal's content again (not kept: it is code)
@@ -102,6 +107,10 @@ class Proposals:
         self._nonces: dict[str, None] = {}  # nonces of signatures already accepted, oldest first
         self._on_deny: dict[str, Callable[[], None]] = {}
         self._on_changed: dict[str, Callable[[], None]] = {}
+        # Told of each first answer once it is saved: (proposal, "approved" or "denied", who answered). The gate's log.
+        self.on_decided: Callable[[Proposal, str, ApprovedBy | None], None] | None = None
+        self.ended_by_restart: list[str] = []  # ids a restart just ended (waiting -> expired, approved -> failed), for the state to say so
+        self._acked: set[str] = set()  # restart notes the owner has closed on Today
         if path is not None:
             self._load()
 
@@ -139,11 +148,13 @@ class Proposals:
                 self._approvals[proposal.id] = entry["approval"]
             if each is not None:
                 self._each[proposal.id] = each
+        acked = saved.get("acked", [])
+        self._acked = {item for item in acked if isinstance(item, str)} if isinstance(acked, list) else set()
         nonces = saved.get("nonces", [])
         self._nonces = {nonce: None for nonce in nonces if isinstance(nonce, str)} if isinstance(nonces, list) else {}
         for day in days:
             try:
-                self._approved.append((dt.date.fromisoformat(day[0]), Decimal(day[1])))
+                self._approved.append((dt.date.fromisoformat(day[0]), Decimal(day[1]), day[2] if len(day) > 2 and isinstance(day[2], str) else ""))
             except (ValueError, TypeError, IndexError, KeyError, InvalidOperation):
                 skipped += 1
         if skipped:
@@ -164,6 +175,7 @@ class Proposals:
                 proposal.result = NOT_FINISHED
             else:
                 continue
+            self.ended_by_restart.append(proposal.id)
             found = True
         return found
 
@@ -176,7 +188,7 @@ class Proposals:
 
     def _write(self) -> bool:
         first = clock.today() - dt.timedelta(days=KEEP_DAYS)
-        self._approved = [(day, amount) for day, amount in self._approved if day >= first]
+        self._approved = [entry for entry in self._approved if entry[0] >= first]
         saved = {
             "proposals": [
                 {
@@ -189,8 +201,9 @@ class Proposals:
                 }
                 for proposal in self._items.values()
             ],
-            "approved": [[day.isoformat(), str(amount)] for day, amount in self._approved],
+            "approved": [[day.isoformat(), str(amount), proposal_id] for day, amount, proposal_id in self._approved],
             "nonces": list(self._nonces),
+            "acked": sorted(self._acked & set(self._items)),
         }
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -216,16 +229,21 @@ class Proposals:
         intent: Parts | None = None,
         on_deny: Callable[[], None] | None = None,
         on_changed: Callable[[], None] | None = None,
+        read_outside: bool = False,
     ) -> Proposal:
         """Keep a proposal. ``resume`` is a small JSON dict naming what could rebuild the action after a restart (saved, not used yet).
 
         ``intent`` says what the action is, for the intent the phone signs (``intents.parts``). Without it the
         proposal's own title, details and cost are its content. ``on_deny`` runs when the owner says no; ``on_changed`` when
-        the approved action can't run because what it would do changed."""
+        the approved action can't run because what it would do changed. ``read_outside`` is the gate's taint for the turn
+        that raised it (``Decision.tainted``): the proposal says so, and its tier is ``auth`` (``intents.tier_for``)."""
+        if read_outside:
+            proposal.read_outside = True
         # Nothing waits for ever: a day at most, an hour if it spends money.
         latest = clock.now() + (LIFETIME_WITH_COST if proposal.cost else LIFETIME)
         if proposal.expires_at is None or proposal.expires_at > latest:
             proposal.expires_at = latest
+        self._mark_notes(proposal)
         made = intent or intents.from_proposal(proposal)
         self._parts[proposal.id] = made
         self._sign_up(proposal)
@@ -264,6 +282,25 @@ class Proposals:
             raise not_found("Content")
         return found
 
+    @staticmethod
+    def _mark_notes(proposal: Proposal) -> None:
+        """A card raised in a turn where notes from outside came up by themselves (issue 534): it says so when they were
+        all the outside text the turn had (``outside_note``: approved in the app, never from a notification), and each
+        value it would act on that is in such a note and not in the owner's words says where it came from
+        (``from_note``). What a card shows is its own; only these two marks are added, outside what the phone signs."""
+        turn = taint.RECALLED.get()
+        if not turn or not turn.get("notes"):
+            return
+        kind = taint.note_of(turn)
+        if kind:
+            # Its only outside text was a note that came up by itself: outside_note says so, with its own line, and its
+            # tier goes by what the action is (``intents.tier_for``); read_outside is for a task that read outside text.
+            proposal.outside_note = proposal.outside_note or kind
+            proposal.read_outside = None
+        said = str(turn.get("owner_said", turn.get("asked", "")) or "")
+        for detail in proposal.details:
+            detail.from_note = detail.from_note or taint.from_note(detail.value, turn["notes"], said)
+
     def always_signed(self, proposal_id: str) -> bool:
         """Whether every approval of this proposal must be signed, from any device (an outside app's sign-in)."""
         made = self._parts.get(proposal_id)
@@ -283,6 +320,16 @@ class Proposals:
     def waiting_for_task(self, task_id: str) -> list[Proposal]:
         """The proposals still waiting that this Desk task asked for or waits on."""
         return [p for p in self.all("waiting") if task_id in (self.task_of(p.id), self._linked.get(p.id))]
+
+    def unfinished_by_restart(self) -> list[Proposal]:
+        """Approved, then cut off by a restart, and not yet closed on Today: what may or may not have happened."""
+        return [p for p in self.all("failed") if p.result == NOT_FINISHED and p.id not in self._acked]
+
+    def acknowledge(self, proposal_id: str) -> None:
+        """The owner has read the restart note: its card on Today goes."""
+        with self._lock:
+            self._acked.add(proposal_id)
+        self._save()
 
     def approval(self, proposal_id: str) -> dict | None:
         """The approval as saved: the device, the key, the signature and the grant."""
@@ -324,7 +371,28 @@ class Proposals:
     def spent_today(self) -> Decimal:
         """What today's approvals add up to."""
         today = clock.today()
-        return sum((amount for day, amount in self._approved if day == today), Decimal(0))
+        return sum((amount for day, amount, _ in tuple(self._approved) if day == today), Decimal(0))  # a snapshot: a give-back may come meanwhile
+
+    def spending(self, proposal_id: str) -> None:
+        """An approved purchase has come to the step that can move money (the order button, or the real card going into
+        the page). From here its cost stays counted toward the day whatever happens, since no one can say that nothing
+        was paid."""
+        self._spending.add(proposal_id)
+
+    def not_spent(self, proposal_id: str) -> bool:
+        """An approved purchase ended before that step, so no money moved: its cost goes back out of today's total, and the
+        same purchase can be asked for again. Does nothing once ``spending`` was said, or for a proposal that isn't running.
+        What can't be told (a restart in the middle, an action that failed in a way that may have paid) stays counted."""
+        with self._lock:
+            proposal = self._items.get(proposal_id)
+            if proposal is None or proposal.status != "approved" or proposal_id in self._spending:
+                return False
+            counted = next((entry for entry in self._approved if entry[2] == proposal_id), None)
+            if counted is None:
+                return False
+            self._approved.remove(counted)
+        self._save()  # if that can't be written the file is behind and counts it again after a restart: the strict side
+        return True
 
     # --- changing a detail before you decide ---
 
@@ -415,7 +483,7 @@ class Proposals:
                             self._nonces.pop(next(iter(self._nonces)))
                 if proposal.cost:
                     try:
-                        was_cost = (clock.today(), Decimal(proposal.cost.amount))
+                        was_cost = (clock.today(), Decimal(proposal.cost.amount), proposal.id)
                         self._approved.append(was_cost)
                     except InvalidOperation:  # pragma: no cover - costs are written by the server
                         pass
@@ -429,6 +497,7 @@ class Proposals:
                     if was_cost is not None:
                         self._approved.remove(was_cost)
                     raise ApiError(503, "unavailable", "June couldn't save your answer. Try again.")
+        self._answered(proposal, denied, by)
         if denied:
             self._changed(proposal)
             self._said_no(proposal.id)
@@ -443,6 +512,19 @@ class Proposals:
         self._jobs.add(job)
         job.add_done_callback(self._jobs.discard)
         return proposal
+
+    def _answered(self, proposal: Proposal, denied: bool, by: Approver | None) -> None:
+        """Tell ``on_decided`` of a first answer, before what was approved starts. It never stops the answer. A no is
+        unsigned: it names the device that said it, with no key."""
+        if self.on_decided is None:
+            return
+        who = proposal.approved_by
+        if denied and by is not None and (by.device_id or by.name):
+            who = ApprovedBy(device_id=by.device_id, name=by.name, signed_with="none", at=clock.now())
+        try:
+            self.on_decided(proposal, "denied" if denied else "approved", who)
+        except Exception as problem:  # the answer stands; only its line in the log is missing
+            log.warning("After an answer, couldn't write it down: %s", type(problem).__name__)
 
     def _said_no(self, proposal_id: str, changed: bool = False) -> None:
         """Run what follows a no: ``on_deny`` when the owner said no, ``on_changed`` when it can't run as approved."""
@@ -468,8 +550,16 @@ class Proposals:
         return intents.digest(now) == proposal.intent.digest
 
     async def _do(self, proposal: Proposal) -> None:
+        by = proposal.approved_by.device_id if proposal.approved_by else None
+        if by and self.device_here is not None and not await asyncio.to_thread(self.device_here, by):
+            proposal.status = "failed"  # the phone that said yes was removed before this started: nothing runs
+            proposal.result = REMOVED
+            self._changed(proposal)
+            self._said_no(proposal.id, changed=True)
+            return
         if not await asyncio.to_thread(self._still_signed, proposal):  # reading files: not on the event loop
             # A script edited after you approved it, a cart whose total changed: nothing runs.
+            self.not_spent(proposal.id)  # and so nothing was paid
             proposal.status = "failed"
             proposal.result = CHANGED
             self._changed(proposal)
@@ -481,6 +571,7 @@ class Proposals:
                 ok, result = await action()
             except Exception as problem:  # the card says what went wrong instead of hanging
                 ok, result = False, f"Couldn't do it: {problem}"
+            self._spending.discard(proposal.id)
             proposal.status = "done" if ok else "failed"
             proposal.result = result
             self._changed(proposal)
@@ -521,6 +612,10 @@ class Drafts:
         # Whether sending mail is switched on (Autonomy ``send_mail``). Off, an email can't be sent at all (``409 switched_off``).
         self.mail_on: Callable[[], bool] = mail_on or (lambda: True)
         self._copies: dict[str, dict] = {}  # draft id -> where its copy in the owner's Drafts folder is (inbox/drafts_folder.py)
+        # draft id -> the mail it answers: the Message-ID of the thread's root, and the address June found for each name in ``to``.
+        # Kept apart from the draft, which the app shows with the names June used.
+        self._replies: dict[str, dict] = {}
+        self._saving: dict[str, str] = {}  # draft id -> the card that asks to save it in the owner's Drafts folder (not kept: a card waits only until a restart)
         self.sends = sends  # False on a real server for now: nothing delivers mail or texts yet, so an approval says so
         self._items = {draft.id: draft for draft in drafts}
         self._originals = {draft.id: draft.text for draft in drafts}
@@ -540,6 +635,8 @@ class Drafts:
             self._mine = {i for i in saved.get("mine", []) if isinstance(i, str)}
             copies = saved.get("copies", {})
             self._copies = {i: c for i, c in copies.items() if isinstance(i, str) and isinstance(c, dict)} if isinstance(copies, dict) else {}
+            replies = saved.get("replies", {})
+            self._replies = {i: r for i, r in replies.items() if isinstance(i, str) and isinstance(r, dict)} if isinstance(replies, dict) else {}
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return  # nothing kept yet, or unreadable: no drafts
         skipped = 0
@@ -569,6 +666,7 @@ class Drafts:
                             "originals": {i: self._originals[i] for i in self._items if i in self._originals},
                             "mine": sorted(self._mine & set(self._items)),
                             "copies": {i: c for i, c in self._copies.items() if i in self._items},
+                            "replies": {i: r for i, r in self._replies.items() if i in self._items},
                         }
                     )
                 )
@@ -579,9 +677,38 @@ class Drafts:
     def all(self) -> list[Draft]:
         return list(self._items.values())
 
+    def yours(self, draft_id: str) -> bool:
+        """You edited or opened this draft, or it is being sent (or was): it is yours now, not June's to put away."""
+        return draft_id in self._mine or draft_id in self._sending
+
     def _kept(self, draft_id: str) -> bool:
-        """A draft that must stay: you edited or opened it, or it is being sent (or was)."""
-        return draft_id in self._mine or draft_id in self._sending or draft_id in self._copies  # a copy in the mailbox keeps its undo
+        """A draft that must stay: yours, or with a copy in the mailbox (that copy keeps its undo)."""
+        return self.yours(draft_id) or draft_id in self._copies
+
+    def offer_save(self, draft_id: str, proposal_id: str) -> None:
+        """This card asks to save the draft in the owner's Drafts folder. An edit of the draft, a save by hand or taking the draft
+        away withdraws it (``settle_save``), so what they say yes to is what is filed."""
+        self._saving[draft_id] = proposal_id
+
+    def saving(self, draft_id: str) -> str | None:
+        """The card that asks to save this draft in the Drafts folder, while it is still waiting."""
+        card = self._saving.get(draft_id)
+        if card is None:
+            return None
+        try:
+            if self._proposals.get(card).status == "waiting":
+                return card
+        except ApiError:
+            pass
+        self._saving.pop(draft_id, None)
+        return None
+
+    def settle_save(self, draft_id: str) -> None:
+        """Withdraw the card that asks to save this draft, if one waits: it was saved another way, or what it showed changed."""
+        card = self.saving(draft_id)
+        self._saving.pop(draft_id, None)
+        if card is not None:
+            self._proposals.expire(card)
 
     def create(self, kind: str, to: list[str] | None, subject: str | None, text: str) -> Draft:
         """A new draft, written by June. It is only a draft: sending it is ``send``, which needs your approval."""
@@ -590,7 +717,7 @@ class Drafts:
         )
         self._items[draft.id] = draft
         self._originals[draft.id] = text  # what you change in it is measured against this
-        loose = [i for i in self._items if not self._kept(i)]  # oldest first
+        loose = [i for i in self._items if not self._kept(i) and self.saving(i) is None]  # oldest first: not one a card waits to save
         for oldest in loose[: max(len(loose) - MOST_DRAFTS, 0)]:
             self._items.pop(oldest)
             self._originals.pop(oldest, None)
@@ -615,6 +742,7 @@ class Drafts:
             raise ApiError(409, "conflict", "This draft is yours now")
         self._items.pop(draft_id)
         self._originals.pop(draft_id, None)
+        self.settle_save(draft_id)
         self._save()
         if self._on_evicted:
             self._on_evicted(draft_id)
@@ -626,6 +754,30 @@ class Drafts:
             self._mine.add(draft_id)
             self._save()
         return draft
+
+    def answers(self, draft_id: str, thread: str | None, addresses: dict[str, str]) -> None:
+        """This draft answers the mail thread whose root has this Message-ID, and each name in ``addresses`` is that address
+        (the address alone: a name on a mail is its sender's own claim). Nothing about the draft that the app shows changes."""
+        self.get(draft_id)
+        if thread or addresses:
+            self._replies[draft_id] = {"thread": thread or "", "addresses": dict(addresses)}
+        else:
+            self._replies.pop(draft_id, None)
+        self._save()
+
+    def shown_to(self, draft: Draft) -> list[str]:
+        """Who the draft is to, as the owner should see it: the address June found in the mail thread for a name, since the name
+        is whatever its sender wrote, and the recipient's own words for the rest."""
+        found = (self._replies.get(draft.id) or {}).get("addresses") or {}
+        return [found.get(recipient, recipient) for recipient in draft.to or []]
+
+    def card(self, draft: Draft) -> Card:
+        """The card on Today for this draft, with who it is to as ``shown_to`` says."""
+        return draft_card(draft, self.shown_to(draft))
+
+    def reply_of(self, draft_id: str) -> dict | None:
+        """What this draft answers (``thread``, ``addresses``), or None."""
+        return self._replies.get(draft_id)
 
     def copy_of(self, draft_id: str) -> dict | None:
         """Where this draft's copy in the owner's Drafts folder is (``account``, ``folder``, ``message_id``), or None."""
@@ -678,10 +830,11 @@ class Drafts:
         if patch.to is not None:
             draft.to = patch.to or None
         draft.updated_at = clock.now()
-        # A proposal to send the old words must not send the new ones unseen.
+        # A proposal to send the old words must not send the new ones unseen, nor a card to save them in the Drafts folder.
         waiting = self._sending.pop(draft_id, None)
         if waiting:
             self._proposals.expire(waiting)
+        self.settle_save(draft_id)
         self._save()
         return draft
 

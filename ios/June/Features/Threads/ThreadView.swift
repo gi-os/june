@@ -65,9 +65,13 @@ struct ThreadView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        Text(ThreadText.fromLine(current))
-                            .font(.footnote).foregroundStyle(Color.ink3)
-                            .accessibilityIdentifier("threadFrom")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(ThreadText.fromCaption(current)).font(.footnote.weight(.semibold))
+                            if let text = ThreadText.fromText(current) { Text(text).font(.footnote) }
+                        }
+                        .foregroundStyle(Color.ink3)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("threadFrom")
                         if chat.hasEarlier {
                             Button {
                                 // Stay where you were: the older messages go above, and the view must not jump down.
@@ -220,10 +224,14 @@ struct ThreadView: View {
 
 /// Words for threads, kept apart so they can be tested.
 enum ThreadText {
-    /// "About a message: Last Tuesday. SSH was off", "About a card: …".
-    static func fromLine(_ thread: ChatThread) -> String {
-        let what = thread.from.kind == .card ? "card" : "message"
-        guard let title = thread.from.title, !title.isEmpty else { return "About a \(what)" }
-        return "About a \(what): \(title)"
+    /// The caption over what a thread started from: "From a message" or "From a card".
+    static func fromCaption(_ thread: ChatThread) -> String {
+        "From a \(thread.from.kind == .card ? "card" : "message")"
+    }
+
+    /// What it started from ("Last Tuesday. SSH was off"), for its own line under the caption. Nil when it has no text.
+    static func fromText(_ thread: ChatThread) -> String? {
+        guard let title = thread.from.title, !title.isEmpty else { return nil }
+        return title
     }
 }

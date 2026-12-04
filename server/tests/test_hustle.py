@@ -12,7 +12,7 @@ import pytest
 from fake_anthropic import fake_claude  # noqa: F401 (fixture)
 from fake_anthropic import tool_call as claude_tool
 from fake_model_server import tool_call
-from helpers import until
+from helpers import set_privacy, until
 from june_server import brain, capabilities, hustle
 from june_server.config import GpuSettings, McpServerSettings, McpSettings
 from june_server.privacy import PrivacyStore
@@ -52,7 +52,7 @@ def june(client):
 
 
 def cloud(client, setting):
-    assert client.patch("/v1/settings/privacy", json={"cloud": setting}).status_code == 200
+    set_privacy(client, {"cloud": setting})
 
 
 def done(events):
@@ -83,7 +83,7 @@ def test_what_i_can_do_is_offered_and_answers_from_live_state(home, fake_model):
     assert "run at once: " in text and "cat" in text and "an approval card" in text
     assert f"the GPU box: {fake_model.url}" in text  # the model at home may know the address
     assert "folders: june/" in text
-    assert "never sent to the cloud: mail, messages, health, money, location, and recordings" in text  # mail is in the default now (autonomy and budgets)
+    assert "never sent to the cloud: mail, messages, meetings, health, money, location, and recordings" in text  # mail is in the default now (autonomy and budgets)
     assert "Tool servers:\n- none set up" in text
 
 
@@ -328,6 +328,39 @@ def test_a_ramble_is_split_into_its_asks_and_gets_more_rounds():
         assert brain.several_asks(plain) == [] and brain.rounds_for(plain) == brain.MOST_TOOL_ROUNDS
 
 
+@pytest.mark.parametrize(
+    "message, asks",
+    [
+        ("Add milk to my list, tell me what day it is, and remember that I like tea.", 3),
+        ("Add milk to my list. Tell me what day it is. Remember that I like tea.", 3),
+        ("Can you add milk to my list and also tell me what day it is and also remember I like tea", 3),
+        ("add milk to my list and tell me the date and remind me to call mum", 3),
+        ("ok so three things: 1) check my calendar for tomorrow 2) email Sam the slides 3) order more coffee", 3),
+        ("1. check my calendar 2. email Sam the slides 3. order more coffee", 3),
+        ("Could you check the router logs, find out why the wifi drops, restart the mac mini if needed, and tell me when "
+         "it's done?", 4),
+    ],
+    ids=["commas", "sentences", "also", "plain and", "numbers with )", "numbers with .", "comma list"],
+)
+def test_three_asks_in_everyday_wordings_get_the_list_and_the_rounds(message, asks):
+    assert len(brain.several_asks(message)) == asks
+    assert brain.rounds_for(message) == brain.MOST_TOOL_ROUNDS + 2 * (asks - 1)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Add milk, eggs and bread to my list",
+        "check the disk and memory",
+        "I like tea, and coffee, and cake",
+        "Add milk, eggs, bread and butter to my list, please",
+        "is the media server ok and is the wifi fine",
+    ],
+)
+def test_a_list_of_things_inside_one_ask_is_not_split(message):
+    assert brain.several_asks(message) == [] and brain.rounds_for(message) == brain.MOST_TOOL_ROUNDS
+
+
 def test_the_prompt_says_work_the_problem_and_lists_a_ramble():
     today = dt.date(2026, 12, 1)
     plain = brain.system_prompt("", today, [], message="check the disk", skills=[])
@@ -425,6 +458,31 @@ def test_an_answer_with_nothing_looked_up_is_asked_for_again_once(home, fake_mod
     assert "555" not in reply["text"] and "don't have" in reply["text"]
 
 
+def deltas(events):
+    return "".join(data["text"] for name, data in events if name == "delta")
+
+
+def test_the_first_answer_that_is_sent_back_never_reaches_the_stream(home, fake_model):
+    fake_model.replies += [
+        "the landlord's number is 555 0100, call after nine.",
+        looked_up(query="landlord"),
+        "don't have the landlord's number in your notes, I looked. where would it be?",
+    ]
+    events = send(home, text="what's my landlord's number?", agent="local")
+    streamed = deltas(events)
+    assert "555" not in streamed and "don't have" in streamed  # the owner never watches a wrong answer typed
+    assert "555" not in done(events)["text"]
+
+
+def test_an_answer_that_is_not_sent_back_still_streams_as_it_is_written(home, fake_model):
+    fake_model.replies += ["the router restarts at 4 every night.", "the router restarts at 4 every night, I'm sure."]
+    events = send(home, text="when does the router restart?", agent="local")
+    assert "router restarts" in deltas(events)  # the second answer is the one sent on, once the asking again is over
+    fake_model.replies += ["doing well, thanks for asking."]
+    plain = send(home, text="how are you?", agent="local")
+    assert deltas(plain) == "doing well, thanks for asking."
+
+
 def test_it_asks_only_once(home, fake_model):
     fake_model.replies += ["the router restarts at 4 every night.", "the router restarts at 4 every night, I'm sure."]
     reply = done(send(home, text="when does the router restart?", agent="local"))
@@ -504,8 +562,10 @@ def test_an_ask_on_its_own_line_after_btw_still_counts(message):
     [
         "1" * 200_000, "[a](" * 50_000, " " * 200_000, "1," * 100_000, "and also " * 20_000,
         "[a](x(" * 33_000, "https://a.example/" + "(a" * 100_000, "\n  " * 66_000,
+        ", and " * 50_000, " and " * 100_000, "1) " * 70_000, "1) " + " " * 200_000 + "2)", ", then add" * 20_000,
     ],
-    ids=["digits", "links", "spaces", "commas", "asks", "parentheses", "bare parentheses", "indents"],
+    ids=["digits", "links", "spaces", "commas", "asks", "parentheses", "bare parentheses", "indents",
+         "comma and", "and", "numbers", "number then spaces", "comma then verb"],
 )
 def test_a_long_message_never_holds_up_the_server(long):
     """The checks run on the event loop: each reads a long message once (before, a run of digits or spaces was
@@ -747,3 +807,16 @@ def test_a_card_opened_by_a_read_keeps_the_turn_at_home(home, fake_model, fake_c
     reply = done(send(home, text="which branches are there?", agent="auto"))
     assert reply["where"] == "local" and fake_claude.calls == []
     assert len(reply["proposals"]) == 1  # one card, not a second one from Claude
+
+
+def test_what_i_can_do_says_when_the_log_cannot_be_written(home):
+    state = june(home)
+    sentinel = state.gate.sentinel
+    sentinel.check_now("file.write", "a.txt")  # the log has a line
+    sentinel.audit_path.chmod(0o400)
+    try:
+        sentinel.check_now("file.write", "b.txt")  # the refused write is what shows it
+        text = capabilities.summary(state, {"brain": state.local_brain}, [])
+        assert "- stopped: June can't write her log, so she does nothing but read until it is fixed" in text
+    finally:
+        sentinel.audit_path.chmod(0o600)

@@ -25,6 +25,7 @@ import shutil
 import ssl
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -68,22 +69,68 @@ notes = [{"key": "example-1", "text": "An example is due 2026-12-04.", "priority
 print(json.dumps({"notes": notes, "items": items, "cache": cache}))
 '''
 
-TOOLS = '''"""Tools June may call, as an MCP server over standard input and output."""
+TOOLS = """\"\"\"Tools June may call: a small MCP server over standard input and output, with the standard library only.
 
-from mcp.server.mcpserver import MCPServer
+The workroom has Python and its standard library and nothing else, so this needs no package. Each line on standard
+input is one JSON-RPC message, and each answer is one line on standard output. To add a tool, write a function, put
+it in TOOLS with what its arguments look like (a JSON schema), and list it in app.toml's [[tools.tool]].
+\"\"\"
 
-server = MCPServer("NAME")
+import json
+import sys
 
 
-@server.tool()
 def say_hello(name: str) -> str:
-    """Say hello to someone by name."""
+    \"\"\"Say hello to someone by name.\"\"\"
     return f"Hello, {name}"
 
 
+TOOLS = {
+    "say_hello": (say_hello, {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}),
+}
+
+
+def answer(message: dict) -> dict | None:
+    \"\"\"The reply to one message, or None for a notification (it has no id).\"\"\"
+    if "id" not in message:
+        return None
+    method, params = message.get("method"), message.get("params") or {}
+    if method == "initialize":
+        result = {
+            "protocolVersion": params.get("protocolVersion", "2025-06-18"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "NAME", "version": "0.1.0"},
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": [
+            {"name": name, "description": (function.__doc__ or "").strip(), "inputSchema": schema}
+            for name, (function, schema) in TOOLS.items()
+        ]}
+    elif method == "tools/call" and params.get("name") in TOOLS:
+        function, _ = TOOLS[params["name"]]
+        try:
+            text, failed = str(function(**(params.get("arguments") or {}))), False
+        except Exception as problem:  # the tool failed: say so, and keep serving
+            text, failed = f"{type(problem).__name__}: {problem}", True
+        result = {"content": [{"type": "text", "text": text}], "isError": failed}
+    else:
+        return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": f"No such method or tool: {method}"}}
+    return {"jsonrpc": "2.0", "id": message["id"], "result": result}
+
+
+def main() -> None:
+    for line in sys.stdin:
+        if line.strip():
+            reply = answer(json.loads(line))
+            if reply is not None:
+                print(json.dumps(reply), flush=True)
+
+
 if __name__ == "__main__":
-    server.run("stdio")
-'''
+    main()
+"""
 
 
 def manifest_for(app_id: str, name: str, *, view: bool, tools: bool, background: bool) -> str:
@@ -186,6 +233,15 @@ def _backend():
     return Fake(Path(tempfile.mkdtemp(prefix="june-app-room-"))), False
 
 
+def _workroom_here() -> bool:
+    """Whether this machine has a workroom to test a package in (``_backend``): not with the switch off, or no back end."""
+    backend, fenced = _backend()
+    root = getattr(backend, "root", None)
+    if not fenced and root:
+        shutil.rmtree(root, ignore_errors=True)  # the stand-in's scratch folder
+    return fenced
+
+
 async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | None = None, action: str | None = None,
                   values: dict | None = None, say: Callable[[str], None] = print, backend=None, now=None, catalog: bool = False,
                   here: bool = False) -> dict:  # fmt: skip
@@ -268,6 +324,8 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
             if not runs:
                 raise SystemExit("june app: the background part didn't run to the end.")
             out = {"runs": runs}
+        elif part == "tools":  # start the tools program and list its tools, as an install does first
+            out = {"tools": sorted(t.name for t in await runtime.list_tools(record, m))}
         elif part == "tool":
             listed = {t.name: t for t in await runtime.list_tools(record, m)}
             if tool not in listed:
@@ -279,13 +337,13 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
             sent, failed = await gate.do(decision, hands.app_call(runtime, record, m, record.accounts[0].id if record.accounts else "", spec, arguments or {}))
             out = {"result": sent, "failed": failed}
         else:
-            raise SystemExit(f"june app: {part} isn't a part (view, background or tool NAME)")
+            raise SystemExit(f"june app: {part} isn't a part (view, background, tools or tool NAME)")
         out["requests"] = [list(seen) for seen in site.seen]
         log_file = packages.store.folder(record.install_id) / "runs.jsonl"
         out["log"] = [json.loads(line) for line in log_file.read_text().splitlines()] if log_file.is_file() else []
         return out
-    except RunFailed as problem:
-        raise SystemExit(f"june app: {problem}") from None
+    except RunFailed as problem:  # the maker's own check: what their program said is theirs to see
+        raise SystemExit(f"june app: {problem}" + (f": {problem.said}" if problem.said else "")) from None
     finally:
         await runtime.stop()
         shutil.rmtree(scratch, ignore_errors=True)
@@ -321,8 +379,14 @@ def check(folder: Path, *, catalog: bool = False, run: bool = True, here: bool =
             problems.append(f"{tool.name} says it reads, but its name says it changes things: June treats it as a change")
         if classify(tool, tool.name) == "send" and not tool.sends_as_you:
             problems.append(f"{tool.name} sounds like it sends in their name: set sends_as_you = true")
+    unrun = False
     if run:
-        for part in [p for p in ("view", "background") if p in m.parts]:
+        wanted = [p for p in ("view", "background") if p in m.parts]
+        if (wanted or m.tools_run) and not here and not _workroom_here():
+            # Not a problem with the package: this machine has nowhere to run it fenced. Said first, with what to do.
+            say("No workroom on this machine, so the sample run was skipped. To run it as a plain program here, add --run-here (only for code you trust).")
+            wanted, unrun = [], True
+        for part in wanted:
             try:
                 out = asyncio.run(dry_run(folder, part, say=say, catalog=catalog, here=here))
                 say(f"✓ {part} ran on the samples")
@@ -331,6 +395,14 @@ def check(folder: Path, *, catalog: bool = False, run: bool = True, here: bool =
                     problems.append(f"the {part} asked {method} {host}{path} and got {status}")
             except SystemExit as stopped:
                 problems.append(f"the {part} didn't run on the samples: {str(stopped.code).removeprefix('june app: ')}")
+        if m.tools_run and not unrun:  # an install starts the tools program and lists its tools first: so does the check
+            try:
+                listed = asyncio.run(dry_run(folder, "tools", say=say, catalog=catalog, here=here))["tools"]
+                say(f"✓ tools started and listed {', '.join(listed) or 'none'}")
+                if missing := [tool.name for tool in m.tools if tool.name not in listed]:
+                    problems.append(f"its tools program doesn't have {', '.join(missing)}, which app.toml lists")
+            except SystemExit as stopped:
+                problems.append(f"the tools didn't start: {str(stopped.code).removeprefix('june app: ')}")
     for problem in problems:
         say(f"✗ {problem}")
     say("")
@@ -338,7 +410,7 @@ def check(folder: Path, *, catalog: bool = False, run: bool = True, here: bool =
     if problems:
         say(f"{len(problems)} to fix.")
         return 1
-    say(f"Clean. Digest {package.digest}")
+    say(f"Clean{', but not run here' if unrun else ''}. Digest {package.digest}")
     return 0
 
 
@@ -355,8 +427,28 @@ def _data_folder(args) -> Path:
     return data_folder(view) if view is not None else Path.cwd() / "data"
 
 
-def install(folder: Path, data: Path, say: Callable[[str], None] = print) -> int:
-    """Hand the package to the running June. She makes the install card; you approve it on the phone."""
+WAIT_FOR_JUNE = 12.0  # seconds the command waits to hear what the running server made of a package (it looks every 5)
+
+
+def _answer(inbox: Path, name: str, wait: float) -> str | None:
+    """What the running June made of a package left in her inbox: ``""`` when she took it (the install card is made), her
+    words when she refused it, None when she hasn't looked yet."""
+    deadline = time.monotonic() + wait
+    while True:
+        if not (inbox / name).exists():  # she moved it, so what she did with it is on disk: aside, or gone
+            refused = inbox / ".refused" / name / "refused.txt"
+            if refused.is_file():
+                return " ".join(refused.read_text(encoding="utf-8", errors="replace").split()) or "June couldn't install it"
+            return ""
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.25)
+
+
+def install(folder: Path, data: Path, say: Callable[[str], None] = print, wait: float = 0.0) -> int:
+    """Hand the package to the running June. She makes the install card; you approve it on the phone. With ``wait``, the
+    command waits that long to hear what she made of it, and says so plainly when she can't install it (no workroom here,
+    say): 1 then, and nothing to approve."""
     try:
         package = read(folder)
     except ManifestError as error:
@@ -368,8 +460,17 @@ def install(folder: Path, data: Path, say: Callable[[str], None] = print) -> int
     inbox = data / "packages" / ".inbox"
     handed = inbox / f".{package.manifest.id}-{secrets.token_hex(4)}"
     shutil.copytree(folder, handed / "package", ignore=shutil.ignore_patterns(".git", "__pycache__"))
-    handed.rename(inbox / handed.name.lstrip("."))  # in one step, so June never reads half of it
-    say(f"Sent {package.manifest.name} {package.manifest.version} to June ({package.digest[:19]}). Approve it on your phone.")
+    name = handed.name.lstrip(".")
+    handed.rename(inbox / name)  # in one step, so June never reads half of it
+    say(f"Sent {package.manifest.name} {package.manifest.version} to June ({package.digest[:19]}).")
+    answer = _answer(inbox, name, wait)
+    if answer is None:
+        say("June hasn't picked it up yet. Is the server running? She makes the install card as soon as she does.")
+    elif answer:
+        say(f"{answer.rstrip('.')}. It was not installed.")
+        return 1
+    else:
+        say("Approve it on your phone.")
     return 0
 
 
@@ -425,7 +526,7 @@ def run(argv: list[str], say: Callable[[str], None] = print) -> int:
     checked.add_argument("--run-here", action="store_true", help="with no workroom, run it as a plain program here (only code you trust)")
     ran = commands.add_parser("run", help="run one part on the samples")
     ran.add_argument("folder", type=Path)
-    ran.add_argument("part", nargs="?", default="view", choices=("view", "background", "tool"))
+    ran.add_argument("part", nargs="?", default="view", choices=("view", "background", "tools", "tool"))
     ran.add_argument("tool", nargs="?", default="")
     ran.add_argument("--args", default="{}", help="the tool's arguments, as JSON")
     ran.add_argument("--action", default=None)
@@ -467,7 +568,7 @@ def run(argv: list[str], say: Callable[[str], None] = print) -> int:
         say(json.dumps({key: value for key, value in out.items() if key != "log"}, indent=2, ensure_ascii=False))
         return 0
     if args.command == "install":
-        return install(args.folder, _data_folder(args), say)
+        return install(args.folder, _data_folder(args), say, wait=WAIT_FOR_JUNE)
     if args.command == "logs":
         return logs(args.install_id, _data_folder(args), args.part, say)
     if args.command == "catalog":

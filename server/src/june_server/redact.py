@@ -12,6 +12,7 @@ Use it:
 - ``scan(text)`` when you also want to know what was found (kinds and counts, never values);
 - ``redact_data(value)`` for nested dicts and lists (tool arguments, JSON);
 - ``install_log_redaction()`` once at start-up, so no log line carries a secret;
+- ``install_access_path_only()`` once at start-up, so an access line holds no query string;
 - ``fence(text, source)`` around outside text in a prompt, so it reads as data.
 
 It errs on the side of removing too much: a masked year or order number costs a little,
@@ -38,6 +39,7 @@ __all__ = [
     "Redaction",
     "contains_secret",
     "fence",
+    "install_access_path_only",
     "install_log_redaction",
     "redact",
     "redact_data",
@@ -116,7 +118,18 @@ _CODE = (
     r"(?=[A-Z0-9]{5,8}(?![\w-]))(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{5,8})(?![\w-])"
 )
 _AFTER_CUE = re.compile(rf"{_CUE}(?s:.{{0,80}}?)({_CODE})")
-_BEFORE_CUE = re.compile(rf"({_CODE})\s+(?i:(?:is|was|=)?\s*(?:your|the|an|a)\s+(?:[\w-]+\s+){{0,3}}?(?:code|pin|otp|passcode|password)\b)")
+_BEFORE_CUE = re.compile(rf"({_CODE})\s+(?i:(?:(?:is|was|=)\s*)?(?:your|the|an|a|my|our|their|his|her)\s+(?:[\w'’-]+\s+){{0,5}}?(?:code|pin|otp|passcode|password)\b)")
+# A plain "code" with the value a few words after it, in a question as well as a statement: "the locker code 7731", "the code for
+# the locker is 7731". Not when the word before says it is another kind of code (a postal code, an error code, a bar code),
+# not with a number, a sentence end or a line end in between, and not a bare year unless it is right by the word.
+_OTHER_CODES = (
+    "postal", "zip", "post", "area", "country", "dialing", "dial", "promo", "discount", "coupon", "tracking", "source", "product", "item", "colour",
+    "color", "error", "status", "response", "http", "exit", "return", "reason", "fault", "trouble", "diagnostic", "bar", "dress", "morse", "airport",
+    "iata", "icao", "language", "iso", "stock", "sku", "model", "part", "bios", "beep", "obd", "machine", "byte", "open", "the source",
+)
+_WORD_AFTER = re.compile(
+    "(?i)(?=code\\b)" + "".join(f"(?<!{label} )" for label in _OTHER_CODES) + rf"\bcode\b((?:[^\d.!?\n\[\]]|\.(?!\s|$)){{0,30}}?)({_CODE})"
+)
 # SMS that is tied to a site: an at sign, the site, then a # and the code.
 _WEB_OTP = re.compile(r"@[\w.-]+\.[A-Za-z]{2,}\s+#(\d{4,8})\b")
 _NOT_A_CODE = re.compile(r"^(?:19|20)\d{2}$")  # a bare year is far more often a year
@@ -124,11 +137,11 @@ _NOT_A_CODE = re.compile(r"^(?:19|20)\d{2}$")  # a bare year is far more often a
 
 def _otp_spans(text: str) -> list[_Span]:
     spans: list[_Span] = []
-    for pattern in (_AFTER_CUE, _BEFORE_CUE, _WEB_OTP):
+    for pattern in (_AFTER_CUE, _WORD_AFTER, _BEFORE_CUE, _WEB_OTP):
         for found in pattern.finditer(text):
             start, end = found.span(found.lastindex or 0)
             token = text[start:end]
-            if pattern is _AFTER_CUE and _NOT_A_CODE.match(token) and not _near_code_word(text, start):
+            if pattern in (_AFTER_CUE, _WORD_AFTER) and _NOT_A_CODE.match(token) and not _near_code_word(text, start):
                 continue
             spans.append(_Span(start, end, "otp"))
     return spans
@@ -304,6 +317,25 @@ _PASSWORD_WORDS = r"(?:password|passwd|pwd|passphrase|passcode|mot de passe|cont
 _PASSWORD = re.compile(
     rf"(?i)\b{_PASSWORD_WORDS}\b[ \t]*(?:is|was|=|:|-|—|→)[ \t]*(?:\"([^\"\n]{{3,80}})\"|'([^'\n]{{3,80}})'|`([^`\n]{{3,80}})`|([^\s\"'`<>]{{3,}}))"
 )
+# "password hunter2": the word and one token, nothing joining them. A word that is only ordinary talk about passwords ("password
+# manager", "password from the app") is left alone; anything else after the word is masked, and so is any token with a digit or a
+# symbol in it: a question can't be told apart by shape alone, and this would rather mask too much than too little.
+_A_MASK = re.compile(r"\[[a-z -]{3,30} removed\]")  # a mask already there: its own word "password" is not a password
+_PASSWORD_BARE = re.compile(rf"(?i)(?<!\[)\b(?:password|passwd|pwd|passphrase)s?\b[ \t]+([^\s\"'`<>]{{3,}})")
+_ABOUT_PASSWORDS = frozenset(
+    """
+    a about above across after again against all also always am an and any are as at back based be because been before being both box but by
+    can cannot change changed changes check checker cracker cracking could database did do does done during each either email emails entropy
+    even ever every expire expired expires expiration expiry field fields file files for forget forgot from generator get gets given go had has
+    hash hashes hashing have he her here hers him his hint hints how i if in input into is it its just keep keeps leak leaked leaks length less
+    like link links lock locked login logins lost make manager managers many may me might more most much must my need needed needs never new no nor
+    not now of often on once one only option options or other our out over own page pages policies policy prompt protected protection question
+    questions recovery requirement requirements reset resets resetting rotation rule rules safe same screen security set setting settings setup she
+    should so some spraying still storage strength such than that the their them then there these they this those through to too under until up
+    update updated updates us use used uses using vault very want wants was we were what when where which who why will with without would yet you
+    your yours
+    """.split()
+)
 # ``name = value`` where the name holds a secret word (api_key, client_secret, X-Auth-Token). Found run by run
 # (``_named_secrets``), not with one pattern: a pattern that looks for the word anywhere in a name tries every
 # start in a long run of name characters ("a.1a.1a.1…"), which is slow on purpose-made text.
@@ -315,7 +347,7 @@ _NAMED_VALUE = re.compile(r"[\"']?[ \t]*[:=][ \t]*[\"']?([^\s\"'<>,;)\]}]{8,})")
 _NOT_SECRET_VALUE = re.compile(r"(?i)^(?:true|false|none|null|nil|undefined|required|optional|hidden|empty|redacted|string|\$\{?\w+\}?|\$\(.*|<.*>|\*+|•+|x{3,}|\.{3,}|os\.environ.*|env\(.*|getenv.*)$")
 _BACKUP_CUE = re.compile(r"(?i)\b(?:backup|recovery) codes?\b")
 _BACKUP_CODE = re.compile(r"(?=[A-Za-z0-9-]*\d)[A-Za-z0-9]{4,10}(?:-[A-Za-z0-9]{3,10})?")
-_SEED_CUE = re.compile(r"(?i)\b(?:seed|recovery|secret recovery|mnemonic)(?: phrase| words)\b\s*[:\-—]?\s*")
+_SEED_CUE = re.compile(r"(?i)\b(?:seed|recovery|secret recovery|mnemonic)(?: phrase| words)\b\s*(?:(?:is|are|=)\b\s*)?[:\-—]?\s*")
 _SEED_WORDS = re.compile(r"(?:[a-z]{3,8}[ \t]+){11,23}[a-z]{3,8}\b")
 
 
@@ -350,8 +382,13 @@ def _secret_spans(text: str) -> list[_Span]:
     spans += [_Span(*found.span(1), "credentials") for found in _URL_CREDENTIALS.finditer(text)]
     for found in _PASSWORD.finditer(text):
         group = next(index for index in range(1, 5) if found.group(index) is not None)
-        if not _NOT_SECRET_VALUE.match(found.group(group)):
+        if not _NOT_SECRET_VALUE.match(found.group(group)) and not _A_MASK.match(text, found.start(group)):
             spans.append(_trimmed(text, found.span(group), "password"))
+    for found in _PASSWORD_BARE.finditer(text):
+        token = found.group(1).rstrip(".,!?;:)")
+        if len(token) < 3 or token[0] in "([{/<$%#@-" or _NOT_SECRET_VALUE.match(token) or token.casefold() in _ABOUT_PASSWORDS:
+            continue
+        spans.append(_trimmed(text, found.span(1), "password"))
     for found in _named_secrets(text):
         if not _NOT_SECRET_VALUE.match(found.group(1)):
             spans.append(_trimmed(text, found.span(1), "api_key"))
@@ -460,6 +497,31 @@ def install_log_redaction() -> None:
 
     setattr(factory, _installed, True)
     logging.setLogRecordFactory(factory)
+
+
+class AccessPathOnly(logging.Filter):
+    """uvicorn's access line with the path only, never the query string.
+
+    A query can hold a search, a sign-in code and state, or whatever parameter is added next, so none of it goes in
+    the log. It works on the line as the log redaction leaves it (the arguments folded into the message) and on
+    uvicorn's own arguments, when the redaction is not installed."""
+
+    _QUERY = re.compile(r'^(?P<head>.* - "\S+ [^?"]*)\?.*(?P<tail> HTTP/[0-9.]+" \d{3})$', re.DOTALL)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            if len(record.args) == 5 and isinstance(record.args[2], str):  # client, method, path and query, version, status
+                record.args = (*record.args[:2], record.args[2].split("?", 1)[0], *record.args[3:])
+        elif isinstance(record.msg, str):
+            record.msg = self._QUERY.sub(r"\g<head>\g<tail>", record.msg)
+        return True
+
+
+def install_access_path_only() -> None:
+    """Put ``AccessPathOnly`` on uvicorn's access log. Idempotent."""
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(known, AccessPathOnly) for known in access.filters):
+        access.addFilter(AccessPathOnly())
 
 
 _FENCE_END = re.compile(r"(?i)<<<\s*end[ _-]?untrusted[^>]*>>>")

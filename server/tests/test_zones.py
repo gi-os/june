@@ -643,7 +643,7 @@ def test_keys_and_the_reader_need_nothing_but_the_standard_library():
     """They are installed with --no-deps, under accounts that hold secrets and Full Disk Access."""
     found = imports_added(("june_keys", "june_reader", "june_server"), ["june_keys.daemon", "june_reader.messages"])
     assert found["added"] == [], found["added"]
-    assert set(found["june_server"]) <= {"june_server", "june_server.passwords", "june_server.redact"}
+    assert set(found["june_server"]) <= {"june_server", "june_server.passwords", "june_server.redact", "june_server.redact_text"}
 
 
 def test_the_import_check_leaves_out_what_the_interpreter_loads_at_start_up_and_catches_a_third_party_import(tmp_path):

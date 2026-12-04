@@ -286,6 +286,41 @@ def test_words_about_secrets_are_not_secrets(text):
     assert r.redact(text) == text
 
 
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        ("What is the locker code 7731 used for?", "7731"),
+        ("the code for the locker is 7731", "7731"),
+        ("7731 is the code for the locker", "7731"),
+        ("7731 is my gym locker's code", "7731"),
+        ("PIN 4821", "4821"),
+        ("passcode 0000", "0000"),
+        ("password hunter2 is it strong?", "hunter2"),
+        ("my password sunflower is weak", "sunflower"),
+    ],
+)
+def test_a_cue_word_with_the_value_right_after_it_is_masked(text, gone):
+    assert gone not in r.redact(text) and r.contains_secret(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "room 7731",
+        "page 12",
+        "code of conduct",
+        "area code 4155",
+        "error code 5001 on my printer",
+        "the code in 2024 was cleaned up",
+        "Reset my password from the app",
+        "Which password manager is best?",
+        "password policy and password reset rules",
+    ],
+)
+def test_ordinary_words_and_numbers_near_a_cue_word_are_left_alone(text):
+    assert r.redact(text) == text
+
+
 def test_backup_codes_and_seed_phrases():
     codes = "Backup codes: a1b2c3d4e5 f6g7h8i9j0 k1l2m3n4o5"
     cleaned = r.redact(codes)
@@ -418,6 +453,28 @@ def test_tracebacks_are_cleaned_and_installing_twice_changes_nothing(logs):
         logger.exception("failed")
     assert secret not in lines[0]
     assert "[key removed]" in lines[0]
+
+
+def test_an_access_line_keeps_the_path_only():
+    """A query can hold a sign-in code, a state or a search: none of it reaches the log, folded or not."""
+    keep = r.AccessPathOnly()
+    line = '127.0.0.1:5 - "GET /connectors/callback?code=abc123&state=xyz789 HTTP/1.1" 400'
+    folded = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, line, None, None)  # as the log redaction leaves it
+    keep.filter(folded)
+    assert folded.getMessage() == '127.0.0.1:5 - "GET /connectors/callback HTTP/1.1" 400'
+    masked = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '127.0.0.1:5 - "GET /find?q=[key removed] x HTTP/1.1" 200', None, None)
+    keep.filter(masked)  # a mask in the query has a space in it
+    assert masked.getMessage() == '127.0.0.1:5 - "GET /find HTTP/1.1" 200'
+    plain = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                              ("127.0.0.1:5", "GET", "/v1/search?query=dentist", "1.1", 200), None)  # without the redaction
+    keep.filter(plain)
+    assert plain.getMessage() == '127.0.0.1:5 - "GET /v1/search HTTP/1.1" 200'
+    bare = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '127.0.0.1:5 - "GET /v1/today HTTP/1.1" 200', None, None)
+    keep.filter(bare)
+    assert bare.getMessage() == '127.0.0.1:5 - "GET /v1/today HTTP/1.1" 200'  # nothing else changes
+    r.install_access_path_only()
+    r.install_access_path_only()
+    assert len([f for f in logging.getLogger("uvicorn.access").filters if isinstance(f, r.AccessPathOnly)]) == 1
 
 
 def test_a_broken_log_call_does_not_raise(logs):

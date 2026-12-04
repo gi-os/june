@@ -9,7 +9,12 @@ The rules June follows are enforced here, not left to the caller:
 - a fact you set, or a summary you wrote, is never changed by June;
 - a fact is replaced, not edited: the old words move to the page's history;
 - ids are never reused, and titles are unique whatever their case;
-- every new fact and summary says where it came from (``origin``, see ``pagefile.py``).
+- every new fact and summary says where it came from (``origin``, see ``pagefile.py``);
+- June never writes anything that stays personal (``personal.py``): new words she brings (a fact, a summary, a page's
+  name) that trip the floor are refused before anything changes (``StaysPersonal``). Every page file is written here, by
+  ``_write``, and the methods that bring new words are ``add_fact``, ``add_facts``, ``replace_fact``, ``set_summary``,
+  ``create``, ``rename`` and ``put``: each asks ``_check_words`` first (``add_facts`` leaves such a fact out and writes
+  the others).
 
 Another process may change the wiki too (``june memory review``). Each read and each change first looks
 at the commit the wiki is at, and reads the pages again if it moved.
@@ -30,7 +35,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import categories, pagefile
+from . import categories, pagefile, personal
 from .pagefile import FOLDERS, ORIGINS, Fact, Image, Page, PageFormatError, Past, Source
 
 try:  # one writer across processes too, where the system can lock a file
@@ -68,6 +73,11 @@ class ChangedSince(WikiError):
 
 class UndoConflict(WikiError):
     """The change cannot be undone cleanly because later changes built on it."""
+
+
+class StaysPersonal(WikiError):
+    """June was about to write down something that stays personal (``personal.py``). Nothing was written, and the message
+    names nothing of it."""
 
 
 class Removed(WikiError):
@@ -203,6 +213,7 @@ class WikiStore:
         self._lock = threading.RLock()
         self._batch: dict | None = None
         self._seen = ""  # the commit the pages in memory were read at
+        self._changes = 0
         self._open()
 
     # --- git ---
@@ -292,7 +303,15 @@ class WikiStore:
             if self._batch is None and self._ref() != self._seen:
                 self._scan()
 
+    @property
+    def version(self) -> int:
+        """A number that changes whenever the pages in memory do, also when another process committed. Anything kept
+        from reading the pages is out of date when it changes."""
+        self._fresh()
+        return self._changes
+
     def _scan(self) -> None:
+        self._changes += 1
         self._pages, self._paths, self._names, self.broken = {}, {}, {}, {}
         self._seen = self._ref()
         for folder in FOLDERS.values():
@@ -305,12 +324,14 @@ class WikiStore:
                 self._remember(page, path)
 
     def _remember(self, page: Page, path: Path) -> None:
+        self._changes += 1
         self._forget(page.id)
         self._pages[page.id], self._paths[page.id] = page, path
         for name in (page.title, *page.aliases):
             self._names[name.casefold()] = page.id
 
     def _forget(self, page_id: str) -> None:
+        self._changes += 1
         self._pages.pop(page_id, None)
         self._paths.pop(page_id, None)
         self._names = {name: owner for name, owner in self._names.items() if owner != page_id}
@@ -422,6 +443,29 @@ class WikiStore:
         page_id = self._names.get(name.strip().casefold())
         return self.get(page_id) if page_id else None
 
+    # The three below read without copying, for code that only looks. ``get`` copies the whole page, which on a page of
+    # thousands of facts (the calendar, the reminders) is most of what an import costs. A page is never changed once it
+    # is kept (a change is made on a copy and kept in its place), so what they return is a picture that stays as it was.
+    # Never change it.
+
+    def id_of(self, name: str) -> str | None:
+        """The id of the page with this title or alias, whatever its case, or None."""
+        self._fresh()
+        return self._names.get(name.strip().casefold())
+
+    def peek(self, page_id: str) -> Page:
+        """The page as it is kept, for reading only. ``NoSuchPage`` if there is none."""
+        self._fresh()
+        page = self._pages.get(page_id)
+        if page is None:
+            raise NoSuchPage(page_id)
+        return page
+
+    def peek_pages(self) -> list[Page]:
+        """Every page as it is kept, for reading only."""
+        self._fresh()
+        return list(self._pages.values())
+
     def path_of(self, page_id: str) -> Path:
         if page_id not in self._paths:
             raise NoSuchPage(page_id)
@@ -433,6 +477,14 @@ class WikiStore:
         owner = self._names.get(name.casefold())
         if owner is not None and owner != page_id:
             raise TitleTaken(f"{name!r} is already the name of {self._pages[owner].title!r}")
+
+    @staticmethod
+    def _check_words(by: str, *texts: str | None) -> None:
+        """Refuse new words from June that stay personal (``personal.py``), before anything changes: a refusal inside a
+        change would roll the whole change back. What you write yourself stays as you wrote it."""
+        if by != "you" and personal.stays_personal(*texts):
+            personal.left_out()
+            raise StaysPersonal(personal.REFUSED)
 
     def _new_id(self, prefix: str, taken) -> str:
         while True:
@@ -449,6 +501,7 @@ class WikiStore:
         origin: str | None = None, **commit,
     ) -> Page:
         """A new page. ``origin`` is where its summary came from (see ``origin_for``)."""
+        self._check_words(by, title, summary, *aliases)
         with self.batch(f"Add {title}", by=by, **commit):
             for name in (title, *aliases):
                 self._free(name)
@@ -472,6 +525,8 @@ class WikiStore:
         For bringing pages in from somewhere else (the importer, sample data).
         Everyday changes go through the methods below, which keep the rules.
         """
+        summary = page.summary if page.summary_by != "you" else ""
+        self._check_words(by, page.title, *page.aliases, summary, *(fact.text for fact in page.facts if fact.set_by != "you"))
         with self.batch(f"Write {page.title}", by=by, **commit):
             for name in (page.title, *page.aliases):
                 self._free(name, page.id)
@@ -510,6 +565,7 @@ class WikiStore:
         """A new fact. ``origin`` says where it came from: see ``origin_for`` for what it is when left out.
         ``categories`` says what it is about (``categories.py``); left out, the rules decide for anything that isn't
         yours."""
+        self._check_words(by, text)
         # Read the page and change it as one step. Read before the lock and another writer's batch
         # can commit in between, and this write puts the older copy of the page back.
         with self._lock:
@@ -544,6 +600,56 @@ class WikiStore:
                 raise Removed(f"{page.title}: you took these words out in the review list")
             return copy.deepcopy(fact)
 
+    def add_facts(self, page_id: str, specs: list[dict], *, by: str = "june", **commit) -> list[Fact | None]:
+        """Several new facts on one page, with the page read, rendered and written once, not once for each fact. A spec
+        has what ``add_fact`` takes: ``text``, ``date``, ``source``, ``image``, ``origin``, ``categories``. The answer has
+        one entry for each spec, in order: the fact made, or ``None`` for one you took out in the review list (``add_fact``
+        raises ``Removed`` for that) or one that stays personal (``add_fact`` raises ``StaysPersonal``: counted, and named
+        nowhere). Each fact is checked (``pagefile.check_fact``) before anything is written, so one that cannot be written
+        stops the lot before any change."""
+        refused: set[int] = set()
+        for number, spec in enumerate(specs):
+            try:
+                self._check_words(by, spec["text"])
+            except StaysPersonal:
+                refused.add(number)  # left out before anything changes; the page's other facts still go in
+        with self._lock:
+            title = self.peek(page_id).title
+            if by == "june" and any(spec.get("source") is None for spec in specs):
+                raise WikiError("June needs a source for every fact it adds")
+            with self.batch(f"Add facts to {title}", by=by, **commit):
+                page = self.get(page_id)  # as it is under the lock: another process may have changed it
+                decisions = self._decisions(page_id) if by == "june" else {}
+                taken = self._fact_ids(page)
+                made: list[Fact | None] = []
+                for number, spec in enumerate(specs):
+                    if number in refused:
+                        made.append(None)  # it stays personal
+                        continue
+                    source, text = spec.get("source"), spec["text"]
+                    decided = decisions.get(_decision_key(source, text) or "")
+                    if decided == "removed":
+                        made.append(None)  # taken out in the review list: sent again, it stays out
+                        continue
+                    fact = Fact(
+                        id=self._new_id("fact", taken),
+                        date=spec.get("date") or _now().date(),
+                        text=text,
+                        set_by=by,
+                        source=source,
+                        image=spec.get("image"),
+                        origin=origin_for(by, source, spec.get("origin")),
+                    )
+                    taken.add(fact.id)
+                    fact.categories = _tagged(fact, spec.get("categories"))
+                    fact.kept = decided == "kept"
+                    pagefile.check_fact(fact)
+                    page.facts.append(fact)
+                    made.append(fact)
+                if any(fact is not None for fact in made):
+                    self._write(page)
+            return [copy.deepcopy(fact) if fact is not None else None for fact in made]
+
     def _fact(self, page: Page, fact_id: str, by: str) -> Fact:
         fact = next((fact for fact in page.facts if fact.id == fact_id), None)
         if fact is None:
@@ -566,6 +672,7 @@ class WikiStore:
         **commit,
     ) -> Fact:
         """A newer version of a fact. The old words move to the page's history."""
+        self._check_words(by, text)
         page = self.get(page_id)
         old = self._fact(page, fact_id, by)
         if by == "june" and source is None:
@@ -621,6 +728,7 @@ class WikiStore:
     def set_summary(self, page_id: str, summary: str, *, by: str = "june", origin: str | None = None, **commit) -> Page:
         """``origin`` is where the words came from: for a summary June writes from the page's facts, the
         least trusted of them (``least_trusted``). Left out, a summary June writes counts as outside."""
+        self._check_words(by, summary)
         page = self.get(page_id)
         if by == "june" and page.summary_by == "you":
             raise OwnersWord(f"{page.title}: you wrote this summary, so June leaves it alone")
@@ -744,6 +852,7 @@ class WikiStore:
     def rename(self, page_id: str, title: str, *, by: str = "june", **commit) -> Page:
         """Give a page a new title. The old one stays as an alias, the file moves,
         and every page that linked to the old title links to the new one."""
+        self._check_words(by, title)
         page = self.get(page_id)
         old = page.title
         if title == old:
@@ -832,6 +941,17 @@ class WikiStore:
         found = self._git("log", "--format=%H", "--fixed-strings", f"--grep=June-Change: {change}").split()
         # --grep matches anywhere in the message; keep only real trailer lines.
         return [sha for sha in found if f"June-Change: {change}" in self._git("log", "-1", "--format=%B", sha).splitlines()]
+
+    def facts_added_by(self, change: str) -> list[tuple[str, str]]:
+        """``(page id, fact id)`` of the facts a change added that are still on their pages: what is left of it, when
+        later changes took some away (so reverting the change as a whole can't be clean any more)."""
+        added: set[str] = set()
+        for sha in self.commits_of(change):
+            for line in self._git("show", "--format=", "-U0", sha).splitlines():
+                if line.startswith("+") and not line.startswith("+++"):
+                    added.update(re.findall(r"\^(fact_[A-Za-z0-9_]+)", line))
+        self._fresh()
+        return [(page.id, fact.id) for page in self._pages.values() for fact in page.facts if fact.id in added]
 
     def undo(self, change: str, *, by: str = "you") -> list[str]:
         """Take back everything committed under a change id. Returns the files touched."""

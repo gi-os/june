@@ -280,7 +280,7 @@ final class ThreadChatStore {
         guard case JuneAPIError.server(let status, let code, let message) = error else { return error.isCancellation ? nil : error.userMessage }
         if status == 409 || code == "conflict" {
             return message.lowercased().contains("too many") ? "Too many notes are waiting. Give June a moment."
-                                                              : "June isn't writing a reply right now. Send a message instead."
+                                                              : "June is not writing a reply right now. Send a message instead."
         }
         return error.userMessage
     }

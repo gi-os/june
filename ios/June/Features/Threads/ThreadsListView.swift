@@ -8,7 +8,7 @@ struct ThreadsListView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            SheetList {
                 Section {
                     if threads.threads.isEmpty, !threads.isLoading {
                         Text("No threads yet. Ask about a message or a card to start one.").foregroundStyle(Color.ink3)
@@ -60,10 +60,11 @@ struct ThreadsListView: View {
 }
 
 extension ThreadText {
-    /// "2 messages, from a message".
+    /// "2 messages", and "2 messages · from a card" for a thread that started from a card (every thread starts from a message
+    /// or a card, so only the card is worth saying).
     static func rowDetail(_ thread: ChatThread) -> String {
         let count = thread.count ?? 0
         let size = count == 1 ? "1 message" : "\(count) messages"
-        return "\(size), from a \(thread.from.kind == .card ? "card" : "message")"
+        return thread.from.kind == .card ? "\(size) · from a card" : size
     }
 }

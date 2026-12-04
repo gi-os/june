@@ -49,8 +49,10 @@ from pydantic import ValidationError
 from . import clock
 from .brain import SCHEDULED, SOURCE_CATEGORY, ModelError
 from .errors import ApiError, not_found
-from .models import Card, ImageRef, Message, Queue, QueueItem, Steer, Thread, ThreadFrom, ThreadLink, dump, iso
+from .models import Card, ImageRef, Message, Proposal, Queue, QueueItem, Steer, Thread, ThreadFrom, ThreadLink, dump, iso
 from .privacy import Route
+from .redact_text import redact_all
+from .memory.personal import stays_personal
 
 if TYPE_CHECKING:
     from .state import State
@@ -230,6 +232,7 @@ class ThreadRecord:
     kinds: list[str] = field(default_factory=list)  # a card's source kinds (for what stays home)
     seed_outside: str | None = None  # the seed held outside text when the thread started
     cloud_ids: list[str] | None = None  # the seed messages Claude took part in (seen with what came after them)
+    masked: bool = False  # a card's seed was masked part by part when it was made; one kept from before is masked as it is handed on
 
     def to_json(self) -> dict:
         return {
@@ -239,6 +242,7 @@ class ThreadRecord:
             "kinds": self.kinds,
             "seed_outside": self.seed_outside,
             "cloud_ids": self.cloud_ids,
+            "masked": self.masked,
         }
 
     @classmethod
@@ -250,6 +254,7 @@ class ThreadRecord:
             kinds=[str(kind) for kind in raw.get("kinds") or []],
             seed_outside=raw.get("seed_outside") or None,
             cloud_ids=[str(i) for i in raw["cloud_ids"]] if isinstance(raw.get("cloud_ids"), list) else None,
+            masked=bool(raw.get("masked")),
         )
 
 
@@ -397,6 +402,8 @@ class Chat:
         if record is None:
             return []
         if not withheld:
+            if record.card and not record.masked:  # a card's seed kept from before: only its text is left, so it is masked as one text
+                return [message.model_copy(update={"text": redact_all(message.text)}) for message in record.seed]
             return list(record.seed)
         if record.card:
             card = record.seed[0] if record.seed else None
@@ -472,7 +479,7 @@ class Chat:
             updated_at=now,
             count=0,
         )
-        record = ThreadRecord(thread=thread, seed=seed, card=is_card, kinds=record_kinds)
+        record = ThreadRecord(thread=thread, seed=seed, card=is_card, kinds=record_kinds, masked=is_card)
         if not is_card:
             record.seed_outside = self.state.outside.carried(seed)
             record.cloud_ids = cloud_ids
@@ -515,12 +522,14 @@ class Chat:
 
     @staticmethod
     def _card_message(card: Card) -> Message:
-        """The card, as June has it in view: what she showed on Today, said by her."""
-        lines = [f"(The Today card they're asking about. {card.tag}: {card.title})"]
+        """The card, as June has it in view: what she showed on Today, said by her. It goes to the model with the owner's
+        next message, so it is masked with the rules every text handed on uses (``redact_all``), part by part: the title by
+        itself, the body as one text (a rule can need two of its lines), each source's title by itself."""
+        lines = [f"(The Today card they're asking about. {card.tag}: {redact_all(card.title)})"]
         if card.body:
-            lines.append(card.body)
+            lines.append(redact_all(card.body))
         if card.sources:
-            lines.append("From: " + "; ".join(source.title for source in card.sources[:8]))
+            lines.append("From: " + "; ".join(redact_all(source.title) for source in card.sources[:8]))
         return Message(
             id=f"card_{card.id}", role="june", text="\n".join(lines), created_at=card.created_at,
             memory=[], tools=[], skills=[], model="",
@@ -584,15 +593,30 @@ class Chat:
         return self.linked(messages[max(0, end - limit) : end])
 
     def linked(self, messages: list[Message]) -> list[Message]:
-        """Each message that threads started from, with ``threads``."""
+        """Each message that threads started from, with ``threads``, and each card in a message as it is now. A message keeps
+        its cards as they were when June wrote it, so what is sent is looked up again: ``GET /proposals/{id}`` says the same."""
         under: dict[str, list[ThreadLink]] = {}
         for record in self.threads.values():
             if record.thread.from_.kind == "message":
                 view = self._view(record)
                 under.setdefault(view.from_.id, []).append(ThreadLink(id=view.id, title=view.title, count=view.count))
-        if not under:
-            return messages
-        return [message.model_copy(update={"threads": under[message.id]}) if message.id in under else message for message in messages]
+        found = []
+        for message in messages:
+            update: dict = {}
+            if message.id in under:
+                update["threads"] = under[message.id]
+            if message.proposals:
+                update["proposals"] = [self._card_now(card) for card in message.proposals]
+            found.append(message.model_copy(update=update) if update else message)
+        return found
+
+    def _card_now(self, card: Proposal) -> Proposal:
+        """The card as the proposals have it now: its status, result and who approved it. One that isn't kept (it was never
+        added, or was put away) stays as it was written."""
+        try:
+            return self.state.proposals.get(card.id)
+        except ApiError:
+            return card
 
     # --- the queue ---
 
@@ -980,5 +1004,12 @@ def _short(text: str, most: int) -> str:
     return text if len(text) <= most else text[: most - 1].rstrip() + "…"
 
 
+PLAIN_TITLE = "About: a message"
+
+
 def _title(text: str) -> str:
+    """A side thread's title, from the message it is about. A message of the kinds that stay personal (#457) gives a plain
+    one, with none of its words."""
+    if stays_personal(text):
+        return PLAIN_TITLE
     return f"About: {_short(text, TITLE_WORDS)}"
