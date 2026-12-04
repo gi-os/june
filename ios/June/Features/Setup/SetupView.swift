@@ -62,6 +62,7 @@ struct SetupView: View {
             Spacer()
             if step != .done {
                 Button("Not now") { finish() }
+                    .accessibilityIdentifier("setupNotNow")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Color.ink)
                     .padding(.horizontal, 14)

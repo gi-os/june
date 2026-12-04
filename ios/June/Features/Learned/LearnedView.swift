@@ -58,7 +58,8 @@ struct LearnedView: View {
         return VStack(alignment: .leading, spacing: 6) {
             Text("Learned").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
             Text("While you slept").font(.footnote).foregroundStyle(Color.ink3)
-            ChangesRow(line: Self.changesLine(count))
+            ChangesRow(line: Self.changesLine(count),
+                       retry: nights.isEmpty && store.nightsLoadFailed ? { Task { await store.refreshNights() } } : nil)
         }
         .padding(.horizontal, 20)
     }
@@ -204,6 +205,8 @@ private struct ChangeCard: View {
 /// not fit (large text sizes), so the line keeps the width it needs.
 struct ChangesRow: View {
     let line: String
+    /// Set when the nights could not be loaded: the row says so, with Try again, instead of the count.
+    var retry: (() -> Void)?
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -212,8 +215,12 @@ struct ChangesRow: View {
         }
     }
 
-    private var text: some View {
-        Text(line).font(.footnote).foregroundStyle(Color.ink3)
+    @ViewBuilder private var text: some View {
+        if let retry {
+            LoadFailedLine(text: "Could not load changes", retry: retry)
+        } else {
+            Text(line).font(.footnote).foregroundStyle(Color.ink3)
+        }
     }
 
     private var writeLink: some View {

@@ -186,6 +186,7 @@ def test_a_look_only_browser_may_not_see_places_and_one_that_can_act_may(server)
     assert [p["name"] for p in app.get("/v1/map/places").json()["places"]] == ["The cabin"]
     looker = web_pair(server, "Kitchen screen", scope="read")
     web_register(looker)
+    server.app.state.devices.approve_here(looker.id)  # (a browser that pairs after one that signs waits, and opens nothing, until approved)
     assert looker.get("/v1/map").status_code == 200  # it may look at the boards
     refused = looker.get("/v1/map/places")
     fails(refused, 403, "wrong_scope")

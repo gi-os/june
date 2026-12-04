@@ -87,7 +87,7 @@ def test_every_field_has_a_row():
 WALK = [
     ("cloud, ask to allowed", URL, None, {"cloud": "allowed"}, lambda d: privacy(d)["cloud"] == "ask"),
     ("cloud, never to ask", URL, {"cloud": "never"}, {"cloud": "ask"}, lambda d: privacy(d)["cloud"] == "never"),
-    ("a source out of never_send", URL, None, {"never_send": ["messages", "health", "money", "location"]}, lambda d: "mail" in privacy(d)["never_send"]),
+    ("a source out of never_send", URL, None, {"never_send": ["messages", "meetings", "health", "money", "location"]}, lambda d: "mail" in privacy(d)["never_send"]),
     ("a space's cloud", URL, None, {"spaces": [{"id": "work", "cloud": "ask"}]}, lambda d: work(privacy(d))["cloud"] == "never"),
     ("a space's keep_action_items", URL, None, {"spaces": [{"id": "work", "keep_action_items": True}]}, lambda d: work(privacy(d))["keep_action_items"] is False),
     ("a group's choice", AUTONOMY, {"groups": [{"id": "commands", "choice": "deny"}]}, {"groups": [{"id": "commands", "choice": "ask"}]}, lambda d: group(autonomy(d), "commands") == "deny"),
@@ -141,7 +141,7 @@ def test_a_patch_cannot_make_a_dont_ask_again(server):
 
 def test_a_change_that_only_keeps_more_at_home_applies_at_once_with_no_request(server):
     token = pair(server, "Old phone")
-    answer = patch(token, {"cloud": "never", "never_send": ["mail", "messages", "health", "money", "location", "photos"]})
+    answer = patch(token, {"cloud": "never", "never_send": ["mail", "messages", "meetings", "health", "money", "location", "photos"]})
     assert answer.status_code == 200 and "proposal" not in answer.json()
     assert answer.json()["cloud"] == "never" and "photos" in answer.json()["never_send"]
     assert privacy(token)["cloud"] == "never" and waiting(token) == []
@@ -149,21 +149,21 @@ def test_a_change_that_only_keeps_more_at_home_applies_at_once_with_no_request(s
 
 def test_a_mixed_change_applies_the_stricter_part_and_waits_on_the_rest(server):
     phone = pair(server, "iPhone", Phone())
-    answer = patch(phone, {"never_send": ["messages", "health", "money", "location", "photos"]})  # photos in, mail out
+    answer = patch(phone, {"never_send": ["messages", "meetings", "health", "money", "location", "photos"]})  # photos in, mail out
     shown = answer.json()
     assert answer.status_code == 200 and "photos" in shown["never_send"] and "mail" in shown["never_send"]  # the stricter part is in, mail is still kept home
     request = shown["proposal"]
     assert [(item["label"], item["value"]) for item in request["details"]] == [("Mail", "no longer kept at home")]
     assert phone.approve(request["id"]).status_code == 200
     assert finished(phone, request["id"])["status"] == "done"
-    assert sorted(privacy(phone)["never_send"]) == sorted(["messages", "health", "money", "location", "photos"])  # mail is out, photos stays
+    assert sorted(privacy(phone)["never_send"]) == sorted(["messages", "meetings", "health", "money", "location", "photos"])  # mail is out, photos stays
 
 
 def test_the_card_names_each_thing_that_would_loosen_in_the_owners_words(server):
     add_work_space(server)
     phone = pair(server, "iPhone", Phone())
     assert patch(phone, {"cloud": "never"}).status_code == 200
-    answer = patch(phone, {"cloud": "allowed", "never_send": ["messages", "health", "money", "location"], "spaces": [{"id": "work", "cloud": "ask", "keep_action_items": True}]})
+    answer = patch(phone, {"cloud": "allowed", "never_send": ["messages", "meetings", "health", "money", "location"], "spaces": [{"id": "work", "cloud": "ask", "keep_action_items": True}]})
     request = answer.json()["proposal"]
     assert request["title"] == TITLE and request["tier"] == "auth" and request["intent"]["kind"] == "policy.change" and request["intent"]["target"] == "privacy"
     assert {(item["label"], item["value"]) for item in request["details"]} == {
@@ -204,7 +204,7 @@ def test_one_request_waits_at_a_time_and_a_stricter_choice_ends_it(server):
     first = patch(phone, {"cloud": "allowed"}).json()["proposal"]
     again = patch(phone, {"cloud": "allowed"}).json()["proposal"]
     assert again["id"] == first["id"]  # the same wait: the same request
-    both = patch(phone, {"never_send": ["messages", "health", "money", "location"]}).json()["proposal"]
+    both = patch(phone, {"never_send": ["messages", "meetings", "health", "money", "location"]}).json()["proposal"]
     assert phone.proposal(first["id"])["status"] == "expired"  # replaced by one that holds both
     assert {item["label"] for item in both["details"]} == {"Cloud models", "Mail"}
     answer = patch(phone, {"cloud": "never"})  # a stricter choice for the cloud ends its wait, and the other stays
