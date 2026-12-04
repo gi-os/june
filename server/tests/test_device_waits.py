@@ -226,6 +226,27 @@ def test_one_push_goes_out_in_fixed_words_with_no_name_and_no_code(server):
     assert note.revision is None and note.proposal_id.startswith("prop_dev_")  # tier auth: the app opens, never the lock screen
 
 
+def test_a_device_that_waits_can_make_no_grant_and_keeps_none(server):
+    """A standing OK is made by a device that approves. One that waits can't approve anything, even with its own key
+    signing exactly what the owner sees, so nothing it did can outlive it. (A grant that a removed device made ends with it,
+    and so does one that names no paired device, also at start: grants.py.)"""
+    phone = pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    grants = server.app.state.june.grants
+    until = (clock.now() + dt.timedelta(days=2)).replace(microsecond=0).isoformat()
+    intent = phone.proposal("prop_latte")["intent"]
+    signed = ipad.phone.sign(intent, key="auth", grant="until", grant_until=until, grant_cap="20.00")
+    body = {
+        "decision": "approve", "revision": 1, "signature": signed, "signed_with": "auth",
+        "grant": "until", "grant_until": until, "grant_cap": "20.00",
+    }
+    assert fails(ipad.post("/v1/proposals/prop_latte", body), 403, "not_approved")["error"]["message"] == WAITING
+    assert grants.active() == [] and phone.proposal("prop_latte")["status"] == "waiting"
+    # Turned down, it leaves no grant either, and the grants' own look at who is paired finds nothing of it.
+    assert phone.delete(f"/v1/devices/{ipad.id}").status_code == 204
+    assert grants.active() == [] and grants.end_unless(lambda device_id: server.app.state.devices.by_id(device_id) is not None) == {}
+
+
 def test_a_device_that_waits_cannot_get_an_open_stream(server):
     pair(server, "iPhone", Phone())
     ipad = pair(server, "iPad", Phone())

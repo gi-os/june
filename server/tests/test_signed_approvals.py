@@ -818,7 +818,7 @@ def test_removing_the_phone_that_signed_a_grant_ends_it_and_the_same_action_asks
     with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as server:
         owner = pair(server, "iPhone", Phone())
         second = pair(server, "iPad", Phone())
-        ok(owner.approve(second.paired["proposal_id"]), contract.PROPOSAL)  # let in: it signs now
+        ok(owner.approve(request_for(owner, second)), contract.PROPOSAL)  # let in: it signs now
         store = server.app.state.june.grants
         until = (clock.now() + dt.timedelta(days=2)).replace(microsecond=0).isoformat()
         seen = second.proposal("prop_latte")
