@@ -457,8 +457,18 @@ class Life:
             for fact in page.facts:
                 if fact.date == day and fact.source is not None and fact.source.kind == "chat":
                     if claude_chats is None or fact.source.id in claude_chats:
-                        entries.append(DayEntry(time="23:59", text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
+                        entries.append(DayEntry(time=self._noted_at(fact), text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
         return sorted(entries, key=lambda entry: entry.time)
+
+    def _noted_at(self, fact) -> str:
+        """When a fact from chat was noted: the time its source was kept (``index.remember_source``), on the clock of the
+        day page. A fact from before that time was kept stays at the end of its day."""
+        at = self.state.mine.index.source_time(fact.source.id)
+        try:
+            moment = dt.datetime.fromisoformat(at).astimezone(clock.now().tzinfo) if at else None
+        except ValueError:
+            moment = None
+        return _hhmm(moment) if moment is not None and moment.date() == fact.date else "23:59"
 
     def day_page(self, day: dt.date) -> DayPage:
         now = clock.now()
@@ -631,7 +641,7 @@ class Life:
                 "content": (
                     f"Write your line for the day page of {clock.weekday(day)}, {day:%B} {day.day}. "
                     "It's written, not texted: normal case, one sentence under 14 words, no list, no emoji, "
-                    "no names of the days or dates. Use only these entries:\n" + listing
+                    "no names of the days or dates. They read it, so call them \"you\". Use only these entries:\n" + listing
                 ),
             },
         ]
