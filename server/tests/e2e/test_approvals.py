@@ -68,11 +68,11 @@ def test_a_second_phone_waits_to_be_let_in_by_the_first(make_server, model):
     assert first.paired["can_approve"] is True  # the pairing code was the proof, while no phone signed yet
 
     second = server.pair("iPad", let_in=False)
-    assert second.paired["can_approve"] is False and second.paired["proposal_id"].startswith("prop_")
+    assert second.paired["can_approve"] is False
     card = command_card(second, model, "touch from-the-ipad.txt")
     fails(second.approve(card["id"]), 403, "signature_required")  # it can look, and it can ask, but not approve yet
 
-    letting_in = first.proposal(second.paired["proposal_id"])
+    letting_in = first.proposal(server.device_add_card(second))
     assert letting_in["intent"]["kind"] == "device.add" and letting_in["tier"] == "auth"
     assert first.approve(letting_in["id"]).status_code == 200
     listed = {d["id"]: d for d in second.get("/devices").json()}

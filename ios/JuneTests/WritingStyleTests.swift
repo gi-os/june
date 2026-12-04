@@ -46,7 +46,7 @@ struct WritingStyleTests {
         let night = try decode(Night.self, """
         {"date":"2026-11-29","pebble":"clay","note":"Learned","changes":[],"draft_edit_score":{"percent":0,"drafts":1}}
         """)
-        #expect(night.draftEditScore?.summary == "0% average edit · 1 approved draft")
+        #expect(night.draftEditScore?.summary == "You changed about 0% of each draft · 1 draft approved")
         let oldNight = try decode(Night.self, """
         {"date":"2026-11-29","pebble":"clay","note":"Learned","changes":[]}
         """)
