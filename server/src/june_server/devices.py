@@ -606,6 +606,12 @@ class Devices:
             self._reload()
             return next((digest for digest, record in self._devices.items() if record.get("id") == device_id), None)
 
+    def signs_by_digest(self, owner: str) -> bool:
+        """Whether a device, by the hash of its token (as devices.json keeps it), signs its approvals."""
+        with self._lock:
+            self._reload()
+            return signs(self._devices.get(owner))
+
     def paired(self, owner: str) -> bool:
         """Whether a device, by the hash of its token (as devices.json keeps it), is still paired. Looks at the file,
         so a phone removed with ``june devices revoke`` while the server runs counts as gone."""

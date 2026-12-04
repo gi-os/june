@@ -240,6 +240,8 @@ class Decision:
     trigger: str = "you"
     source: str = ""
     task: str = ""
+    # Whether the check was made after outside text (the gate's taint): a proposal made from it says so (``read_outside``).
+    tainted: bool = False
 
     @property
     def allowed(self) -> bool:
@@ -1021,7 +1023,7 @@ class Sentinel:
                     log.warning("audit write failed: %s", problem)
             return Decision(
                 verdict, reason, name, rule, seq, grant=granted if verdict == "allow" else "", trigger=trigger or "you",
-                source=source, task=task,
+                source=source, task=task, tainted=bool(tainted),
             )
 
     async def check(

@@ -161,10 +161,11 @@ from .sentinel import Sentinel
 from .push import Note, Notifier, remind_at, wait_ends
 from .memory.pagefile import Source as PageSource
 from .memory.personal import left_out, stays_personal
+from .memory.review import held
 from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
-from .taint import LinkFilter, Outside, in_owners_sentences, in_owners_words, pages_outside, said_by_owner
+from .taint import RECALLED, LinkFilter, Outside, fact_outside, in_owners_sentences, in_owners_words, note_kind, pages_outside, said_by_owner
 from .saving import Saver
 from .threads import MAIN, Chat
 from .uploads import Uploads
@@ -1722,11 +1723,28 @@ class State:
         taint.py and ``brain.recalled_outside``."""
         if self.outside.carried(window):
             self.gate.taint(turn, "earlier")
-        if recalled_outside(pages, fitting, text) or pages_outside(pages):
+        alone = self._alone()
+        if recalled_outside(pages, fitting, text, alone) or pages_outside(pages, alone):
             # What goes in the prompt isn't all theirs. A page with any outside fact counts even when none of its facts
             # is shown: its title and its summary came from the same place.
             self.gate.taint(turn, "memory")
+            self._note_recalled(turn, pages, alone)
         turn.setdefault("touched", set()).update(self.notifier.categories_of(pages, meaningful_words(text)))  # what a reminder set later may be made of
+
+    def _alone(self):
+        """Their own data that only they can have written (``Importer.written_alone``): recall counts it as theirs."""
+        importer = getattr(self, "importer", None)
+        ids = importer.written_alone() if importer is not None else set()
+        return lambda fact: fact.id in ids
+
+    @staticmethod
+    def _note_recalled(turn: dict, pages, alone) -> None:
+        """Keep the notes from outside that came up in this turn by themselves, where each came from and its words, for
+        the cards the turn raises (``Proposals.add`` finds them through ``taint.RECALLED``, set around each tool call).
+        Notes held back as orders never come up."""
+        notes = turn.setdefault("notes", [])
+        for page in pages:
+            notes += [(note_kind(fact), fact.text) for fact in page.facts if fact_outside(fact, alone) and not held(fact)]
 
     @staticmethod
     def _links_in(messages: list[dict]) -> LinkFilter:
@@ -1758,11 +1776,14 @@ class State:
     async def _use_tool(
         self, call: dict, asked: str, approver=None, turn: dict | None = None
     ) -> tuple[str, ToolLine | None, SkillChip | None, Proposal | None]:
-        """Run one tool the model asked for (``_tool``), with what it belongs to set for the gate's grants."""
+        """Run one tool the model asked for (``_tool``), with what it belongs to set for the gate's grants, and the turn
+        for the cards it may raise (``taint.RECALLED``, read by ``Proposals.add``): set for this call only."""
         token = ACTING.set(acting(turn)) if turn and turn.get("task") else None
+        recalled = RECALLED.set(turn)
         try:
             return await self._tool(call, asked, approver, turn)
         finally:
+            RECALLED.reset(recalled)
             if token is not None:
                 ACTING.reset(token)
 
@@ -1806,8 +1827,10 @@ class State:
             if name == "search_memory":
                 query = str(args.get("query", ""))
                 found = self.shield(recall(self.memory, query), turn.get("withheld", ()))
-                if recalled_outside(found, (), query) or pages_outside(found):
+                alone = self._alone()
+                if recalled_outside(found, (), query, alone) or pages_outside(found, alone):
                     self.gate.taint(turn, "lookup")  # notes that aren't all theirs, read in this turn
+                    self._note_recalled(turn, found, alone)
                 turn.setdefault("touched", set()).update(self.notifier.categories_of(found, meaningful_words(query)))  # what a reminder set later may be made of
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
@@ -2034,7 +2057,7 @@ class State:
     async def _keep_after_ok(
         self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done, *,
         kind: str = "other", no: str = "They said no. Don't keep it.", skipped: str | None = None, outcome: str | None = None, summary: str | None = None, most: int | None = None,
-        theirs: Callable[[list[str]], hands.Hand | None] | None = None, proposal_id: str | None = None,
+        theirs: Callable[[list[str]], hands.Hand | None] | None = None, proposal_id: str | None = None, at_least: str | None = None,
     ):
         """A note, a skill or a file the gate wants their OK for: an approval in a Desk task, a card in chat, showing
         all of it. ``done(value)`` says how it went once written: (ok, what to say). ``theirs(card)`` is asked once they
@@ -2049,7 +2072,8 @@ class State:
         source = turn.get("tainted") if decision.rule == "taint" else ""
         why = self._WAITS.get(source, "You read something from outside") + ", so it" if source else "It"
         if approver is not None:
-            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.", kind=decision.kind, target=target) != "approve":
+            asked = {"at_least": at_least} if at_least else {}  # a Desk approval that must be Face ID says so
+            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.", kind=decision.kind, target=target, **asked) != "approve":
                 self.gate.declined(decision, target)
                 return no, ToolLine(summary=skipped or f"skipped: {title[:60]}"), None, None
             if theirs is not None:
@@ -2078,7 +2102,7 @@ class State:
                 return False, str(stop)
             return done(value)
 
-        self.proposals.add(proposal, action=run, **({"outcome": outcome} if outcome else {}))
+        self.proposals.add(proposal, action=run, read_outside=decision.tainted, **({"outcome": outcome} if outcome else {}))
         return (
             f"{why} waits for their OK on the card in this chat. Tell them in a few words what you'd keep.",
             ToolLine(summary=f"asked: {title[:60]}"),
@@ -2218,7 +2242,7 @@ class State:
             loop.call_soon_threadsafe(go)
 
         self.proposals.add(
-            proposal, outcome="Connected", action=run, on_deny=denied,
+            proposal, outcome="Connected", action=run, on_deny=denied, read_outside=decision.tainted,
             intent=intents.parts("mcp.connect", connector.id, f"Connect {name}\nJune could: {does}\n{self._connect_changes(connector)}\n"),
         )
 
@@ -2254,6 +2278,10 @@ class State:
             for n, r in enumerate(reminders)
         ]
         title = f"Add {len(reminders)} to your Reminders" if len(reminders) != 1 else "Add to your Reminders"
+        # A list June names may be shared, and others see what is added to it at once: after outside text (a note that
+        # came up included), Face ID. The phone doesn't say which list a reminder of yours is in, so no named list can
+        # be known as yours alone; the default list keeps the strength the kind has.
+        named = any(r.get("list") for r in reminders) and self.gate.tainted(turn)
 
         def added(value) -> tuple[bool, str]:
             said, line = value
@@ -2262,7 +2290,7 @@ class State:
         return await self._keep_after_ok(
             acted, hand, lead["title"], title, details, approver, turn, added,
             kind="reminder", no="They said no. Don't add them.", skipped="skipped adding to Reminders", outcome="Added",
-            summary=", ".join(r["title"] for r in reminders), most=MOST_REMINDERS_SHOWN,
+            summary=", ".join(r["title"] for r in reminders), most=MOST_REMINDERS_SHOWN, at_least="auth" if named else None,
         )
 
     async def _complete_reminder(self, args: dict, approver, turn: dict):
@@ -2376,10 +2404,12 @@ class State:
 
     def _desk_proposal(
         self, run, data: dict, kind: str = "command.run", folder: str = "", target: str = "", trigger: str = "you", source: str = "",
+        read_outside: bool = False,
     ) -> None:
         """A Desk approval is a proposal too (contract 0.10): the app approves it with ``POST /proposals/{id}``,
         signed, and its ``proposal_id`` is on the approval event. Approving the proposal answers the task; so
-        does a no, or the command changing between your approval and its run."""
+        does a no, or the command changing between your approval and its run. ``read_outside``: the task had read
+        outside text when it asked; the proposal keeps it (it is saved with the proposal, not on the event)."""
         approval_id, task_id = data["id"], run.task.id
         command = str(data.get("command") or "")
         if kind.startswith("command."):  # every command kind (run, workspace, local git): the script and the workspace
@@ -2417,7 +2447,7 @@ class State:
 
         at_least = "auth" if data.get("at_least") == "auth" else None  # a step that needs Face ID keeps it (an app call)
         self.proposals.add(
-            proposal, action=answered, on_deny=said_no, on_changed=said_no,
+            proposal, action=answered, on_deny=said_no, on_changed=said_no, read_outside=read_outside,
             intent=intents.parts(kind, target, write, task=task_id, at_least=at_least, trigger=trigger if trigger != "you" else None, source=source or None),
         )
         data["proposal_id"] = proposal.id
@@ -2485,7 +2515,7 @@ class State:
 
         base = self.commands.folder(folder)
         self.proposals.add(
-            proposal, action=run,
+            proposal, action=run, read_outside=decision.tainted,
             intent=intents.parts(decision.kind, folder or ".", lambda: intents.command_content(command, folder, base, self.commands.workspace)),
         )
         return (
@@ -3174,6 +3204,7 @@ class State:
             title, why or "June wants to do this", details, act, cost=cost, carry_on=not in_task,
             expires_in=BROWSER_HELP_WAIT if in_task else None, intent=(decision.kind, domain_of(url), origin_of(url)),
             pays_from="A card the site already has on file. The total is what the page says." if site_card else None,
+            read_outside=decision.tainted,
         )
         if in_task:
             # Spending goes through the card in chat, with the spending checks; the task waits for it.
@@ -3220,6 +3251,7 @@ class State:
             return await self._read_page(backend), ToolLine(summary=f"opened {domain_of(url)}"), None, None
         proposal = self._browser_proposal(
             title, why or "June wants to open this page", details, open_it, intent=(decision.kind, domain_of(url), origin_of(url)),
+            read_outside=decision.tainted,
         )
         return (
             "June composed that address after reading something from outside, so it waits for their OK on the card in "
@@ -3323,6 +3355,7 @@ class State:
             ],
             sign_in,
             intent=(decision.kind, shown, origin_of(site)),
+            read_outside=decision.tainted,
         )
         return (
             "Waiting for their OK on the card in this chat. Tell them. When they approve, it signs in and you'll carry on from there.",
@@ -3451,7 +3484,7 @@ class State:
         proposal = self._browser_proposal(
             title, str(args.get("why", "")).strip() or "June wants to place this order", details, pay,
             cost=cost, pays_from=card.shown, carry_on=not in_task, expires_in=BROWSER_HELP_WAIT if in_task else None,
-            intent=(decision.kind, domain, origin_of(url)),
+            intent=(decision.kind, domain, origin_of(url)), read_outside=decision.tainted,
         )
         if in_task:
             self._june_says(f"A Desk task needs your OK to spend {amount} {currency}.", proposals=[proposal])
@@ -3586,7 +3619,7 @@ class State:
         proposal = self._browser_proposal(
             f"Buy on {domain}", str(args.get("why", "")).strip() or "June wants to place this order", details, pay,
             cost=cost, pays_from=shown, carry_on=not in_task, expires_in=BROWSER_HELP_WAIT if in_task else None,
-            intent=(decision.kind, domain, origin_of(url)),
+            intent=(decision.kind, domain, origin_of(url)), read_outside=decision.tainted,
         )
         proposal.payment = Payment(method="one_time_card", merchant=domain, limit=cost, issuer=issuer.name)
         self.proposals.announce(proposal)
@@ -3647,10 +3680,10 @@ class State:
 
     def _browser_proposal(
         self, title: str, summary: str, details: list, action, cost=None, carry_on: bool = True, expires_in: float | None = None,
-        pays_from: str | None = None, intent: tuple[str, str, str] | None = None,
+        pays_from: str | None = None, intent: tuple[str, str, str] | None = None, read_outside: bool = False,
     ) -> Proposal:
         """A card for a browser step. ``intent`` is (gate kind, target, origin) for what the phone signs; the
-        card's own page, fields and cost are its content."""
+        card's own page, fields and cost are its content. ``read_outside`` is the step's decision's taint."""
         self._browser_asks += 1
         proposal = Proposal(
             id=f"prop_web_{self._browser_asks}_{secrets.token_hex(4)}",
@@ -3687,7 +3720,7 @@ class State:
 
         kind, target, origin = intent or ("browser.click", title, None)
         self.proposals.add(
-            proposal, action=run,
+            proposal, action=run, read_outside=read_outside,
             intent=intents.parts(kind, target, lambda: intents.describe(proposal), origin=origin or None),
         )
         self.proposals.link_task(proposal.id, who.task)  # a job that is stopped can let go of an approval its task waits on
@@ -3808,7 +3841,7 @@ class State:
                 return ok, "Done." if ok else said
 
             self.proposals.add(
-                proposal, action=approved,
+                proposal, action=approved, read_outside=decision.tainted,
                 intent=intents.parts(prepared.kind, prepared.target, self.packages.tool_content(prepared), at_least=prepared.tier),
             )
             return (
@@ -3902,7 +3935,7 @@ class State:
                     return ok, "Done." if ok else sent
 
                 self.proposals.add(
-                    proposal, action=run,
+                    proposal, action=run, read_outside=decision.tainted,
                     intent=intents.parts(
                         decision.kind if decision.kind.startswith("mcp.") else "mcp.call", where,
                         json.dumps(args, sort_keys=True, ensure_ascii=False, indent=2) + "\n",
@@ -4325,7 +4358,8 @@ class State:
             for key, value in (("at_least", at_least), ("cost", cost), ("content", content)):  # kept with it, so a restart keeps them
                 if value:
                     asked[key] = value
-            self._desk_proposal(run, asked, kind, folder, target, trigger or "you", source)  # the same approval as a proposal the phone signs
+            # The same approval as a proposal the phone signs. The task is one turn: the gate's taint for it, as it is now.
+            self._desk_proposal(run, asked, kind, folder, target, trigger or "you", source, read_outside=self.gate.tainted(turn))
             turn.pop("approved_card", None)
             decision = await self._await_approval(run, asked)
             if self._tightened(brain, withheld):

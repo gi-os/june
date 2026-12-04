@@ -154,6 +154,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ):
         if store is not None:
             store.saver = app.state.saver
+    app.state.june.notifier.signs = app.state.devices.signs_by_digest  # a phone that doesn't sign can't approve a card raised after outside text from its lock screen
     # The one service for changing how much June does on her own. It keeps the request a looser change waits on, so it is made
     # here, once, and never by a request: two first requests at the same moment would each make one.
     if app.state.sentinel.autonomy is not None:
