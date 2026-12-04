@@ -1330,14 +1330,16 @@ Gate       { "paused": false, "since": "…"?, "why": "…"?, "by": "iPhone"?,
 AuditEntry { "seq": 1042, "at", "event": "check|approval|result|admin", "kind": "mail.send", "target": "…"?,
              "verdict": "allow|ask|deny"?, "rule": "default|setting|floor|grant|taint|paused|limit|spending|link|switch"?,
              "result": "…"?, "proposal_id"?, "grant_id"?, "device_id"?, "signed_with": "tap|auth|none"?,
-             "amount": Money?, "trigger": "you|schedule|app"?, "source": "job_…|app_…"?, "note_id": "nte_…"?, "by": "…"?, "hash" }
+             "amount": Money?, "trigger": "you|schedule|app"?, "source": "job_…|app_…"?, "note_id": "nte_…"?, "by": "…"?, "late": true?, "hash" }
 ```
 
 Since 0.11 `source` may be an app's id, with `note_id` the note that led to the action (see Notes from apps), and `rule` has two more values: `link` (an app's note led to a tool it has no link to) and `switch` (a switch you control is off, such as `send_mail`). The log page shows the trigger and the grant used on each line.
 
+The gate also writes lines about itself, and the page shows them as they are. `rule` then also holds `policy` (the policy file's profile or verdicts decided), `rule` (one of your rules in that file), `caller` (what asked needed your OK on its own), `unknown` (a kind of action June does not know, so she asks), `audit` (the log could not be written, so she was not acting), `broken` (the policy file could not be read) and `address` (a request out of a room to a private address was refused). An app shows a value it does not know as plain text. `late: true` is on a line written after it happened, because the log could not be written then: `at` is when it happened, and the line's place in the chain is when it was written. `admin` lines also say what happened to the log itself: `audit_repaired` (half a line was cut off its end), `log_gap` (lines could not be written and are lost), `log_back` (it can be written again) and, when the server starts, `log_missing`, `log_shorter` and `log_changed` (the log before this one is missing, is shorter than it was, or ends in another line than the one June last wrote).
+
 - **Pause** stops June acting at once: a running task stops before its next step. Reading, chat answers and the app keep working. Waiting proposals stay, but approving one is `409 paused`, except a `policy.change` or `device.add`. Pausing needs only an `app` token, since it only takes power away. The server's command line can pause too, and the gate pauses itself if it can't read its rules or write its log. Then `by` is `June`, `why` says what's wrong, and `problem` stays until it's fixed.
 - **Resume** lets June act again, so it waits for your OK. The answer is the gate, still paused, and a `policy.change` proposal (tier `auth`, target `gate`) that the app signs right away. Once it's approved, a `gate` event arrives on `/today/stream`. While `problem` is set, resuming is `409 conflict`.
-- `since` and `why` are there while paused. `by` is a device's name, `server` (the command line) or `June`.
+- `since` and `why` are there while paused. `by` is a device's name, `server` (the command line) or `June`. A device whose name is `June`, `server`, `terminal` or `sentinel` is shown as `<name> (device)`, so it never passes for the gate or the command line.
 - `spent_today` is what was spent, or approved to spend, since local midnight. The caps and `signed_only` are set in Autonomy.
 - `unsigned_approvers` is how many `app` devices can approve without a signature (no keys, and signed only off), left out when none can. The app shows it on the gate screen and in Autonomy, and says to update June on those devices.
 - **The log.** Each decision about something that changes or sends is a line. `check`: the gate decided, with its `verdict` and the `rule` that decided it. `approval`: you approved or denied, on which device, with which key. `result`: what happened when it ran. `admin`: a pause, a resume, a setting, a device or a grant. Reads aren't logged. Targets are shortened; secrets and message bodies never go in.
@@ -1488,6 +1490,13 @@ A "don't ask again" waits for your OK.
 
 - **Changed: `remember: true` on `POST /consents/{id}`.** The answer is still `204` and holds for this once. The standing yes is a loosening (see Loosening needs your OK, 0.10), so it waits as a `policy.change` proposal (tier `auth`) on Today and is remembered only when you approve it.
 - **For the app:** nothing to change. It already shows `policy.change` proposals on Today.
+
+The gate's log page says what it already shows.
+
+- **New: `late` on `AuditEntry`.** `true` on a line written after it happened, because the log could not be written then. Left out otherwise.
+- **Described: more values of `rule`, and the log's own `admin` kinds.** `policy`, `rule`, `caller`, `unknown`, `audit`, `broken` and `address`; and `audit_repaired`, `log_gap`, `log_back`, `log_missing`, `log_shorter` and `log_changed`. The server already writes them. See The gate.
+- **Described: `Gate.by` for a device named like the others.** A device called `June`, `server`, `terminal` or `sentinel` is shown as `<name> (device)`.
+- **For the app:** show a `rule` or a `kind` it does not know as plain text. Nothing else changes.
 
 ### 0.12
 
