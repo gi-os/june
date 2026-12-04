@@ -148,6 +148,21 @@ class InboxStore:
             ).fetchall()
         return [(addr, count) for addr, count in rows]
 
+    def last_senders(self, keys: list[str]) -> dict[str, str]:
+        """For each of these threads, the address the newest message that is not yours came from: one question for many
+        threads, since Today asks it for every thread that waits on a reply. A thread with no such address is left out."""
+        found: dict[str, str] = {}
+        for start in range(0, len(keys), 400):
+            chunk = keys[start : start + 400]
+            with self._lock:
+                rows = self._db.execute(
+                    f"SELECT thread, addr FROM messages WHERE thread IN ({','.join('?' * len(chunk))}) AND me = 0 AND addr != '' ORDER BY at, id",
+                    chunk,
+                ).fetchall()
+            for key, addr in rows:  # oldest first, so the newest is the one that stays
+                found[key] = addr
+        return found
+
     # --- who you have written to ---
 
     def note_wrote_to(self, addresses: list[str]) -> None:
