@@ -1072,3 +1072,29 @@ def test_an_address_that_cannot_be_dialled_at_all_goes_on_to_the_next(monkeypatc
     assert sock.family == socket.AF_INET and sock.address == (ip(192, 168, 1, 20), 8080) and made == [socket.AF_INET]
     with pytest.raises(OSError):  # and with nothing that works, the last error comes out
         transcribe._dial(connection, found[:1])
+
+
+def test_the_notes_model_never_reads_a_password_or_a_code_in_the_transcript():
+    import asyncio
+
+    from june_server.meeting_notes import ModelNotes
+    from june_server.models import TranscriptSegment
+
+    class Brain:
+        def __init__(self):
+            self.prompts = []
+
+        async def complete(self, messages, max_tokens=0):
+            self.prompts.append(messages[-1]["content"])
+            return '{"summary": "A call about the account.", "items": []}'
+
+    segments = [
+        TranscriptSegment(at_s=0, until_s=5, who="Robin", text="The temporary password is: tango-61-lemon-zebra and the code is 482913."),
+        TranscriptSegment(at_s=6, until_s=9, who="Sam", text="Ihr Passwort lautet Sonnenblume42, thanks."),
+    ]
+    brain = Brain()
+    asyncio.run(ModelNotes(brain).write(segments))
+    seen = " ".join(brain.prompts)
+    for value in ("tango-61-lemon-zebra", "482913", "Sonnenblume42"):
+        assert value not in seen, value
+    assert "Robin" in seen and "Sam" in seen

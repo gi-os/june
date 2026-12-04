@@ -392,6 +392,19 @@ def test_a_cookie_alone_cant_approve(server):
     assert ok(denied, contract.PROPOSAL)["status"] == "denied"
 
 
+def test_a_browser_cant_loosen_a_privacy_setting_without_its_passkey(server):
+    browser = ready(server)
+    answer = browser.request("PATCH", "/v1/settings/privacy", {"cloud": "allowed"})
+    assert answer.status_code == 200, answer.text
+    request = answer.json()["proposal"]
+    assert answer.json()["cloud"] == "ask" and request["tier"] == "auth"  # letting more through waits for the key
+    refused = browser.post(f"/v1/proposals/{request['id']}", {"decision": "approve", "revision": request["revision"]})
+    fails(refused, 403, "signature_required")  # a cookie alone can't say yes
+    assert browser.get("/v1/settings/privacy").json()["cloud"] == "ask"
+    assert approve(browser, request["id"]).status_code == 200  # its passkey can
+    assert _until(lambda: browser.get("/v1/settings/privacy").json()["cloud"] == "allowed")
+
+
 def test_a_browser_never_approves_unsigned_and_never_counts_as_an_unsigned_approver(settings):
     # A server that had a phone without keys before signed approvals: signed only stays off, so that phone may
     # approve unsigned. A browser may not, with or without a passkey.
