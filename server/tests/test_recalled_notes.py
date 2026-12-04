@@ -64,6 +64,7 @@ def test_a_card_raised_by_a_note_from_mail_says_so_and_marks_the_value_from_the_
     reply, _ = chat(june, "Write down how to pay Sam Rivera.")
     (card,) = reply.proposals
     assert card.outside_note == "mail" and card.read_outside is None  # approved in the app, with its own line
+    assert card.tier == "auth"  # a file card from chat can't be undone, so it asks with Face ID on its own, as on main
     text = next(detail for detail in card.details if detail.id == "content")
     assert text.from_note == "mail"  # the number came from the note, not from them
     assert next(detail for detail in card.details if detail.id == "path").from_note is None
@@ -112,6 +113,7 @@ def test_a_card_from_a_note_asks_with_a_tap_only_for_what_stays_at_home():
     for kind in ("mail.send", "message.send", "browser.click", "browser.type", "mcp.call", "skill.write", "device.add", "policy.change", "job.change"):
         assert tier_for(kind, outside_note=True) == "auth", kind
     assert tier_for("memory.write", read_outside=True) == "auth" and tier_for("memory.write") == "tap"
+    assert tier_for("memory.write", at_least="auth", outside_note=True) == "auth"  # a kind's own Face ID is never lowered
 
 
 def test_a_card_outside_a_turn_is_never_marked(june):

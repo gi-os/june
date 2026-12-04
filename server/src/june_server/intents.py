@@ -50,9 +50,10 @@ AUTH = MONEY | frozenset({
     "mcp.connect", "skill.install", "device.add", "policy.change", "app.install", "app.link",
 })
 # What stays at home and can be undone: keep a note, add or finish a reminder, file something in June's workspace, plan a
-# job. A closed list (#534): a card raised only because a note from outside came up asks for these with a tap, and for
-# anything not on it (send, post, pay, sign in, run a command, a connector call that writes, a new device or skill, a
-# looser setting) with Face ID, as after outside text read in the turn.
+# job. A closed list (#534): a card raised only because a note from outside came up keeps a tap for these when the card
+# asks with a tap on its own, and asks for anything not on it (send, post, pay, sign in, run a command, a connector call
+# that writes, a new device or skill, a looser setting) with Face ID, as after outside text read in the turn. A card that
+# asks with Face ID on its own still does: a note never lowers it.
 STAYS_HOME = frozenset({"memory.write", "reminders.add", "reminders.done", "file.write", "job.create"})
 # Approved only once, never as a grant.
 ONCE_ONLY = frozenset({"device.add", "policy.change", "mcp.connect", "skill.install", "pinned.write", "job.change", "app.install", "app.link"})
@@ -167,8 +168,8 @@ def tier_for(
     """Which key must sign: ``auth`` for the kinds in AUTH, every command kind (``command.*``), anything that
     spends, and anything raised after the task read outside text (``read_outside``), so the owner looks with Face ID
     whatever the app does; ``tap`` otherwise. A card raised only because a note from outside came up by itself
-    (``outside_note``, #534) asks with a tap only for what stays at home and can be undone (``STAYS_HOME``), and with Face
-    ID for anything else. ``at_least`` can raise it to ``auth``, never lower it."""
+    (``outside_note``, #534) keeps a tap only for what stays at home and can be undone (``STAYS_HOME``), and asks with
+    Face ID for anything else. ``at_least`` can raise it to ``auth``, and nothing lowers it."""
     if kind in AUTH or kind.startswith("command.") or amount or at_least == "auth" or read_outside:
         return "auth"
     if outside_note and kind not in STAYS_HOME:
