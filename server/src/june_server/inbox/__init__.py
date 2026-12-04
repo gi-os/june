@@ -790,7 +790,10 @@ class Inbox:
                 if verdict is None:
                     self.store.mark_unread(thread.key, thread.version)
                 else:
-                    self.store.mark_learned(thread.key, thread.version, verdict.card_data())
+                    kept = verdict.card_data()
+                    if thread.verdict.get("personal"):
+                        kept["personal"] = True  # once a thread holds something that stays personal, its cards stay quiet
+                    self.store.mark_learned(thread.key, thread.version, kept)
                     if verdict.instructs and thread.source == "mail":
                         self._tell_about_orders(thread)
 
