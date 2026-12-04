@@ -32,6 +32,9 @@ and recent first-word times. Message ids and model names only, never what a mess
 It also tells a policy file the gate can't read apart from a missing model (``look_at_policy``). Since the gate
 (#140), such a file (a name the Sentinel doesn't know, bad JSON) makes June refuse everything, reading included,
 while the server and the model are fine: up, answering, and unable to do anything. It has its own card and line.
+A log she can't write stops her acting too (reading still works), and is told the same way (``look_at_log``): one card
+and one line, and one more when it can be written again. ``look_at_gate`` looks at both at once, which a Desk task that
+stopped for either calls so the owner doesn't wait for the next look.
 
 The model box is watched on a home server with a model at home; the policy on any home server. With sample data
 it does nothing and every method passes straight through.
@@ -68,6 +71,8 @@ FILE = "brain.json"
 CARD_ID = "card_brain_down"
 POLICY_CARD = "card_policy_stuck"
 POLICY_FILE = "sentinel.json"  # the Sentinel's own name for it
+LOG_CARD = "card_log_stuck"
+LOG_FILE = "audit.jsonl"
 # What the server writes in the chat starts like a check-in's id: that's what the app takes in when it refreshes
 # the chat without a full reload (AppStore.refreshChatCheckIns). Message ids are otherwise opaque.
 SAID_PREFIX = "msg_checkin_brain_"  # and a late answer's, threads.LATE_PREFIX
@@ -225,6 +230,7 @@ class BrainWatch:
         self.missed: list[str] = [i for i in box.get("missed") or [] if isinstance(i, str)]
         self._dirty = bool(saved) and not same_box and any(saved.get(key) for key in ("down_since", "told", "missed"))
         self.policy_problem: str | None = saved.get("policy_problem") if isinstance(saved.get("policy_problem"), str) else None
+        self.log_problem: str | None = saved.get("log_problem") if isinstance(saved.get("log_problem"), str) else None
         self.switches: list[dict] = [s for s in saved.get("switches") or [] if isinstance(s, dict)][-KEPT_SWITCHES:]
         samples = saved.get("first_words") or {}
         self.samples: dict[str, list[float]] = {
@@ -248,6 +254,8 @@ class BrainWatch:
             self._show_card()  # a restart in the middle of an outage: the card comes back, nothing is said twice
         if self.policy_problem:
             self.state.today.put(self._policy_card(self.policy_problem))
+        if self.log_problem:
+            self.state.today.put(self._log_card(self.log_problem))
         self._job = self._loop.create_task(self._looking())
 
     async def stop(self) -> None:
@@ -266,7 +274,7 @@ class BrainWatch:
             try:
                 if self.active:
                     await self.look_now()
-                self.look_at_policy()
+                self.look_at_gate()
                 self._save(only_if_changed=True)
             except Exception:
                 log.exception("Couldn't look at the model server")
@@ -417,6 +425,54 @@ class BrainWatch:
             self._save()
             self.state.today.remove(POLICY_CARD)
             self._say("my policy file reads again, so i can do things again")
+
+    # --- the log ---
+
+    def _log_card(self, why: str) -> Card:
+        return Card(
+            id=LOG_CARD,
+            kind="home_lab",
+            tag="Home lab",
+            pebble="clay",
+            title="June can't act right now",
+            body=f"Her log ({LOG_FILE}) can't be written: {why}. She can still talk and look things up, but does nothing else until it's fixed.",
+            actions=[],
+            sources=[],
+            created_at=clock.now(),
+        )
+
+    def look_at_log(self) -> None:
+        """The gate's log, as the gate sees it. A log she can't write stops June acting (reading still works): say so
+        once, apart from the model box and the policy file, and once more when it can be written again."""
+        gate = getattr(self.state, "gate", None)
+        try:
+            problem = gate.sentinel.log_problem() if gate is not None else ""
+        except Exception:
+            log.exception("Couldn't look at the log")
+            return
+        why = str(problem)[:160] if problem else None
+        if why and not self.log_problem:
+            self.log_problem = why
+            self._save()
+            self.state.today.put(self._log_card(why))
+            self._say(f"I can talk, but I can't act right now because I can't write my log ({why}). I'll pick it up as soon as it's fixed.")
+            self.notify("log", "June can't act right now", "Her log can't be written.")
+            log.warning("Told you the log stops June: %s", why)
+        elif not why and self.log_problem:
+            self.log_problem = None
+            self._save()
+            self.state.today.remove(LOG_CARD)
+            self._say("I can write my log again, so I can act again.")
+
+    def look_at_gate(self) -> None:
+        """Both things that can stop June on their own, her policy file and her log: look at them now, not at the next look."""
+        if not self.real:
+            return
+        try:
+            self.look_at_policy()
+            self.look_at_log()
+        except Exception:
+            log.exception("Couldn't tell you what stops June")
 
     def _down_words(self) -> str:
         """What the app is told when a message can't be answered because the box is down."""
@@ -670,6 +726,7 @@ class BrainWatch:
                 "told": self.told,
                 "missed": list(self.missed),
                 "policy_problem": self.policy_problem,
+                "log_problem": self.log_problem,
                 "loaded": self.loaded,
                 "switches": list(self.switches),
                 "first_words": {model: list(times) for model, times in self.samples.items()},

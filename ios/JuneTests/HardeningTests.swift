@@ -48,7 +48,7 @@ struct ServerAddressTests {
     }
 
     @Test func theMessageSaysWhatToDoInShortWords() {
-        #expect(ServerAddress.Problem.plainHTTP(host: "x").message == "Plain http isn't safe here. Use https or a Tailscale address.")
+        #expect(ServerAddress.Problem.plainHTTP(host: "x").message == "Plain http is not safe here. Use https or a Tailscale address.")
         #expect(JuneAPIError.insecureAddress.userMessage == "Use https or a Tailscale address.")
     }
 

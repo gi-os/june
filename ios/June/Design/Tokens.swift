@@ -136,7 +136,7 @@ extension View {
 enum DayKey {
     static let calendar: Calendar = {
         var c = Calendar(identifier: .gregorian)
-        c.locale = Locale(identifier: "en_US")
+        c.locale = Locale(identifier: "en_US_POSIX")
         return c
     }()
 
@@ -156,44 +156,45 @@ enum DayKey {
         return Self.key(s)
     }
 
-    private static func fmt(_ d: Date, _ style: Date.FormatStyle) -> String {
-        d.formatted(style.locale(Locale(identifier: "en_US")))
+    /// What is shown follows the phone's own region and clock; only the keys above are fixed.
+    private static func fmt(_ d: Date, _ style: Date.FormatStyle, _ locale: Locale) -> String {
+        d.formatted(style.locale(locale))
     }
 
     /// "Nov 24"
-    static func short(_ key: String) -> String {
+    static func short(_ key: String, locale: Locale = .autoupdatingCurrent) -> String {
         guard let d = date(key) else { return key }
-        return fmt(d, .dateTime.month(.abbreviated).day())
+        return fmt(d, .dateTime.month(.abbreviated).day(), locale)
     }
 
     /// "Monday, Nov 30"
-    static func long(_ key: String) -> String {
+    static func long(_ key: String, locale: Locale = .autoupdatingCurrent) -> String {
         guard let d = date(key) else { return key }
-        return fmt(d, .dateTime.weekday(.wide).month(.abbreviated).day())
+        return fmt(d, .dateTime.weekday(.wide).month(.abbreviated).day(), locale)
     }
 
-    static func weekdayShort(_ key: String) -> String {
+    static func weekdayShort(_ key: String, locale: Locale = .autoupdatingCurrent) -> String {
         guard let d = date(key) else { return key }
-        return fmt(d, .dateTime.weekday(.abbreviated))
+        return fmt(d, .dateTime.weekday(.abbreviated), locale)
     }
 
-    static func weekdayWide(_ key: String) -> String {
+    static func weekdayWide(_ key: String, locale: Locale = .autoupdatingCurrent) -> String {
         guard let d = date(key) else { return key }
-        return fmt(d, .dateTime.weekday(.wide))
+        return fmt(d, .dateTime.weekday(.wide), locale)
     }
 
-    static func dayNumber(_ key: String) -> String {
+    static func dayNumber(_ key: String, locale: Locale = .autoupdatingCurrent) -> String {
         guard let d = date(key) else { return key }
-        return fmt(d, .dateTime.day())
+        return fmt(d, .dateTime.day(), locale)
     }
 
-    static func monthYear(_ key: String) -> String {
+    static func monthYear(_ key: String, locale: Locale = .autoupdatingCurrent) -> String {
         guard let d = date(key) else { return key }
-        return fmt(d, .dateTime.month(.wide).year())
+        return fmt(d, .dateTime.month(.wide).year(), locale)
     }
 
-    static func ariaDay(_ key: String) -> String {
+    static func ariaDay(_ key: String, locale: Locale = .autoupdatingCurrent) -> String {
         guard let d = date(key) else { return key }
-        return fmt(d, .dateTime.weekday(.wide).day().month(.wide))
+        return fmt(d, .dateTime.weekday(.wide).day().month(.wide), locale)
     }
 }
