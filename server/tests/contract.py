@@ -259,7 +259,8 @@ PROPOSAL = {
     "kind": OneOf("order", "booking", "purchase", "email", "message", "calendar", "reminder", "payment", "other"),
     "title": text,
     "summary": text,
-    "details": [{"id": ident, "label": text, "value": text, "editable": boolean}],
+    "details": [{"id": ident, "label": text, "value": text, "editable": boolean,
+                 "from_note": Opt(OneOf("mail", "messages", "calendar", "web", "claude", "reminders", "notes", "photos", "meetings", "files", "apps"))}],  # new in the next contract version
     "revision": size,
     "cost": Opt(MONEY),
     "pays_from": Opt(text),
@@ -273,6 +274,7 @@ PROPOSAL = {
     "intent": Opt(INTENT),
     "grant_options": Opt([OneOf("once", "task", "until")]),
     "read_outside": Opt(boolean),
+    "outside_note": Opt(OneOf("mail", "messages", "calendar", "web", "claude", "reminders", "notes", "photos", "meetings", "files", "apps")),  # new in the next contract version
     "approved_by": Opt({"device_id": Opt(ident), "name": Opt(text), "signed_with": OneOf("tap", "auth", "none"), "at": iso_time}),
 }
 
