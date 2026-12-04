@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import json
+import logging
 import os
 import re
 import secrets
@@ -35,6 +36,8 @@ from pathlib import Path
 
 from .. import clock
 from .manifest import Manifest, Package, parse
+
+log = logging.getLogger("june.app_packages")
 
 INSTALL_ID = re.compile(r"^(app_[0-9a-f]{8}|con_[a-z0-9]{1,20})$")
 ACCOUNT = re.compile(r"^[a-z0-9_]{1,16}-[0-9]{1,3}$")
@@ -111,6 +114,7 @@ class Record:
     last_run: str = ""
     problem: str = ""
     skipped: str = ""  # a catalog version the owner rolled back from: the catalog sync doesn't put it in again by itself
+    installing: bool = False  # saved while an install's first runs go: one still set at start was cut off (``clear_leftovers``)
 
     def account(self, account_id: str) -> AccountRecord | None:
         return next((account for account in self.accounts if account.id == account_id), None)
@@ -361,6 +365,36 @@ class Store:
                     shutil.rmtree(path, ignore_errors=True)
 
     # --- staging a package while its card waits ---
+
+    def clear_leftovers(self) -> list[str]:
+        """At start, what a server that stopped mid-way left (issue 583). Every staged copy goes: a restart ends the cards
+        they were for. So does an app folder that never got its ``app.json`` (cut off as it was made), and an install whose
+        first runs never finished (``installing``): its card already says it may not have happened, and now it didn't.
+        A folder whose ``app.json`` can't be read stays, with a warning: it may be an app with keys. Returns what went."""
+        gone: list[str] = []
+        if not self.root.is_dir():
+            return gone
+        with self._lock:
+            pending = self.root / ".pending"
+            for path in sorted(pending.iterdir()) if pending.is_dir() else []:
+                shutil.rmtree(path, ignore_errors=True)
+                gone.append(f".pending/{path.name}")
+            for path in sorted(self.root.iterdir()):
+                if not INSTALL_ID.match(path.name) or path.is_symlink() or not path.is_dir():
+                    continue
+                if not (path / "app.json").exists():
+                    shutil.rmtree(path, ignore_errors=True)
+                    gone.append(path.name)
+                    continue
+                try:
+                    cut_off = self.get(path.name).installing
+                except KeyError:
+                    log.warning("app packages: %s has an app.json that can't be read; left as it is", path.name)
+                    continue
+                if cut_off:
+                    shutil.rmtree(path, ignore_errors=True)
+                    gone.append(path.name)
+        return gone
 
     def stage(self, package: Package) -> Path:
         """A private copy of the package, so what is installed is what the card showed."""

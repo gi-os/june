@@ -178,6 +178,9 @@ class Packages:
         self.proposals = proposals
         self.grants = grants
         self.store = Store(root, now=now)
+        for gone in self.store.clear_leftovers():  # a server that stopped mid-way: staged copies, half-made apps
+            log.info("app packages: removed %s, left by a server that stopped mid-way", gone)
+        self._staged: dict[str, Path] = {}  # proposal id -> the staged copy its card pins, until the card ends
         self.runtime = AppRuntime(
             gate, self.store, backend=backend, ca_folder=root / ".ca", limits=limits, python=python, connect=connect, upstream=upstream,
             pause=self.june_pauses,
@@ -324,6 +327,7 @@ class Packages:
                     last_sync = loop.time()
                     await self.sync_catalog()
                 await self.take_inbox()
+                self.tidy_staged()
                 for record in self.store.all():
                     self.review_held(record)  # a held tool's card, back after a restart or an expiry
                 await self.run_due()
@@ -486,7 +490,20 @@ class Packages:
             proposal, action=approved, on_deny=denied, on_changed=denied,
             intent=intents.parts("app.install", manifest.id, text, at_least="auth"),
         )
+        self._staged[proposal.id] = staged
         return proposal
+
+    def tidy_staged(self) -> list[str]:
+        """Remove the staged copy of each card that has ended without running (it ran out, or was withdrawn). A denied
+        card and a finished install remove theirs already. Returns the cards whose copy went."""
+        gone = []
+        for proposal_id, staged in list(self._staged.items()):
+            ended = not self.proposals.has(proposal_id) or self.proposals.get(proposal_id).status in ("expired", "denied", "done", "failed")
+            if ended:
+                shutil.rmtree(staged, ignore_errors=True)
+                del self._staged[proposal_id]
+                gone.append(proposal_id)
+        return gone
 
     def _can_run(self, manifest: Manifest) -> None:
         """What this server can't run is refused before any card, for an install and an update alike."""
@@ -511,13 +528,16 @@ class Packages:
         record = Record(
             install_id=install_id(manifest, set(self.store.ids())), package_id=manifest.id, name=manifest.name, version=manifest.version,
             digest=digest, origin=origin, installed_at=now, updated_at=now, reviewed=reviewed,
-            hosts=[host.host for host in manifest.hosts], reach=reach(manifest, self._skill_text(package)),
+            hosts=[host.host for host in manifest.hosts], reach=reach(manifest, self._skill_text(package)), installing=True,
         )  # fmt: skip
 
         async def install() -> Record:
-            self.store.install(package, record)
+            self.store.install(package, record)  # saved with ``installing``: a server cut off now removes it at start
             try:
                 await self._first_runs(record, manifest)
+                done = self.store.get(record.install_id)  # as the first runs left it
+                done.installing = False
+                self.store.save(done)
             except BaseException:
                 await self.runtime.stop(record.install_id)
                 shutil.rmtree(self.store.folder(record.install_id), ignore_errors=True)
@@ -635,6 +655,7 @@ class Packages:
             proposal, action=approved, on_deny=lambda: shutil.rmtree(staged, ignore_errors=True),
             intent=intents.parts("app.install", install_id, "".join(f"{line}\n" for line in lines), at_least="auth"),
         )
+        self._staged[proposal.id] = staged
         return {"done": "asked", "proposal": proposal}
 
     async def _apply_update(self, record: Record, package: Package, origin: str, reviewed: str, new_reach: dict) -> None:

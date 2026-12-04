@@ -87,6 +87,10 @@ App rooms get their own, which reads inside https:
   aside when the card is made; approving it checks that copy's digest, installs it, lists and pins the tools'
   descriptions (a tool the manifest lists that the program doesn't fails the install), and runs the view once. What
   June Did: "Installed Library", with Undo.
+- **Nothing half-done is kept.** The copy goes when its card ends: denied, installed, failed, or run out (on the next
+  round, within seconds). An install is saved with `installing` until its first runs finish. At start, every staged
+  copy goes (a restart ends the cards), and so do an app folder with no `app.json` and an install still `installing`:
+  after a restart the app is in the list, or nothing is. A folder whose `app.json` can't be read is left, with a warning.
 - **Updates.** A catalog app whose new version reaches no further (the same kinds, hosts, queries, accounts, scopes,
   tool classes, requests, runs, links and skill text) updates on its own, keeping the old version for roll back.
   A tool whose description changed in such an update is held until the owner approves it. Anything that reaches
