@@ -34,8 +34,7 @@ final class JourneysUITests: XCTestCase {
 
     @MainActor
     private func noErrors(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        // (not a card's note, "Could not check this": the sample Today has an unchecked card on purpose)
-        let error = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Could not' AND identifier != 'streamNote'")).firstMatch
+        let error = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Could not'")).firstMatch
         XCTAssertFalse(error.exists, "Error on screen: \(error.label)", file: file, line: line)
     }
 
