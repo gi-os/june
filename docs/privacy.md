@@ -1,15 +1,16 @@
 # June privacy policy
 
-Last updated: December 1, 2026
+Last updated: December 4, 2026
 
 June is a personal assistant. It runs on a server you set up, and the June app on your iPhone is how you use it. This page says what the app does with your information.
 
 ## The short version
 
-- Your information stays on your own server. The June app talks only to the server you pair it with.
+- June keeps your information on your own server. The June app talks only to the server you pair it with.
 - We don't run a June service. We never receive your data, and we have no way to see it.
 - There is no tracking, no advertising and no analytics in the app.
 - If you set your server up to use Claude, some of what you ask June goes to Anthropic. See "June on Claude" below.
+- Notifications reach your phone through Apple. On a new setup they carry no words. See "Notifications" below.
 
 ## What the app reads, and where it goes
 
@@ -39,6 +40,14 @@ A server can run June on a model at home, or on Claude through Anthropic's API. 
 - Photos you attach to a message go to Anthropic only when Claude answers that message.
 
 If you connect Claude (the Claude app or Claude Code) to your June server, Claude can read June's notes and add to them when you ask it to. That is a connection between your server and your Claude account.
+
+## Notifications
+
+When June has something for you, your server sends a notification to your phone through Apple's push service, the way every iPhone app's notifications travel. Apple handles it under Apple's privacy policy.
+
+- **On a new setup, a notification carries no words.** It says only that June has something for you, and the app gets the words from your own server.
+- **If the server's private notifications setting is turned off,** a notification carries a short title and one line, and those words pass through Apple. Anything from a category marked never send, anything about money and anything from a recorded meeting still arrives with no words.
+- A server set up before that setting existed sends the words until it is turned on. `june doctor` on the server says which it is.
 
 ## What we collect
 
