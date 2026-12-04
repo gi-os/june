@@ -24,6 +24,8 @@ from .brain_watch import SWITCH_FIX, first_words, switch_note
 from .checks import ANTHROPIC_VERSION, Tools, _kind_of, answer, chromium_installed, claude_answers, healthy, playwright_present
 from .config import ConfigError, KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
+from .pair_page import PLAIN_HTTP_NOTE, plain_http_only
+from .saving import FIX, disk_problem
 from .probe import models_at
 from .sentinel import Sentinel
 from .tunnel import CONFIG_FILE, CONNECT_PATHS, is_public_tunnel, read_routes, restart_hint, running_tunnel
@@ -89,6 +91,15 @@ class Doctor:
         except OSError as problem:
             return fail("Data folder", f"{folder} cannot be written: {problem.strerror or problem}", "june setup")
         return ok("Data folder", f"{folder} can be written")
+
+    def disk(self) -> Line:
+        """Whether the disk has room to save what you change. June keeps a reserve there for the changes that make her safer
+        (saving.py): a full disk with no reserve left means a pause or a "never send" could be lost in a restart."""
+        found = disk_problem(self.view.data_dir)  # the words of the gate's `problem` and of the card on Today, in two halves
+        if found is None:
+            return ok("Disk", "there is room to save changes")
+        what, full = found
+        return fail("Disk", what, f"{FIX} Then restart June.") if full else warn("Disk", what, FIX)
 
     @staticmethod
     def loose(path: Path) -> int | None:
@@ -200,6 +211,14 @@ class Doctor:
         fix = f"tailscale serve --bg {self.view.port}" if host.endswith(".ts.net") else "june setup"
         return fail("Public URL", f"{address} does not answer", fix)
 
+    def phone(self) -> list[Line]:
+        """A phone that reaches June only over plain http can't pair or approve: the server takes both over https,
+        from this machine or over Tailscale (routes/pairing.py, routes/proposals.py). Said when that is the case."""
+        view = self.view
+        if plain_http_only(view.public_url, view.host, self.t.container):
+            return [warn("Phone", PLAIN_HTTP_NOTE, "run june setup and pick Tailscale")]
+        return []
+
     def tunnel(self) -> list[Line]:
         """The Claude app's public address carries /mcp, /oauth and /.well-known, and none of the rest of June.
 
@@ -288,7 +307,8 @@ class Doctor:
         found = find_soul(configured, start=self.view.base)
         if found is not None and found.is_file():
             return ok("SOUL.md", str(found))
-        return fail("SOUL.md", "not found, so June has no personality", "june setup")
+        # Setup downloads nothing: the installer copies the file from the release (deploy/install.sh).
+        return fail("SOUL.md", "not found, so June has no personality", f"run the install line again, or copy SOUL.md from the repository into {self.view.base}")
 
     def command_sandbox(self) -> Line:
         """Whether commands June runs after your approval are fenced in."""
@@ -358,6 +378,13 @@ class Doctor:
             return [ok("Autonomy", "sentinel.json and the settings agree"), *lines]
         return [*(warn("Autonomy", note, "change it in Settings, or edit sentinel.json") for note in notes), *lines]
 
+    def research(self) -> Line:
+        """Research reads the web only in a workroom (server/docs/research.md): without one it isn't offered."""
+        level, _, _ = rooms.doctor_line(self.settings)
+        if level == "ok":
+            return ok("Research", "offered: it reads the web in a room of the workroom")
+        return Line("Research", "skip", "not offered: it reads the web only in a workroom, and this server has none (server/docs/workroom.md)")
+
     def hardening(self) -> list[Line]:
         """File modes, links out of the workspace, synced folders, disk encryption and risky settings (hardening.py)."""
         found = hardening.check_all(self.settings)
@@ -374,11 +401,13 @@ class Doctor:
     def lines(self) -> list[Line]:
         return [
             self.data_folder(),
+            self.disk(),
             self.brain(),
             *self.model_speed(),
             self.key_file(),
             self.service(),
             self.public_address(),
+            *self.phone(),
             *self.tunnel(),
             self.browser(),
             self.bitwarden(),
@@ -386,6 +415,7 @@ class Doctor:
             self.soul(),
             self.command_sandbox(),
             Line("Workroom", *rooms.doctor_line(self.settings)),
+            self.research(),
             self.split(),
             self.budgets(),
             *self.autonomy(),

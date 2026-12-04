@@ -39,6 +39,7 @@ from .models import Body, IsoTime, Model
 log = logging.getLogger("june.activity")
 
 KEEP_DAYS = 90
+MAIL_ORDERS = "mail_orders"  # the ``noun`` of an entry that says a mail tried to give June orders: the recap puts it first, in words of its own
 RECAP_AT = "20:00"  # the evening recap card and push come after this time, if June did anything on her own
 
 ActivityKind = Literal["made", "changed", "removed", "sent", "filed", "scheduled", "connected", "remembered", "ran", "bought", "other"]
@@ -343,10 +344,15 @@ class ActivityLog:
         if not done:
             return None
         counts: Counter[tuple[str, str]] = Counter()
+        orders = 0
         for item in done:
+            if item.get("noun") == MAIL_ORDERS:
+                orders += int(item.get("count", 1))
+                continue
             verb, noun = _PHRASE[item["kind"]]
             counts[(item["kind"], item.get("noun") or noun)] += int(item.get("count", 1))
-        phrases = []
+        # A mail that tried to give June orders comes first, so it is never the thing "and more" leaves out.
+        phrases = [f"ignored {orders} {'mail' if orders == 1 else 'mails'} that tried to give me orders"] if orders else []
         for (kind, noun), count in counts.most_common():
             phrases.append(f"{_PHRASE[kind][0]} {count} {_plural(noun, count)}")
         more = len(phrases) > MOST_PHRASES

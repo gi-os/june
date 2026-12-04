@@ -501,7 +501,9 @@ def test_a_page_is_read_in_a_room_of_its_own_through_the_gate_with_no_cookies(tm
     fetched = [entry for entry in sentinel.tail(100) if entry.get("kind") == "net.fetch" and entry["ev"] == "check"]
     assert [(entry["target"], entry["detail"], entry["verdict"]) for entry in fetched] == [
         ("pages.example:80/a", "a research task", "allow"), ("pages.example:80/b", "a research task", "allow"),
+        (f"{ip(10, 0, 0, 5)}:80/router", "a research task", "deny"),  # the home network: turned away before the rules, and a line in the log
     ]
+    assert (fetched[2]["rule"], fetched[2]["reason"]) == ("address", "Not a public address")
 
 
 MUTE = "import time; time.sleep(61.25)"  # a marker no other program uses

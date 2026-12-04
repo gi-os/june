@@ -43,7 +43,7 @@ def model_server():
 
 def status_with(settings, tmp_path, **changes):
     configured = dataclasses.replace(settings, source=tmp_path / "june.local.toml", **changes)
-    with TestClient(create_app(configured)) as client:
+    with TestClient(create_app(configured), client=("127.0.0.1", 50000)) as client:
         token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
         body = ok(client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}), contract.STATUS)
     return {machine["role"]: machine for machine in body["machines"]}, {model["id"]: model for model in body["models"]}
