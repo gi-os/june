@@ -4,9 +4,9 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 ## Unreleased
 
-### Changed
+### Security
 
-- **The updater checks before it restarts and after.** A release is installed and tested in a folder of its own, away from the copy June runs from, and its own config check is run against this machine's real config first: a release that refuses the config is not installed, and the log says why in one line. After the restart the updater waits for June to answer `/healthz` and goes back to the previous version if it doesn't. A failed run logs the last lines of what failed. A refused newer tag is logged even when an older good release installs in the same run, and a copy with changes that aren't committed is never updated over. If an update is cut off between moving and restarting, the next run finishes it or goes back, and no longer says "staying on this version" when the copy is ahead of the running server. New commands for it: `june-server config-check` and `june-server wait-ready`. Details: `server/docs/deploy.md`.
+- **A wrong value in the config stops the server instead of changing what it does.** Every on/off switch (`[privacy] mail`, `messages`, `work_accounts`, `[checkins] enabled`, `[worker] enabled`, `[server] docs` and the rest) takes only `true` or `false`, without quotes: a quoted `"false"` used to count as on. Numbers must be whole numbers in range, text must be text. The server says which section and key and what it accepts, in one line and with no traceback; `june doctor` and `june-server check` say the same without starting it. A file with a byte-order mark is refused with a line that says so. A misspelled key or section, which was ignored in silence, now stops the server where a typo would leave something on (`[privacy]`, `[zones]`, `[actions]`, `[outlook]`, `[push]`, `[checkins]`, `[worker]`, `[server]`, and any section name that is nearly a real one), and is a warning that names it and the closest real name everywhere else.
 
 ## 0.7.0 (2026-12-03)
 

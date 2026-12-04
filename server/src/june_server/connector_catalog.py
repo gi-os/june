@@ -14,6 +14,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from .config_types import typed
+
 CONNECTOR_ID = re.compile(r"con_[a-z0-9]{1,20}")
 DOMAIN = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
 
@@ -26,6 +28,7 @@ def _private_address(host: str | None) -> bool:
         return False
 
 
+@typed("[[connectors.add]]")
 @dataclass(frozen=True)
 class Entry:
     id: str  # con_notion: the Source id, and what goes in never_send
