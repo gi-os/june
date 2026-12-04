@@ -1034,7 +1034,7 @@ class Devices:
                 cookies = self.cookies_of(device_id) if self.cookies_of is not None else []
                 self.remember_not_approved([digest, *cookies], state, removed["device_name"])
                 if was_held:
-                    self._event(state, _public(removed), by)
+                    self._event(state, _public(removed), "the device itself" if actor and actor == device_id else by)
         if removed is not None:
             self._gone(removed)
             if not saved:

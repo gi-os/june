@@ -111,7 +111,7 @@ def unpair(request: Request) -> Response:
     devices = request.app.state.devices
     device = devices.record(token) if token else web.web_device(request)
     if device is not None and device["held"]:
-        devices.revoke_id(device["id"], because="denied", by="the device itself", actor=device["id"])
+        devices.revoke_id(device["id"], because="denied", by=device.get("device_name") or "itself", actor=device["id"])
         if not token:
             web.clear_cookie(done)
         return done

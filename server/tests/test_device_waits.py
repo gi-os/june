@@ -58,7 +58,7 @@ def names(device):
 
 def gate_lines(server) -> list[dict]:
     """What the gate's log says about devices that wait."""
-    return [entry for entry in read_tail(server.app.state.sentinel.audit_path, 500) if entry.get("kind") == "device.add"]
+    return [entry for entry in read_tail(server.app.state.sentinel.audit_path, 500) if entry.get("kind") == "device.add" and entry.get("ev") == "result"]
 
 
 def nothing_left(server, device_id: str) -> None:
@@ -71,7 +71,7 @@ def nothing_left(server, device_id: str) -> None:
 
 
 def gate_lines_of(client) -> list[dict]:
-    return [entry for entry in read_tail(client.app.state.sentinel.audit_path, 500) if entry.get("kind") == "device.add"]
+    return [entry for entry in read_tail(client.app.state.sentinel.audit_path, 500) if entry.get("kind") == "device.add" and entry.get("ev") == "result"]
 
 
 def code_of(fingerprint: str) -> str:
