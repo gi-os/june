@@ -324,9 +324,16 @@ class Devices:
         """Write the devices (saving.py), ``NotSaved`` (a 503) when they can't be. The default is that the change is in effect
         already and only takes power away (a phone removed): it stays, and is tried again. Pairing and letting a device in give
         power: ``takes=False``, and nothing is kept if they can't be written."""
-        self.saver.write(self._path, json.dumps(self._devices, indent=2), takes=takes)
+        self.saver.write(self._path, json.dumps(self._devices, indent=2), takes=takes, again=self._write_again)
         self._stamp = self._stat()
         self._unsaved.clear()  # what was written is what is in memory, the removed ones left out
+
+    def _write_again(self) -> None:
+        """The saver's retry for devices.json. What waits is what is unsaved here (``_unsaved``, the removals), never a copy
+        of the file made then: another process (``june devices revoke``) may have changed it since. So the file is read as it
+        is now, under the lock every change takes, the unsaved removals are taken out of it, and that is written."""
+        with self._changing():  # reads the file, and drops what is unsaved from what it read
+            self._save()  # raises NotSaved again while there is no room; the saver keeps waiting
 
     def _save_removal(self, digest: str) -> bool:
         """Save after a removal. If it can't be written the device stays removed in memory and is never read back from

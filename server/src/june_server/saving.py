@@ -145,6 +145,10 @@ class Saver:
         self._reserve = reserve
         self._lock = threading.RLock()
         self.pending: dict[Path, tuple[str, int]] = {}  # the newest text of each file that could not be written
+        # For a file that another process can change too (devices.json): the store's own way to write it again, built from
+        # the file as it is then. What waits is the store's unsaved change, not this text: a stale copy must never go over
+        # what another process wrote since. ``retry`` calls it with no lock of this saver held, so the store takes its own first.
+        self.again: dict[Path, Callable[[], None]] = {}
         # Told when what the owner should know changes, as ``(kind, words)``: ``waiting`` (a change is on but not saved),
         # ``full`` or ``nearly`` (the disk), and when it is over ``saved`` (what waited is on the disk now) or ``room``.
         # Set by the server.
@@ -196,10 +200,13 @@ class Saver:
 
     # --- the write ---
 
-    def write(self, path: Path, text: str, *, takes: bool, mode: int = 0o600) -> None:
+    def write(
+        self, path: Path, text: str, *, takes: bool, mode: int = 0o600, again: Callable[[], None] | None = None,
+    ) -> None:
         """Write ``text`` to ``path``. ``takes``: the change takes power away and is already applied in memory, so a failure
         keeps it and is retried; otherwise it gives power and nothing has been applied yet, so a failure drops it. Raises
-        ``NotSaved`` when it could not be written."""
+        ``NotSaved`` when it could not be written. ``again``: for a file another process changes too, the store's own way to
+        write it later, instead of this text (it must read the file as it is then, under the store's own lock)."""
         path = Path(path)
         failed: NotSaved | None = None
         with self._lock:
@@ -212,12 +219,20 @@ class Saver:
                     try:
                         self._write(path, text, mode)
                         problem = None
-                    except OSError as again:
-                        problem = again
+                    except OSError as second:
+                        problem = second
                 if problem is not None:
                     failed = self._failed(path, text, mode, takes, problem)
+                    if takes and again is not None:
+                        self.again[path] = again
+                    else:
+                        self.again.pop(path, None)
+                else:
+                    self.pending.pop(path, None)  # the reserve made room, and this is the newest text of the file
+                    self.again.pop(path, None)
             else:
                 self.pending.pop(path, None)  # a newer write of this file replaces one that was waiting
+                self.again.pop(path, None)
                 self._after_success(path)
         self._tell()
         if failed is not None:
@@ -237,7 +252,7 @@ class Saver:
     def _after_success(self, written: Path | None) -> None:
         """A write worked, so there is room, or the folder is fine again: try what was waiting, and the reserve."""
         for path, (text, mode) in list(self.pending.items()):
-            if path == written:
+            if path == written or path in self.again:  # the store writes its own again, in ``retry``
                 continue
             try:
                 self._write(path, text, mode)
@@ -251,6 +266,7 @@ class Saver:
         """A change that was waiting to be saved is not wanted any more (the pause was lifted): forget it."""
         with self._lock:
             self.pending.pop(Path(path), None)
+            self.again.pop(Path(path), None)
         self._tell()
 
     def retry(self) -> int:
@@ -258,6 +274,15 @@ class Saver:
         still waiting."""
         with self._lock:
             self._after_success(None)
+            hand_back = [(path, work) for path, work in self.again.items() if path in self.pending]
+        for path, work in hand_back:  # with no lock of ours held: the store takes its own, then writes through ``write``
+            try:
+                work()
+            except NotSaved:
+                pass  # still no room: it is waiting again
+            except Exception:
+                log.exception("Couldn't write %s again", path.name)
+        with self._lock:
             waiting = len(self.pending)
         self._tell()
         return waiting

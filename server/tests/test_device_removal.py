@@ -434,6 +434,37 @@ def test_a_removal_from_the_terminal_that_the_disk_could_not_take_leaves_the_pho
     assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
 
 
+@pytest.mark.parametrize("how", ["by_id", "forgetting"])
+def test_the_savers_retry_does_not_put_back_a_phone_the_terminal_removed_meanwhile(client, how, monkeypatch):
+    """A write of devices.json fails on a full disk, then another phone is removed from the terminal, then there is room and
+    the saver retries. What waits is the unsaved removal, not an older copy of the file: both phones are gone from the file
+    and from memory, and after a restart."""
+    devices = client.app.state.devices
+    token, device_id = pair(client, "Doomed phone")
+    other_token, other_id = pair(client, "Other phone")
+    keep_token, keep_id = pair(client, "Kept phone")
+    path = devices._path
+    with monkeypatch.context() as disk:
+        full_disk(disk, devices)
+        if how == "by_id":
+            assert client.delete(f"/v1/devices/{device_id}").status_code == 503
+        else:
+            assert client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"}).status_code == 503
+        assert path in devices.saver.pending  # something waits to be written
+        from_the_terminal(client, other_id, other_token)  # a process with room removes another phone, from the file
+    assert devices.saver.retry() == 0  # room is back: the saver hands the write to the registry, which builds it from the file now
+    ids = lambda: {d["id"] for d in client.get("/v1/devices").json()}  # noqa: E731
+    on_disk = {record["id"] for record in json.loads(path.read_text()).values()}
+    for gone in (device_id, other_id):
+        assert gone not in on_disk and gone not in ids()
+    assert keep_id in on_disk and keep_id in ids()
+    for gone_token in (token, other_token):
+        assert client.get("/v1/status", headers={"Authorization": f"Bearer {gone_token}"}).status_code == 401
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {keep_token}"}).status_code == 200
+    restarted = {d["id"] for d in Devices(client.app.state.settings.server.data_dir).listing()}
+    assert device_id not in restarted and other_id not in restarted and keep_id in restarted
+
+
 def test_the_command_line_says_so_and_leaves_the_phone_paired(tmp_path, monkeypatch):
     from test_devices_command import command, setup_folder
 
