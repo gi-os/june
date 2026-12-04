@@ -47,6 +47,7 @@ import threading
 import time
 from pathlib import Path
 
+from .redact import NOTICE_VALUES
 from .redact import redact as _full
 from .redact import scan as _scan
 
@@ -141,12 +142,14 @@ JOINERS = (
     r"is|are|was|were|ist|sind|war|lautet|lauten|est|sont|était|es|son|era|é|são|eram|è|sono|zijn|jest|są|är|это|является|هو|هي",
     r"(?:has |have )?been (?:set|changed|reset|updated) to|(?:set|changed|reset|updated) to|equals?",
     r"now|jetzt|maintenant|ahora|agora|ora|nu|teraz|сейчас",
+    r"(?:will|shall|should|would|must|can|could|may|might)(?: always| then| also)? be|is going to be|(?:will|can|may) become|becomes",  # future and modal forms
+    r"wird sein|sera|será|sarà|zal zijn",
 )
 JOINERS_NO_SPACES = "是|为|為|は|を|이|가|은|는|입니다"
 
 # --- shared pieces ----------------------------------------------------------------------------------------------------
 
-_DIGITS = r"\d(?:[ -]?\d){3,9}(?!\d)"  # 4 to 10 digits, in groups ("482 913", "482-913")
+_DIGITS = r"\d(?:[ _-]?\d){3,9}(?!\d)"  # 4 to 10 digits, in groups ("482 913", "482-913", "482_913")
 _NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}\b)"
 
 # "Postal code", "ZIP code" and the like name a number that is no credential.
@@ -163,9 +166,10 @@ _SPACED = r"(?<!\w)(?:" + _WORDS + r")(?!\w)"
 _PASSWORD_WORD = r"(?:" + _SPACED + "|" + "|".join(PASSWORDS_NO_SPACES) + r")"
 _PREPS = r"for|to|of|on|at|with|von|für|fur|zu|zum|zur|pour|de|du|para|per|di|voor|van|dla|do|för|для|от"
 _PHRASE = (  # "password for the portal is", "Passwort für Ihr Konto lautet", "the password you asked for:"
-    r"(?:[ \t]+(?:" + _PREPS + r")(?:[ \t]+[^\s:=]{1,25}){1,5}?|[ \t]+(?:you|i|we)[ \t]+(?:asked|requested|wanted|needed|need)[ \t]+for)?"
+    r"(?:[ \t]+(?:" + _PREPS + r")(?:[ \t]+[^\s:=]{1,40}){1,8}?|[ \t]+(?:you|i|we)[ \t]+(?:asked|requested|wanted|needed|need)[ \t]+for)?"
+    r"(?:[ \t]*,[^,:=\n]{1,40},)?"  # a short aside between commas
 )
-_QUALIFIER = r"(?:[ \t]+(?:" + "|".join(QUALIFIERS) + r")(?!\w)|[ \t]*\([^)\n]{1,24}\))?"  # "temporary", "(temporary)"
+_QUALIFIER = r"(?:[ \t]+(?:" + "|".join(QUALIFIERS) + r")(?!\w)|[ \t]*\([^)\n]{1,40}\))?"  # "temporary", "(temporary)"
 _IS = r"(?:" + "|".join(JOINERS[:1]) + r")"
 # The joiners, each one a non-space token with the spaces after it, so no space can be matched two ways (the run of spaces
 # in front belongs to the first alternative only).
@@ -181,7 +185,7 @@ _TO_PARAGRAPH_END = r"(?:[^\r\n。！？]|\r?\n(?![ \t]*(?:\r?\n|$)))*"
 # Codes with letters: "code is A7K2-9QXM"
 _CODE_WORDS = re.compile(
     r"(?i)\b(" + _NOT_A_LABEL + r"code|passcode|otp|pin|recovery key|backup code)(\s*(?:(?:" + _IS + r"|:|=)(?!\w)\s*){1,3})"
-    r"([A-Z0-9]{3,10}(?:-[A-Z0-9]{3,10})*)\b" + _SAME_SENTENCE
+    r"([A-Z0-9]{3,24}(?:-[A-Z0-9]{3,24})*)\b" + _SAME_SENTENCE
 )
 
 _CODE_NAMES = "|".join(CODES)
@@ -199,29 +203,59 @@ _GAP = (
     r"|(?<![A-Za-z.-])\d{1,3}(?=[A-Za-z])"  # a name that starts with one: 1Password
     r"|\.(?!\s|$)"  # a full stop that is not a sentence end
     r"|[^\d.!?\[\]]"  # anything else but a number, a sentence end or a marker
-    r")){0,40}?"
+    r")){0,90}?"
 )
 _CODE_AFTER = re.compile(
-    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)" + _GAP + r")[\[(<]?(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")" + _SAME_SENTENCE
+    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)" + _GAP + r")(?:[\[(<{][ \t]*){0,2}(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")(?:[ \t]*[\])>}]){0,2}" + _SAME_SENTENCE
 )
 # "482913 is your verification code", "G-482913 is your Google code"
 _CODE_BEFORE = re.compile(
     r"(?i)(?:\b[A-Z]-)?" + _NOT_A_DATE + r"\b" + _DIGITS + r"(?=[^\n]{0,30}\b(?:is|as)\b[^\n]{0,25}\b(?:code|passcode|pin|otp|verification)\b)"
 )
 
-# "Use 482913 to confirm your sign-in", "Enter 482913 manually", "Gebruik 482913 als bevestigingscode": a verb for giving a code, the
-# digits, and what they are given to.
-_USE_CODE = re.compile(
-    r"(?i)(?<!\w)(?:use|enter|type|input|submit|paste|gebruik|utilisez|usa|nutze|benutze)[ \t]+(?:the[ \t]+)?(?:[A-Z]-)?(" + _DIGITS + r")"
-    r"(?=[ \t]+(?:to[ \t]+(?:verify|confirm|sign|log|continue|activate|complete|unlock|authenticate|reset|proceed|finish|access|approve)"
-    r"|manually|below|here|in[ \t]+the|into|as[ \t]+(?:your[ \t]+|uw[ \t]+)?(?:\w+[ \t]+)?(?:code|bevestigingscode)|als[ \t]+\w+|pour|para|zum))"
+# "Use 482913 to confirm your sign-in", "Gebruik 482913 als bevestigingscode", "Utilisez 482913 pour vous connecter": a verb for giving a
+# code and the digits, in a sentence that is about signing in or a code. A plain number after "enter" in a sentence about a budget
+# or a calendar is left alone.
+_GIVE = (
+    r"use|enter|type|input|submit|paste|key in|"  # English
+    r"utilisez|saisissez|entrez|tapez|utilise|saisis|entre|"  # French
+    r"usa|utiliza|introduce|ingresa|escribe|"  # Spanish (usa is also Italian)
+    r"nutze|nutzen sie|benutze|benutzen sie|verwende|verwenden sie|gib|geben sie|tippe|"  # German
+    r"utilizza|inserisci|digita|"  # Italian
+    r"gebruik|voer|typ"  # Dutch
 )
+_USE_CODE = re.compile(r"(?i)(?<!\w)(?:" + _GIVE + r")[ \t]+(?:the[ \t]+|el[ \t]+|le[ \t]+|den[ \t]+)?(?:[A-Z]-)?(" + _DIGITS + r")(?!\w)")
+_SIGNIN = re.compile(
+    r"(?i)sign|log[- ]?in|login|verif|confirm|authenti|activat|unlock|account|\bcode\b|\botp\b|\bpin\b|2fa|"
+    r"connect|connexion|identif|valid|"  # French
+    r"c[oó]digo|acceso|iniciar|"  # Spanish
+    r"anmeld|einlogg|bestätig|freischalt|"  # German
+    r"codice|accesso|accedi|conferm|"  # Italian
+    r"inlog|loggen|bevestig|aanmeld"  # Dutch
+)
+
+
+def _given_code(match: re.Match) -> str:
+    """The digits of "use 482913 ..." when the sentence it is in is about signing in or a code."""
+    text = match.string
+    start = max(text.rfind(c, 0, match.start()) for c in ".!?\n") + 1
+    ends = [i for i in (text.find(c, match.end()) for c in ".!?\n") if i >= 0]
+    end = min(ends) if ends else len(text)
+    if not _SIGNIN.search(text[start:end]):
+        return match.group(0)
+    return match.group(0).replace(match.group(1), CODE, 1)
+
+
 # One digit to a line, a code split over table cells or list items: "Your code:" then 4, 8, 2... each by itself.
 _SPREAD = re.compile(
-    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)(?:\s*[:：=-])?\s*)((?:\d\s+){3,9}\d)(?!\d)"
+    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)(?:\s*" + _IS + r"(?!\w))?(?:\s*[:：=-])?\s*)((?:\d[\s,;|•·*]+){3,9}\d)(?!\d)"
 )
 # A link that carries a short code of its own: ?c=482913
-_CODE_PARAM = re.compile(r"(?i)[?&](?:c|cd|code|otp|pin|passcode|v|vc|vcode)=\d{4,10}(?![\w])")
+_CODE_PARAM = re.compile(
+    r"(?i)[?&](?:(?:c|cd|code|otp|pin|passcode|v|vc|vcode|k|t|n|ver|verify|verification|confirm|auth|key|nonce)=\d{4,10}"  # named like a code
+    r"|[\w.-]{1,30}=\d{6})(?![\w])"  # or any name, with the six digits a code is
+    r"|/(?:verify|verification|confirm|code|otp|login|signin|sign-in|activate|auth)[\w-]*/\d{4,10}(?![\w])"  # or a number after a sign-in word in the path
+)
 
 # --- passwords --------------------------------------------------------------------------------------------------------
 
@@ -229,7 +263,21 @@ _CODE_PARAM = re.compile(r"(?i)[?&](?:c|cd|code|otp|pin|passcode|v|vc|vcode)=\d{
 # settings" join nothing.
 _PASSWORD = re.compile(r"(?i)(" + _PASSWORD_WORD + _QUALIFIER + _PHRASE + _JOIN + r")(" + _TO_PARAGRAPH_END + r")")
 # "pass: x" (and only with a colon: "pass" alone is a boarding pass, a mountain pass...)
-_PASS_COLON = re.compile(r"(?i)((?<![\w-])pass[ \t]*[:=][ \t]*)(" + _TO_PARAGRAPH_END + r")")
+# It is a password at the start of a line, after a slash or a bar ("login: name / pass: x"), or right after a word that makes it a
+# sign-in one; a boarding pass, a ski pass or a parking pass is not.
+_PASS_COLON = re.compile(
+    r"(?im)((?:^[ \t>*•·-]*|(?<![\w-])(?:login|log-in|log in|user|username|wi-?fi|account|temp|temporary|your|my|the|work|email)[ \t]+|[/|,;][ \t]*)"
+    r"pass[ \t]*[:=][ \t]*)(" + _TO_PARAGRAPH_END + r")"
+)
+# A value that is only a notice about the password ("changed yesterday", "expired", "attached"), or where it is kept ("in the
+# shared sheet"), is not a password: "Your password was changed yesterday. If this wasn't you, call us." keeps its warning. The
+# first word is looked at whole, so "Updated-Tiger-91" is a value.
+_STATUS = NOTICE_VALUES
+
+
+def _status(rest: str) -> bool:
+    first = rest.split(None, 1)[0].strip(".,;:!?\"'()[]").casefold() if rest.split() else ""
+    return first in _STATUS
 # The value on the next line: the word ends a line after something that joins it ("Your password:"), or stands alone on one.
 _LABEL_WORDS = r"(?:(?:your|the|new|temporary|temp|initial|one[- ]time|wi-?fi|account|login|ihr|ihre|votre|su|tu)[ \t]+)*"
 _PASSWORD_NEXT = re.compile(
@@ -289,14 +337,15 @@ def _after(match: re.Match) -> str:
 
 def _password(match: re.Match) -> str:
     rest = match.group(2).strip()
-    if not rest or rest.startswith(_OWN_MARKERS):
-        return match.group(0)  # nothing there, or already masked
+    if not rest or rest.startswith(_OWN_MARKERS) or _status(rest):
+        return match.group(0)  # nothing there, already masked, or only a notice
     lead = match.group(2)[: len(match.group(2)) - len(match.group(2).lstrip("\r\n"))]  # a value that starts on the next line
     return match.group(1) + lead + PASSWORD
 
 
 def _password_next(match: re.Match) -> str:
-    return match.group(0) if match.group("next").lstrip().startswith(_OWN_MARKERS) else match.group("head") + match.group("gap") + PASSWORD
+    following = match.group("next").lstrip()
+    return match.group(0) if following.startswith(_OWN_MARKERS) or _status(following) else match.group("head") + match.group("gap") + PASSWORD
 
 
 def _password_before(match: re.Match) -> str:
@@ -393,7 +442,7 @@ def _redact(text: str) -> str:
     text = _backup_codes(text)
     text = _CODE_WORDS.sub(_code_words, text)
     text = _CODE_AFTER.sub(_after, text)
-    text = _USE_CODE.sub(lambda m: m.group(0).replace(m.group(1), CODE, 1), text)
+    text = _USE_CODE.sub(_given_code, text)
     text = _SPREAD.sub(lambda m: m.group(1) + CODE, text)
     text = _CJK_AFTER.sub(lambda m: m.group(1) + m.group(2) + CODE, text)
     text = _CODE_BEFORE.sub(CODE, text)
