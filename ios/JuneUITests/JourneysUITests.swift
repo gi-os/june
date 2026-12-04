@@ -5,9 +5,6 @@ import XCTest
 /// and fails if a step on the way gives an error or shows nothing. Approving a card is covered by `JuneUITests`
 /// (`testAfterYouApproveACardInChatJuneSaysHowItWent`, `testApproveAProposalWithACost`, `testDenyAProposal`) and the
 /// browser by `BrowserUITests`.
-///
-/// A test that holds an `XCTExpectFailure` block is for a known defect: it passes while the defect is there, and fails
-/// ("Failed to fail") once a fix makes the step pass. The fix's own pull request deletes that block and nothing else.
 final class JourneysUITests: XCTestCase {
 
     override func setUp() {
@@ -62,8 +59,8 @@ final class JourneysUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: timeout), .completed, message)
     }
 
-    /// Taps the pin of Market hall on the map, the way a person opens a place, and waits for its card. The card's
-    /// buttons are found by their words: its own id, `place-card`, is covered by the map's (issue 603).
+    /// Taps the pin of Market hall on the map, the way a person opens a place, and waits for its card (found by the words
+    /// of its Open button).
     @MainActor
     private func openMarketHallCard(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(app.staticTexts["5 places"].waitForExistence(timeout: 15), "The header doesn't say how many places there are",
@@ -158,16 +155,13 @@ final class JourneysUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Could not load this page."].exists, "The place's page could not be loaded")
     }
 
-    /// A card opened by the launch argument is the same card (`AccessibilityAuditTests.testPlaceCard` opens it that
-    /// way). KNOWN DEFECT, issue 603: the map's id covers the card's own, so `place-card` never shows.
+    /// A card opened by the launch argument is the same card (`AccessibilityAuditTests.testPlaceCard` opens it that way), and
+    /// it carries its own identifier, not the map's (issue 603, fixed by #675).
     @MainActor
     func testThePlaceCardIsFoundByItsOwnIdentifier() {
         let app = launch(["-JuneTab", "map", "-JunePlace", "plc_market"])
         XCTAssertTrue(app.buttons["Open page Market hall"].waitForExistence(timeout: 15), "The card didn't open by the launch argument")
-
-        continueAfterFailure = true
-        XCTExpectFailure("issue 603: the map's id covers the card's own, so place-card never shows") {
-            XCTAssertTrue(element(app, "place-card").waitForExistence(timeout: 5), "No place card by its own id")
-        }
+        XCTAssertTrue(element(app, "place-card").waitForExistence(timeout: 10), "No place card by its own id")
+        XCTAssertTrue(element(app, "places-map").exists, "No map by its own id")
     }
 }
