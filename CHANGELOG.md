@@ -4,7 +4,9 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 ## Unreleased
 
-Nothing yet.
+### Changed
+
+- **The updater checks before it restarts and after.** A release is installed and tested in a folder of its own, away from the copy June runs from, and its own config check is run against this machine's real config first: a release that refuses the config is not installed, and the log says why in one line. After the restart the updater waits for June to answer `/healthz` and goes back to the previous version if it doesn't. A failed run logs the last lines of what failed. A refused newer tag is logged even when an older good release installs in the same run, and a copy with changes that aren't committed is never updated over. If an update is cut off between moving and restarting, the next run finishes it or goes back, and no longer says "staying on this version" when the copy is ahead of the running server. New commands for it: `june-server config-check` and `june-server wait-ready`. Details: `server/docs/deploy.md`.
 
 ## 0.7.0 (2026-12-03)
 

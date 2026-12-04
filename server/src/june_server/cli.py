@@ -106,6 +106,48 @@ def names_config(argv: list[str]) -> bool:
     return any(len(flag) > 2 and "--config".startswith(flag) for flag in (arg.split("=", 1)[0] for arg in argv if arg.startswith("--")))
 
 
+def _load_for_update_check(config: Path | None):
+    """The config as the server loads it. A config it refuses stops the command with the one plain line."""
+    try:
+        return load_settings(installed_config(config))
+    except (OSError, ValueError) as problem:
+        raise SystemExit(f"june-server: {problem}") from None
+
+
+def config_check(argv: list[str]) -> None:
+    """`june-server config-check`: can this version start on this machine's config? Exit 0 if so; else one plain line, exit 1.
+
+    The updater runs it with a new release, against the real config, before it restarts June into that release."""
+    parser = argparse.ArgumentParser(prog="june-server config-check", description="Say whether this version can use the config.")
+    parser.add_argument("--config", type=Path, help="config file (default: as for the server)")
+    settings = _load_for_update_check(parser.parse_args(argv).config)
+    print(f"config ok: {settings.source or 'none found, using built-in defaults'}")
+
+
+def wait_ready(argv: list[str]) -> None:
+    """`june-server wait-ready`: wait until the running server answers /healthz at the address its config gives.
+
+    Exit 0 when it does; exit 1, with one line, when it hasn't by the end. The updater runs it after a restart."""
+    import time
+
+    from .checks import healthy
+
+    parser = argparse.ArgumentParser(prog="june-server wait-ready", description="Wait for the server to answer.")
+    parser.add_argument("--config", type=Path, help="config file (default: as for the server)")
+    parser.add_argument("--seconds", type=float, default=60.0, help="how long to wait (default 60)")
+    args = parser.parse_args(argv)
+    settings = _load_for_update_check(args.config)
+    host = settings.server.host
+    host = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
+    address = f"http://[{host}]:{settings.server.port}" if ":" in host else f"http://{host}:{settings.server.port}"
+    deadline = time.monotonic() + args.seconds
+    while not healthy(address, 2.0):
+        if time.monotonic() >= deadline:
+            raise SystemExit(f"june-server: June did not answer at {address} within {args.seconds:g} seconds")
+        time.sleep(1.0)
+    print(f"June answers at {address}")
+
+
 def check(argv: list[str]) -> None:
     """`june-server check`: look at the config and the machines, and say what is wrong."""
     parser = argparse.ArgumentParser(prog="june-server check", description="Check the config and the home machines.")
@@ -231,6 +273,10 @@ def main(argv: list[str] | None = None) -> None:
         return
     if argv[:1] == ["check"]:
         return check(argv[1:])
+    if argv[:1] == ["config-check"]:
+        return config_check(argv[1:])
+    if argv[:1] == ["wait-ready"]:
+        return wait_ready(argv[1:])
     if argv and argv[0] in SUBCOMMANDS:
         return subcommand(argv[0], argv[1:])
     if argv[:1] == ["memory"]:

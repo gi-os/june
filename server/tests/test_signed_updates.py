@@ -26,6 +26,40 @@ def run(cmd, cwd, env, check=True):
     return done
 
 
+# A stand-in for uv. `pytest` fails (naming a test) when FAKE_UV_FAIL is set; the new version's `june-server
+# config-check` refuses with FAKE_CONFIG_REFUSE; `wait-ready` fails with FAKE_NOT_READY, or only the first
+# time with FAKE_NOT_READY_ONCE. Where it ran, and which commit the real checkout was on while the tests
+# ran, are written next to the call log.
+FAKE_UV = r'''echo "uv $*" >> "$FAKE_LOG"
+case "$*" in
+  *config-check*)
+    if [ -n "${FAKE_CONFIG_REFUSE:-}" ]; then
+      echo "june-server: [privacy] work_accounts accepts only true or false, without quotes. Found 'false'." >&2
+      exit 1
+    fi ;;
+  *wait-ready*)
+    if [ -n "${FAKE_NOT_READY:-}" ]; then
+      echo "june-server: June did not answer at http://127.0.0.1:8787 within 90 seconds" >&2
+      exit 1
+    fi
+    if [ -n "${FAKE_NOT_READY_ONCE:-}" ] && [ ! -e "$FAKE_LOG.notready" ]; then
+      : > "$FAKE_LOG.notready"
+      echo "june-server: June did not answer at http://127.0.0.1:8787 within 90 seconds" >&2
+      exit 1
+    fi ;;
+  *" pytest "*)
+    echo "$PWD" >> "$FAKE_LOG.pytest-cwd"
+    git -C "$FAKE_CHECKOUT" rev-parse HEAD > "$FAKE_LOG.head-during-tests" 2>/dev/null
+    if [ -n "${FAKE_UV_FAIL:-}" ]; then
+      echo "FAILED tests/test_demo.py::test_it - AssertionError: nope"
+      echo "1 failed, 3 passed in 0.1s"
+      exit 1
+    fi ;;
+esac
+exit 0
+'''
+
+
 class Rig:
     """An origin repository, a checkout that follows it, and two SSH keys (one allowed)."""
 
@@ -47,12 +81,9 @@ class Rig:
             "JUNE_ALLOWED_SIGNERS": str(root / "allowed_signers"),
             "JUNE_UPDATE_STATE": str(root / "update-state"),
         }
-        for name in ("uv", "launchctl"):
+        for name, body in (("uv", FAKE_UV), ("launchctl", 'echo "launchctl $*" >> "$FAKE_LOG"\nexit 0\n')):
             fake = root / "bin" / name
-            fake.write_text(
-                f'#!/bin/sh\necho "{name} $*" >> "$FAKE_LOG"\n'
-                '[ "$1" = run ] && [ -n "${FAKE_UV_FAIL:-}" ] && exit 1\nexit 0\n'
-            )
+            fake.write_text("#!/bin/sh\n" + body)
             fake.chmod(0o755)
 
         self.good = self.make_key("good")
@@ -63,6 +94,7 @@ class Rig:
         self.origin = root / "origin.git"
         self.dev = root / "dev"
         self.checkout = root / "checkout"
+        self.env["FAKE_CHECKOUT"] = str(self.checkout)
         run(["git", "init", "--quiet", "--bare", "-b", "main", str(self.origin)], root, self.env)
         run(["git", "init", "--quiet", "-b", "main", str(self.dev)], root, self.env)
         run(["git", "remote", "add", "origin", str(self.origin)], self.dev, self.env)
@@ -112,6 +144,15 @@ class Rig:
 
     def calls(self) -> str:
         return self.log.read_text() if self.log.exists() else ""
+
+    def running(self) -> str:
+        """The commit the updater wrote down as the one June was last restarted on."""
+        path = Path(f"{self.env['JUNE_UPDATE_STATE']}.running")
+        return path.read_text().strip() if path.exists() else ""
+
+    def state(self) -> str:
+        path = Path(self.env["JUNE_UPDATE_STATE"])
+        return path.read_text().strip() if path.exists() else ""
 
 
 @pytest.fixture
@@ -244,6 +285,165 @@ def test_failed_tests_go_back_and_are_not_retried(rig):
     again = rig.update()
     assert again.returncode == 0
     assert rig.calls() == ""
+
+
+def test_a_failed_run_logs_what_failed(rig):
+    rig.commit("second")
+    rig.tag("v2", rig.good)
+    rig.push()
+    done = rig.update(FAKE_UV_FAIL="1")
+    assert "tests failed on v2" in done.stdout
+    assert "FAILED tests/test_demo.py::test_it" in done.stdout
+    assert "1 failed, 3 passed" in done.stdout
+
+
+def test_the_tests_run_in_a_copy_while_the_checkout_stays_where_it_was(rig):
+    before = rig.head()
+    rig.commit("second")
+    rig.tag("v2", rig.good)
+    rig.push()
+    rig.update()
+    work = Path(f"{rig.log}.pytest-cwd").read_text().strip()
+    assert "update-work" in work and not work.startswith(str(rig.checkout))  # not the folder June runs from
+    assert Path(f"{rig.log}.head-during-tests").read_text().strip() == before  # the checkout hadn't moved yet
+    assert not (rig.root / "home" / ".june" / "update-work").exists()  # and the copy is gone afterwards
+
+
+def test_a_config_the_new_version_refuses_keeps_the_old_version_and_says_why(rig):
+    before = rig.head()
+    rig.commit("second")
+    rig.tag("v2", rig.good)
+    rig.push()
+    done = rig.update(FAKE_CONFIG_REFUSE="1")
+    assert done.returncode == 0
+    assert rig.head() == before
+    assert "v2 can't start on this machine's config" in done.stdout
+    assert "[privacy] work_accounts accepts only true or false" in done.stdout
+    assert "--locked pytest" not in rig.calls() and "launchctl" not in rig.calls()  # no test run, no restart
+    assert "traceback" not in done.stdout.lower()
+    again = rig.update(FAKE_CONFIG_REFUSE="1")
+    assert again.stdout == ""  # said once
+    fixed = rig.update()  # the config was fixed: the update goes through
+    assert rig.head() != before and "restarted on v2" in fixed.stdout
+
+
+def test_after_a_restart_it_waits_for_june_to_answer(rig):
+    rig.commit("second")
+    rig.tag("v2", rig.good)
+    rig.push()
+    done = rig.update()
+    calls = rig.calls()
+    assert calls.index("launchctl kickstart") < calls.index("wait-ready")
+    assert "restarted on v2" in done.stdout
+    assert rig.running() == rig.head()
+
+
+def test_a_server_that_does_not_come_up_goes_back_to_the_version_that_ran(rig):
+    before = rig.head()
+    rig.commit("second")
+    rig.tag("v2", rig.good)
+    rig.push()
+    done = rig.update(FAKE_NOT_READY_ONCE="1")
+    assert done.returncode == 1
+    assert rig.head() == before
+    assert "June did not answer after the restart on v2" in done.stdout
+    assert "v2 didn't come up; going back to" in done.stdout
+    assert "back on" in done.stdout
+    assert rig.calls().count("launchctl kickstart") == 2  # once into v2, once back
+    assert rig.running() == before
+    rig.log.unlink()
+    assert rig.update().returncode == 0
+    assert "kickstart" not in rig.calls()  # a release that didn't come up is not tried every 10 minutes
+
+
+def test_a_server_that_does_not_answer_on_the_old_version_either_is_said_plainly(rig):
+    rig.commit("second")
+    rig.tag("v2", rig.good)
+    rig.push()
+    done = rig.update(FAKE_NOT_READY="1")
+    assert "June is not answering on" in done.stdout and "look at its log" in done.stdout
+
+
+def test_a_refused_newer_tag_is_logged_even_when_an_older_good_one_installs(rig):
+    good = rig.commit("second")
+    rig.tag("v2", rig.good)
+    rig.commit("third")
+    rig.tag("v3", rig.stranger)
+    rig.push()
+    done = rig.update()
+    assert rig.head() == good
+    assert "ignored v3: no good signature from an allowed key" in done.stdout
+    assert "restarted on v2" in done.stdout
+
+
+def test_changes_that_are_not_committed_are_never_updated_over_or_wiped(rig):
+    before = rig.head()
+    rig.commit("second")
+    rig.tag("v2", rig.good)
+    rig.push()
+    (rig.checkout / "notes.txt").write_text("")  # not in the first commit: an untracked file doesn't count
+    (rig.checkout / "server" / "deploy" / "update.sh").write_text((rig.checkout / "server" / "deploy" / "update.sh").read_text() + "\n# mine\n")
+    done = rig.update()
+    assert done.returncode == 0
+    assert rig.head() == before
+    assert "changes that aren't committed" in done.stdout
+    assert "# mine" in (rig.checkout / "server" / "deploy" / "update.sh").read_text()  # still there
+    assert rig.calls() == ""
+    assert rig.update().stdout == ""  # said once
+
+
+def test_the_first_run_writes_down_the_commit_june_is_on(rig):
+    assert rig.running() == ""
+    done = rig.update()
+    assert rig.running() == rig.head() and "no newer signed release" in done.stdout
+
+
+def cut_off_after_the_move(rig):
+    """v2 installed and restarted; then v3 is checked out (as the updater does) and the run is cut off before the restart."""
+    rig.commit("second")
+    rig.tag("v2", rig.good)
+    rig.push()
+    rig.update()
+    at_v2 = rig.head()
+    rig.commit("third")
+    rig.tag("v3", rig.good)
+    rig.push()
+    rig.git("fetch", "--quiet", "--tags", "origin", cwd=rig.checkout)
+    rig.git("merge", "--quiet", "--ff-only", "v3", cwd=rig.checkout)
+    rig.log.unlink()
+    return at_v2
+
+
+def test_an_update_cut_off_after_the_move_is_finished_by_the_next_run(rig):
+    at_v2 = cut_off_after_the_move(rig)
+    assert rig.running() == at_v2 != rig.head()
+    done = rig.update()
+    assert done.returncode == 0
+    assert "an update didn't finish; finishing it" in done.stdout
+    assert "no newer signed release" not in done.stdout  # the old, untrue line
+    calls = rig.calls()
+    assert "--locked pytest" in calls and calls.index("--locked pytest") < calls.index("launchctl kickstart")
+    assert rig.running() == rig.head()
+    assert "restarted on" in done.stdout
+    assert "no newer signed release" in rig.update().stdout  # and then it is quiet, as after any update
+    assert rig.update().stdout == ""
+
+
+def test_an_update_cut_off_after_the_move_goes_back_if_it_fails(rig):
+    at_v2 = cut_off_after_the_move(rig)
+    done = rig.update(FAKE_UV_FAIL="1")
+    assert done.returncode == 1
+    assert "tests failed on" in done.stdout and "FAILED tests/test_demo.py::test_it" in done.stdout
+    assert rig.head() == at_v2
+    assert rig.running() == at_v2
+    assert "back on" in done.stdout
+
+
+def test_an_update_cut_off_after_the_move_goes_back_if_the_config_is_refused(rig):
+    at_v2 = cut_off_after_the_move(rig)
+    done = rig.update(FAKE_CONFIG_REFUSE="1")
+    assert rig.head() == at_v2
+    assert "can't start on this machine's config" in done.stdout
 
 
 def test_scripts_parse():

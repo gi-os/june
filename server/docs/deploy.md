@@ -96,7 +96,7 @@ To have June update itself, copy [`deploy/update.example.plist`](../deploy/updat
 
 Without this, anyone who can push to `main` runs code on the home server within 10 minutes. With it, the home server runs a version only when a key you keep off that machine has signed it. The checks are these:
 
-- The updater takes the newest tag `v*` whose signature is good, and only if it is newer than what runs now. An unsigned tag, a tag signed by another key, and an old signed tag published under a new name are all ignored, with one line in the log.
+- The updater takes the newest tag `v*` whose signature is good, and only if it is newer than what runs now. An unsigned tag, a tag signed by another key, and an old signed tag published under a new name are all ignored, with one line in the log for each (also when an older good release is installed in the same run).
 - `uv sync --locked` installs the exact versions in `server/uv.lock`, and stops if the lock file doesn't match `pyproject.toml`.
 - The server tests then run as a sanity check. They can't vouch for the code, which has run by then. The signature is the protection.
 - The installer (`install.sh`) uses the newest release the same way, and checks its signature when the allowed-signers file is there.
@@ -169,7 +169,11 @@ launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server
 
 To start the updater again, run `launchctl bootstrap` for its plist as above, after `git switch main` in the checkout.
 
-**If a release fails its tests** on the home server, the updater goes back to the version that ran, says so in the log, and doesn't try that tag again. Fix it and publish a higher tag.
+**If a release fails its tests** on the home server, the updater stays on the version that ran, says so in the log with the last lines of the failed run, and doesn't try that tag again. Fix it and publish a higher tag. The tests run in a folder of the updater's own (`~/.june/update-work`, removed afterwards), so the copy June runs from doesn't change while they run.
+
+**Before it restarts**, the updater runs the new release's own config check (`june-server config-check`) against the config June really starts with. A release that refuses that config (a setting it no longer accepts) is not installed: the log says why in one line, June keeps running on the old version, and the next check tries again once the config is fixed. After the restart it waits up to 90 seconds (`JUNE_UPDATE_READY_SECONDS`) for June to answer `/healthz`; if June doesn't, it goes back to the previous version and restarts it. A copy with changes that aren't committed (`git status` shows them) is never updated; the log says so once.
+
+**If the updater is cut off** (a power cut, a reboot) after it moved the copy and before June restarted, it knows: it writes down the commit June was last restarted on (`~/.june/update-state.running`). The next run sees that the copy is ahead of it, says "an update didn't finish", and tries the copy's version and restarts, or goes back to the one that ran.
 
 ### A separate GitHub account for June's own pull requests
 
