@@ -45,6 +45,11 @@ def june(client):
     return client.app.state.june
 
 
+def paired_id(client):
+    """The id of the device the test client is: a grant a phone signed names a device that is still paired, or it has ended."""
+    return next(device["id"] for device in client.get("/v1/devices").json() if device["this_device"])
+
+
 def run(client, coroutine):
     """Run a coroutine on the server's own loop (the one its locks and tasks belong to)."""
     return asyncio.run(coroutine)
@@ -103,7 +108,7 @@ def test_a_task_asks_until_a_grant_makes_it_act(client):
     job = make(client, kind="task", title="Morning sweep", when_text="2026-12-02 07:00").json()["job"]
     assert job["acts"] == "asks" and job["prompt"].startswith("Look at the news") and "grant_ids" not in job
     grant = june(client).grants.add(kind="file.write", target="notes", mode="until", until=grant_until(), trigger="schedule",
-                                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+                                     source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "tap"})
     again = client.get(f"/v1/jobs/{job['id']}").json()
     assert again["acts"] == "acts" and again["grant_ids"] == [grant.id]
 
@@ -247,7 +252,7 @@ def test_a_change_to_a_job_that_acts_is_a_proposal_whose_content_is_the_job_as_i
     state = june(client)
     job = make(client, kind="task", title="File my newsletters", when_text="2026-12-02 07:30", repeat="weekdays").json()["job"]
     grant = state.grants.add(kind="file.write", target="Newsletters", mode="until", until=grant_until(), trigger="schedule",
-                              source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+                              source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "tap"})
     answer = client.patch(f"/v1/jobs/{job['id']}", json={"at": "2026-12-03 08:00", "prompt": "File the newsletters and the receipts"}).json()
     proposal = answer["proposal"]
     assert answer["job"]["when"] == "Weekdays at 7:30"  # not yet
@@ -265,7 +270,7 @@ def test_the_tier_is_auth_when_a_grant_was_signed_with_auth(client):
     state = june(client)
     job = make(client, kind="task", title="Pay the rent", when_text="2026-12-02 07:30").json()["job"]
     state.grants.add(kind="file.write", target="Bills", mode="until", until=grant_until(), trigger="schedule",
-                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "auth"})
+                     source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "auth"})
     proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "Pay the rent twice"}).json()["proposal"]
     assert proposal["tier"] == "auth"
 
@@ -477,11 +482,11 @@ def test_an_approval_does_not_apply_after_the_job_got_a_new_grant(client):
     state = june(client)
     job = make(client, kind="task", title="File", when_text="2026-12-02 07:30").json()["job"]
     state.grants.add(kind="file.write", target="a", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]),
-                     approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+                     approved_by={"device_id": paired_id(client), "signed_with": "tap"})
     proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "File and archive"}).json()["proposal"]
     assert proposal["tier"] == "tap"
     state.grants.add(kind="browser.click", target="https://shop.example", mode="until", until=grant_until(), trigger="schedule",
-                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "auth"})
+                     source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "auth"})
     done = approve(client, proposal["id"], proposal["revision"])
     assert done["status"] == "failed" and "grants changed" in done["result"]
     assert state.schedule.items[0].prompt != "File and archive"
