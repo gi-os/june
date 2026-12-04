@@ -724,6 +724,8 @@ class Sentinel:
             verdict, rule, switched_off = "deny", "setting", "Sending mail is switched off"
         if kind == "mcp.trusted" and self.autonomy is not None and self.autonomy.choice_for("mcp.call") == "deny":
             verdict, rule = "deny", "setting"  # Never for Use connected services stops a tool the config trusts too
+        if kind in ("command.safe", "command.workspace") and self.autonomy is not None and self.autonomy.choice_for("command.run") == "deny":
+            verdict, rule = "deny", "setting"  # Never for Run commands means no command at all: the read-only ones too
         if ORDER[verdict] < ORDER[spec.floor]:
             verdict, rule = spec.floor, "floor"
         reason = {"default": "", "unknown": "June does not know this kind of action", "setting": "Your settings say so", "policy": "Your settings say so", "rule": "A rule of yours says so", "floor": "This always needs your OK"}[rule]

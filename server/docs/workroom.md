@@ -240,7 +240,7 @@ Apps (contract 0.9, `server/apps`) run today in the macOS sandbox (`sandbox.app_
 
 ## What still runs outside the room
 
-- The read-only basics (`ls`, `cat`, `head`, `tail`, `wc`, `du`, `df`, `ps`, `uptime`, `date`, `uname`, `hostname`, `whoami`, `sw_vers`, `pmset -g`) and local git (`status`, `diff`, `log`, `show`, `branch`, `add`, `commit`, `restore`, `switch`, `checkout`) on the server's copy of the workspace. Git there reads objects and refs the room wrote, never its config or hooks.
+- The read-only basics (`ls`, `cat`, `head`, `tail`, `wc`, `du`, `df`, `ps`, `uptime`, `date`, `uname`, `hostname`, `whoami`, `sw_vers`, `pmset -g`) and local git (`status`, `diff`, `log`, `show`, `branch`, `add`, `commit`, `restore`, `switch`, `checkout`) on the server's copy of the workspace. With Run commands set to Never in Autonomy these do not run either. Git there reads objects and refs the room wrote, never its config or hooks.
 - June's own file tools: `read_file`, `write_file` and `list_files` on the server's copy.
 - The core itself: the model calls, memory and the wiki, the importer, mail, Messages and the calendar (`agent_tools.py`), check-ins, the scheduler, meetings, voice, and the gate.
 - The password manager (the Bitwarden CLI, or the Keys daemon under its own account). A password or a card crosses the core's memory on its way into the room's browser.
