@@ -82,7 +82,7 @@ def test_saying_no_keeps_it_local(client):
 
 def test_no_answer_in_time_means_no(settings):
     impatient = dataclasses.replace(settings, consent_seconds=1)
-    with TestClient(create_app(impatient)) as client:
+    with TestClient(create_app(impatient), client=("127.0.0.1", 50000)) as client:
         token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
         client.headers["Authorization"] = f"Bearer {token}"
         events = chat(client, text=WEB, agent="auto")

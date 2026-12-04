@@ -24,7 +24,7 @@ from june_server.errors import ApiError
 from june_server.models import PrivacyPatch
 from june_server.outlook import ID, Outlook, SignedOut, Unavailable
 from june_server.outlook.microsoft import SCOPES, ForeignHost, only_hosts
-from june_server.outlook.service import SIGN_IN_AGAIN, WAITING_FOR_OK, WORK_OFF
+from june_server.outlook.service import SIGN_IN_AGAIN, TOO_LONG, WAITING_FOR_OK, WORK_OFF
 from test_connectors import decide, waiting_ok
 from test_real_server import frozen, real_settings, start  # noqa: F401 (fixtures)
 
@@ -207,6 +207,22 @@ def test_a_state_older_than_ten_minutes_is_refused(home, ms, monkeypatch):
     assert come_back(home, back).status_code == 409
     assert not vault_file(home).exists()
 
+
+
+def test_a_sign_in_nobody_finishes_ends_on_its_own(home, ms, monkeypatch):
+    """Issue 594: Connect, and nothing ever comes back. After the state's ten minutes Setup says so, with no callback."""
+    outlook = home.app.state.june.outlook
+    back = ms.sign_in(begin(home))
+    started = outlook._pending.at
+    monkeypatch.setattr(outlook, "_now", lambda: started + 599)
+    assert source(home)["status"] == "connecting"
+    monkeypatch.setattr(outlook, "_now", lambda: started + 601)
+    assert (source(home)["status"], source(home)["detail"]) == ("error", TOO_LONG)
+    assert (outlook.as_account().status, outlook.as_account().detail) == ("error", TOO_LONG)
+    assert come_back(home, back).status_code == 409  # a late callback still hears "too old", and saves nothing
+    assert not vault_file(home).exists() and source(home)["detail"] == TOO_LONG
+    begin(home)  # Connect again starts over
+    assert (source(home)["status"], source(home).get("detail")) == ("connecting", None)
 
 def test_microsoft_asking_for_an_admin_leaves_nothing_behind(home, ms):
     ms.consent = "admin_required"

@@ -36,7 +36,7 @@ struct ActivityView: View {
         .alert(asking?.undo?.label ?? "Undo", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                presenting: asking) { item in
             Button(item.undo?.label ?? "Undo", role: .destructive) { Task { await activity.undo(item) } }
-            Button("Cancel", role: .cancel) {}
+            Button(item.undo?.closingLabel ?? "Cancel", role: .cancel) {}
         } message: { item in
             Text(item.title)
         }

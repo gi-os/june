@@ -58,7 +58,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from . import clock
-from .brain import ModelError, describe, looks_broken, recall, scheduled, tidy
+from .brain import WRITE_YOU, ModelError, describe, looks_broken, recall, scheduled, tidy, you_in_notes
 from .activity import Undo
 from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
@@ -629,6 +629,11 @@ class Worker:
 
     def _cloud(self) -> bool:
         return getattr(self.state.brain, "where", "local") == "cloud"
+
+    def _you(self) -> str:
+        """Who "you" is in the notes a background prompt shows (issue 511)."""
+        you = getattr(self.state.settings, "you", None)
+        return you_in_notes(getattr(you, "name", "") or "")
 
     def _withheld(self) -> set[str]:
         """The privacy categories that must stay home when the brain is a cloud one."""
@@ -1340,7 +1345,7 @@ class Worker:
             if not (self._page_allowed(keep, withheld) and self._page_allowed(drop, withheld)):
                 continue
             messages = [
-                {"role": "system", "content": "You keep a person's notes. You say whether two pages of them are about the same thing."},
+                {"role": "system", "content": "You keep a person's notes. You say whether two pages of them are about the same thing. " + self._you()},
                 {
                     "role": "user",
                     "content": f"Are these two {keep.kind} pages about the same {keep.kind}? Answer SAME only if the facts make it clear. "
@@ -1396,7 +1401,7 @@ class Worker:
                 continue
             facts = self._facts_text(page)
             messages = [
-                {"role": "system", "content": "You keep a person's notes. You write the one-line summary at the top of a page."},
+                {"role": "system", "content": "You keep a person's notes. You write the one-line summary at the top of a page. " + self._you() + " " + WRITE_YOU},
                 {
                     "role": "user",
                     "content": f"Write the summary of the page called {page.title} ({page.kind}). One sentence under 25 words, in plain words. "
@@ -1442,7 +1447,7 @@ class Worker:
             return None
         listing = "\n".join(f"{n}. (on {page.title}) {fact.text}" for n, (page, fact) in enumerate(lines, 1))
         messages = [
-            {"role": "system", "content": "You keep a person's notes. You find people and places that are named in them."},
+            {"role": "system", "content": "You keep a person's notes. You find people and places that are named in them. " + self._you()},
             {
                 "role": "user",
                 "content": "Which people and places are named in these facts but are not the page the fact is on? "
@@ -1616,7 +1621,7 @@ class Worker:
             {
                 "role": "system",
                 "content": "You help June get ready for someone's day. Your notes are for June to use later, not for them to read. "
-                "Use only what's below. Never make up a time, a name or a detail.",
+                "Use only what's below. Never make up a time, a name or a detail. " + self._you(),
             },
             {
                 "role": "user",
@@ -1717,13 +1722,18 @@ class Worker:
         return None
 
 
-EXTRACT_GUIDE = """You keep a person's notes for them. You are given new items from their phone or accounts. Write down what the items say, nothing more.
+EXTRACT_GUIDE = (
+    """You keep a person's notes for them. You are given new items from their phone or accounts. Write down what the items say, nothing more.
 
 - Use only what the items say. Never guess, and never add what you know from somewhere else.
 - A fact is one short sentence that stands on its own, about one person, place or project. Leave dates out: the fact is dated already.
 - "about" is a name that is written in the items, or one of the pages listed.
 - Make a link only when one item names both pages.
 - If there is nothing worth keeping, answer {"facts": [], "links": []}.
+- """
+    + WRITE_YOU
+    + """
 
 Answer with JSON only, in this shape:
 {"facts": [{"item": 1, "about": "name", "kind": "person or place or project", "fact": "the sentence"}], "links": [{"from": "name", "to": "name"}]}"""
+)
