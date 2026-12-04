@@ -92,7 +92,7 @@ final class PushActivityUITests: XCTestCase {
         XCTAssertTrue(late.waitForExistence(timeout: 10))
         scrollTo(late, in: app)
         late.tap()
-        XCTAssertTrue(app.staticTexts["Can't undo this anymore"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["This can no longer be undone."].waitForExistence(timeout: 10))
         XCTAssertFalse(late.exists)
         XCTAssertFalse(more.exists, "Show more should be gone after the last page")
 
@@ -121,7 +121,7 @@ final class PushActivityUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Notifications"].waitForExistence(timeout: 10))
 
         // The five kinds, with the short names.
-        for name in ["Needs You", "Reminders", "Finished", "Suggestions", "Evening Recap"] {
+        for name in ["Needs your OK", "Reminders", "Done", "Suggestions", "Evening recap"] {
             XCTAssertTrue(app.switches[name].waitForExistence(timeout: 5), "No switch for \(name)")
         }
         let suggestions = app.switches["Suggestions"]
