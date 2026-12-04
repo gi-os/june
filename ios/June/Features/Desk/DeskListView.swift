@@ -80,7 +80,8 @@ struct DeskListView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(task.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
                         .multilineTextAlignment(.leading)
-                    Text("\(agent) · \(task.status.label)").font(.caption).foregroundStyle(Color.ink2)
+                    Text("\(agent) · \(task.waitsInBrowser ? "Needs you in the browser" : task.status.label)")
+                        .font(.caption).foregroundStyle(Color.ink2)
                 }
                 Spacer(minLength: 0)
             }
@@ -114,6 +115,22 @@ extension DeskTask.Status {
         case .done: .sage
         case .failed: .clay
         }
+    }
+}
+
+extension DeskTask {
+    /// Waiting for you in June's browser: a task that parks there for a person check instead of giving up.
+    var waitsInBrowser: Bool { status == .needsYou && waitingFor == "browser" }
+
+    /// A time as a clock reads it: "8:00 AM", and "Fri 8:00 AM" when that is not today. For when a waiting task stops.
+    static func clock(_ date: Date, now: Date = .now, calendar: Calendar = .current, locale: Locale = .current,
+                      timeZone: TimeZone = .current) -> String {
+        var cal = calendar
+        cal.timeZone = timeZone
+        let time = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: cal, timeZone: timeZone))
+        if cal.isDate(date, inSameDayAs: now) { return time }
+        let weekday = date.formatted(Date.FormatStyle(locale: locale, calendar: cal, timeZone: timeZone).weekday(.abbreviated))
+        return "\(weekday) \(time)"
     }
 }
 

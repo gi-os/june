@@ -42,9 +42,9 @@ final class MockJobsState: @unchecked Sendable {
                 createdAt: ago(200)),
             Job(id: "job_checkin", kind: .checkIn, title: "Morning check-in", when: "Every day at 7:45", nextAt: ahead(10),
                 last: runs["job_checkin"]?.first, acts: .tells, by: "june", canChange: false, canDelete: false, createdAt: ago(900)),
-            Job(id: "job_library", kind: .app, title: "Library: sync due dates", when: "Every 6 hours", nextAt: ahead(3), acts: .asks,
+            Job(id: "job_library", kind: .app, title: "Library: sync due dates", when: "Every 6 hours", acts: .tells,
                 appId: "app_library", by: "june", canChange: false, canDelete: false, createdAt: ago(100)),
-            Job(id: "job_nightly", kind: .nightly, title: "Nightly learning", when: "Every night at 2:00", nextAt: ahead(18), acts: .acts,
+            Job(id: "job_nightly", kind: .nightly, title: "Nightly learning", when: "Every night at 2:00", acts: .acts,
                 by: "june", canChange: false, canDelete: false, createdAt: ago(1200)),
         ]
     }

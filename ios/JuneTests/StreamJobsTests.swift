@@ -262,6 +262,35 @@ struct JobsStoreTests {
         await #expect(throws: JuneAPIError.self) { try await MockJuneAPI().deleteJob(id: "job_checkin") }
     }
 
+    @Test func anAppJobAndTheNightlyWorkAreForReadingOnly() async throws {
+        let store = makeStore()
+        await store.load()
+        for id in ["job_library", "job_nightly"] {
+            let job = try #require(store.jobs.first { $0.id == id })
+            #expect(JobsStore.isReadOnly(job))
+            await store.setPaused(true, for: job)          // the screen offers neither button; a stale one does nothing
+            await store.runNow(job)
+            let after = try #require(store.jobs.first { $0.id == id })
+            #expect(!after.paused && after.running != true && store.errorMessage == nil)
+        }
+        let library = try #require(store.jobs.first { $0.id == "job_library" })
+        let nightly = try #require(store.jobs.first { $0.id == "job_nightly" })
+        #expect(JobText.readOnlyNote(library) == "Pause or resume this on the app's own page.")
+        #expect(JobText.readOnlyNote(nightly) == "The nightly work is set up on your home server.")
+    }
+
+    @Test func aCheckInAndYourOwnJobsStillHavePause() async throws {
+        let store = makeStore()
+        await store.load()
+        for id in ["job_checkin", "job_plants", "job_mail"] {
+            let job = try #require(store.jobs.first { $0.id == id })
+            #expect(!JobsStore.isReadOnly(job))
+        }
+        let checkIn = try #require(store.jobs.first { $0.id == "job_checkin" })
+        await store.setPaused(true, for: checkIn)
+        #expect(store.jobs.first { $0.id == "job_checkin" }?.paused == true)
+    }
+
     @Test func runsComeNewestFirstAndPageThrough() async throws {
         MockJobsState.shared.reset()
         let api = MockJuneAPI()

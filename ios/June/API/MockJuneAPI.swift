@@ -551,6 +551,14 @@ struct MockJuneAPI: JuneAPI {
                 let fast = store.isSeed(id)
                 func pause(_ ms: UInt64) async { if !fast { try? await Task.sleep(nanoseconds: ms * 1_000_000) } }
                 func emit(_ e: TaskEvent) { continuation.yield(e) }
+                if id == "task_waiting" {
+                    // Parked: it plays what it did, then waits for you in the browser until the morning.
+                    emit(.step("Opened the booking page"))
+                    emit(.step("The site is checking for a person"))
+                    emit(.status(.needsYou, waitingFor: "browser", until: MockJuneAPI.at("2026-12-01", 8, 0)))
+                    continuation.finish()
+                    return
+                }
                 await pause(500)
                 emit(.step("Read your notes about the task"))
                 await pause(900)
@@ -602,7 +610,11 @@ private final class MockTaskStore: @unchecked Sendable {
     private let lock = NSLock()
     private var tasks: [DeskTask] = [
         DeskTask(id: "task_seed", title: "Sort the camera roll", agentId: "agent_local", status: .done,
-                 updatedAt: MockJuneAPI.at(MockJuneAPI.todayKey, 7, 40))
+                 updatedAt: MockJuneAPI.at(MockJuneAPI.todayKey, 7, 40)),
+        // Parked in June's browser on a person check, until tomorrow morning.
+        DeskTask(id: "task_waiting", title: "Book a table for Friday", agentId: "agent_local", status: .needsYou,
+                 updatedAt: MockJuneAPI.at(MockJuneAPI.todayKey, 7, 55),
+                 waitingFor: "browser", until: MockJuneAPI.at("2026-12-01", 8, 0))
     ]
     private var decisions: [String: ApprovalRequest.Decision] = ["task_seed": .approve]
     private var counter = 1

@@ -1,9 +1,11 @@
 import UIKit
 
-/// Sample browser: a few drawn pages. Input moves the state, so the screen can be tried without a server.
+/// Sample browser: a few drawn pages. The first one is a person check, so the whole hand-off can be tried without a
+/// server: June stopped on it, you tick the box, and the button gives the browser back. Input moves the state.
 extension MockJuneAPI {
     func browser() async throws -> BrowserStatus {
-        BrowserStatus(state: .needsYou, url: "https://example.com/checkout", title: "Checkout", note: "Enter the code")
+        BrowserStatus(state: .needsYou, url: MockBrowserLive.checkURL, title: "Checkout", site: "example.com",
+                      host: "example.com", note: MockBrowserLive.checkNote, help: MockBrowserLive.checkHelp)
     }
 
     func browserLive() throws -> any BrowserLive { MockBrowserLive() }
@@ -15,12 +17,28 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     private let lock = NSLock()
     private var state: BrowserState = .needsYou
     private var page = 0
+    /// Whether the box on the person check is ticked.
+    private var verified = false
+    private var lastInput = Date.distantPast
+    /// What June asked, from her asking until the browser is hers again (the server's `help`).
+    private var help: BrowserHelp? = MockBrowserLive.checkHelp
     private var continuation: Continuation?
     private var ticker: Task<Void, Never>?
 
     static let size = CGSize(width: 1280, height: 800)
+    static let checkNote = "Solve the check on example.com"
+    /// What a server that knows person checks says along with the note.
+    static let checkHelp = BrowserHelp(reason: .personCheck, site: "example.com", host: "example.com")
+    static let checkURL = "https://example.com/checkout"
+    /// The box of the person check, in page pixels. It is small on purpose: on a phone, ticking it takes a zoom.
+    static let checkBox = CGRect(x: 384, y: 392, width: 56, height: 56)
+    /// What counts as a tap on it: the box and its words, as on a real check.
+    static let checkRow = CGRect(x: 364, y: 372, width: 520, height: 96)
+    /// The checkout's button, in page pixels. It takes you on once the box is ticked.
+    static let continueButton = CGRect(x: 384, y: 524, width: 260, height: 76)
+
     private static let pages: [(url: String, title: String, tint: UIColor)] = [
-        ("https://example.com/checkout", "Checkout", UIColor(red: 0.96, green: 0.92, blue: 0.85, alpha: 1)),
+        (checkURL, "Checkout", UIColor(red: 0.96, green: 0.92, blue: 0.85, alpha: 1)),
         ("https://example.com/orders", "Your orders", UIColor(red: 0.85, green: 0.9, blue: 0.84, alpha: 1)),
         ("https://example.com/help", "Help", UIColor(red: 0.84, green: 0.88, blue: 0.94, alpha: 1)),
     ]
@@ -28,9 +46,9 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     func messages() -> AsyncThrowingStream<BrowserDown, Error> {
         AsyncThrowingStream { continuation in
             lock.withLock { self.continuation = continuation }
+            continuation.yield(.state(.needsYou, note: Self.checkNote, help: Self.checkHelp))
             push(page: 0)
-            continuation.yield(.state(.needsYou, note: "Enter the code"))
-            // While June works, the page changes now and then.
+            // While June works, the page changes now and then. With no input from you for the idle time, she may go on.
             let ticker = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
@@ -45,15 +63,32 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     func send(_ message: BrowserUp) async throws {
         switch message {
         case .handBack:
+            lock.withLock { verified = false }
             set(.working, note: nil)
         case .back:
-            set(.yours, note: nil)
+            // Back off the page with the password field, and the warning goes with it.
+            lock.withLock { help?.warning = nil }
+            took()
             push(page: max(0, lock.withLock { page } - 1))
         case .go:
-            set(.yours, note: nil)
+            // The page it goes to has a password field: a person check has no use for one, so the server warns.
+            lock.withLock { help?.warning = .passwordField }
+            took()
             push(page: 2)
+        case .tap(let x, let y):
+            // Ticking the box clears the check: the server then says it looks done.
+            let ticked = lock.withLock { () -> Bool in
+                guard page == 0, !verified, Self.checkRow.contains(CGPoint(x: x, y: y)) else { return false }
+                verified = true
+                help?.done = true
+                return true
+            }
+            // With the box ticked, the button takes you on to the next page.
+            let goesOn = lock.withLock { page == 0 && verified && !ticked && Self.continueButton.contains(CGPoint(x: x, y: y)) }
+            took()
+            if ticked { push(page: 0) } else if goesOn { push(page: 1) }
         default:
-            set(.yours, note: nil)
+            took()
         }
     }
 
@@ -67,28 +102,44 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     }
 
     private func tick() {
-        let (working, index) = lock.withLock { (state == .working, page) }
-        if working { push(page: (index + 1) % Self.pages.count) }
+        let (current, index, last) = lock.withLock { (state, page, lastInput) }
+        if current == .working { push(page: index == 1 ? 2 : 1) }
+        if current == .yours, Date.now.timeIntervalSince(last) >= BrowserIdle.limit { set(.idle, note: nil) }
+    }
+
+    /// Any input takes the browser.
+    private func took() {
+        lock.withLock { lastInput = .now }
+        set(.yours, note: nil)
     }
 
     private func set(_ new: BrowserState, note: String?) {
-        let c = lock.withLock { () -> Continuation? in
+        let (c, asked) = lock.withLock { () -> (Continuation?, BrowserHelp?) in
             state = new
-            return continuation
+            // The request ends when the browser is hers again.
+            if new == .idle || new == .working { help = nil }
+            return (continuation, help)
         }
-        c?.yield(.state(new, note: note))
+        c?.yield(.state(new, note: note, help: asked))
     }
 
     private func push(page index: Int) {
-        let c = lock.withLock { () -> Continuation? in
+        let (c, ticked) = lock.withLock { () -> (Continuation?, Bool) in
             page = index
-            return continuation
+            return (continuation, verified)
         }
         let info = Self.pages[index]
-        c?.yield(.page(url: info.url, title: info.title))
-        if let jpeg = Self.render(title: info.title, url: info.url, tint: info.tint) {
+        // A page that has been checked says so in its title, which is how a test sees where a tap landed.
+        let title = index == 0 && ticked ? "\(info.title), verified" : info.title
+        c?.yield(.page(url: info.url, title: title, site: "example.com", host: "example.com"))
+        let jpeg = index == 0 ? Self.renderCheck(verified: ticked) : Self.render(title: info.title, url: info.url, tint: info.tint)
+        if let jpeg {
             c?.yield(.frame(image: jpeg, width: Int(Self.size.width), height: Int(Self.size.height)))
         }
+    }
+
+    private static var headStyle: [NSAttributedString.Key: Any] {
+        [.font: UIFont.systemFont(ofSize: 44, weight: .semibold), .foregroundColor: UIColor(white: 0.15, alpha: 1)]
     }
 
     /// A simple drawn page: a header, a few lines and a button.
@@ -100,9 +151,7 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
             ctx.fill(CGRect(origin: .zero, size: size))
             UIColor.white.setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: size.width, height: 90))
-            let head: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 44, weight: .semibold),
-                                                       .foregroundColor: UIColor(white: 0.15, alpha: 1)]
-            title.draw(at: CGPoint(x: 60, y: 22), withAttributes: head)
+            title.draw(at: CGPoint(x: 60, y: 22), withAttributes: headStyle)
             let body: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 30),
                                                        .foregroundColor: UIColor(white: 0.35, alpha: 1)]
             url.draw(at: CGPoint(x: 60, y: 130), withAttributes: body)
@@ -113,6 +162,64 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
             let button: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 36, weight: .medium),
                                                          .foregroundColor: UIColor.white]
             "Continue".draw(at: CGPoint(x: 135, y: 586), withAttributes: button)
+        }
+        return image.jpegData(compressionQuality: 0.8)
+    }
+
+    /// The checkout page with a person check in the middle: a card, a small box with its words, and a button that
+    /// only works once the box is ticked.
+    private static func renderCheck(verified: Bool) -> Data? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let clay = UIColor(red: 0.72, green: 0.38, blue: 0.25, alpha: 1)
+        let sage = UIColor(red: 0.37, green: 0.48, blue: 0.34, alpha: 1)
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            pages[0].tint.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: size.width, height: 90))
+            "Checkout".draw(at: CGPoint(x: 60, y: 22), withAttributes: headStyle)
+
+            let card = UIBezierPath(roundedRect: CGRect(x: 330, y: 200, width: 620, height: 430), cornerRadius: 28)
+            UIColor.white.setFill()
+            card.fill()
+            UIColor(white: 0.84, alpha: 1).setStroke()
+            card.lineWidth = 2
+            card.stroke()
+            "Quick check".draw(at: CGPoint(x: 384, y: 240), withAttributes: headStyle)
+            let sub: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 28),
+                                                      .foregroundColor: UIColor(white: 0.4, alpha: 1)]
+            "Confirm you are a person to go on.".draw(at: CGPoint(x: 384, y: 306), withAttributes: sub)
+
+            let box = UIBezierPath(roundedRect: checkBox, cornerRadius: 12)
+            if verified {
+                sage.setFill()
+                box.fill()
+                let tick = UIBezierPath()
+                tick.move(to: CGPoint(x: checkBox.minX + 13, y: checkBox.midY + 2))
+                tick.addLine(to: CGPoint(x: checkBox.minX + 24, y: checkBox.maxY - 15))
+                tick.addLine(to: CGPoint(x: checkBox.maxX - 12, y: checkBox.minY + 15))
+                UIColor.white.setStroke()
+                tick.lineWidth = 7
+                tick.lineCapStyle = .round
+                tick.lineJoinStyle = .round
+                tick.stroke()
+            } else {
+                UIColor.white.setFill()
+                box.fill()
+                UIColor(white: 0.55, alpha: 1).setStroke()
+                box.lineWidth = 4
+                box.stroke()
+            }
+            let label: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 34),
+                                                        .foregroundColor: UIColor(white: 0.15, alpha: 1)]
+            "I am a person".draw(at: CGPoint(x: checkBox.maxX + 28, y: checkBox.minY + 10), withAttributes: label)
+
+            (verified ? clay : UIColor(white: 0.82, alpha: 1)).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 384, y: 524, width: 260, height: 76), cornerRadius: 38).fill()
+            let button: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 32, weight: .medium),
+                                                         .foregroundColor: verified ? UIColor.white : UIColor(white: 0.5, alpha: 1)]
+            "Continue".draw(at: CGPoint(x: 450, y: 545), withAttributes: button)
         }
         return image.jpegData(compressionQuality: 0.8)
     }

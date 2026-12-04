@@ -55,6 +55,7 @@ struct JuneApp: App {
         activityStore.afterUndo = { await PhoneTasks.run() }
         _activity = State(initialValue: activityStore)
         PushRouter.shared.attach(app: app, notifications: push)
+        PushRouter.shared.tapFromLaunchFlag()
         _jobs = State(initialValue: JobsStore(app: app))
         _pinned = State(initialValue: PinnedStore(app: app))
         _places = State(initialValue: PlacesStore(app: app))

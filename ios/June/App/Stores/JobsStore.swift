@@ -64,7 +64,7 @@ final class JobsStore {
 
     /// Pausing and resuming apply at once.
     func setPaused(_ paused: Bool, for job: Job) async {
-        guard !working.contains(job.id) else { return }
+        guard !Self.isReadOnly(job), !working.contains(job.id) else { return }
         working.insert(job.id)
         defer { working.remove(job.id) }
         do {
@@ -77,7 +77,7 @@ final class JobsStore {
 
     /// Starts a run as if its time had come.
     func runNow(_ job: Job) async {
-        guard !working.contains(job.id) else { return }
+        guard !Self.isReadOnly(job), !working.contains(job.id) else { return }
         working.insert(job.id)
         defer { working.remove(job.id) }
         do {
@@ -107,8 +107,12 @@ final class JobsStore {
         }
     }
 
-    /// Whether Delete is offered: app jobs, check-ins and the nightly work can only be paused.
+    /// Whether Delete is offered: app jobs, check-ins and the nightly work can't be deleted.
     static func canDelete(_ job: Job) -> Bool { job.canDelete == true }
+
+    /// An app's background part and the nightly work are listed for reading. The server answers 409 to Pause, Run now and Delete
+    /// on them: an app is paused on the app's own page, and the nightly work is set up on the home server.
+    static func isReadOnly(_ job: Job) -> Bool { job.kind == .app || job.kind == .nightly }
 
     func delete(_ job: Job) async {
         guard Self.canDelete(job), !working.contains(job.id) else { return }
@@ -163,6 +167,13 @@ enum JobText {
         var line = "\(result(run.result)), \(relative(run.at, now: now))"
         if let summary = run.summary, !summary.isEmpty { line += ". " + summary }
         return line
+    }
+
+    /// Where a row that is only listed here is looked after.
+    static func readOnlyNote(_ job: Job) -> String {
+        job.kind == .nightly
+            ? "The nightly work is set up on your home server."
+            : "Pause or resume this on the app's own page."
     }
 
     static func kind(_ job: Job) -> String {
