@@ -38,7 +38,8 @@ from pathlib import Path
 
 from . import clock
 from .memory.pagefile import Fact, PageFormatError, Source, check_fact
-from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, Removed, WikiError
+from .memory.personal import PLAIN_EVENT, PLAIN_REMINDER, left_out, plain_title
+from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, Removed, StaysPersonal, WikiError
 from .memory.wiki import WikiMemory
 from .models import IngestItem, iso
 from .redact import _normalize as _folded
@@ -185,6 +186,9 @@ class Importer:
         # source -> (how its file looked, what was read from it): see ``view``
         self._views: dict[str, tuple[tuple[int, int, int] | None, dict[str, dict]]] = {}
         self._saved: dict[str, int] = {}  # source -> how many times this process has saved its file
+        # The photos and visits whose place was left out as personal, counted once each. In memory only: a file of them
+        # would be a list of exactly those visits. After a restart one may be counted again; the number is best effort.
+        self._left_out: set[str] = set()
         # Called with (source, ids of the items kept) after each batch, for the background worker's queue.
         self.on_taken: Callable[[str, list[str]], None] | None = None
         # Called with (source, ids of items deleted on the phone), or (source, None) when the whole source is forgotten.
@@ -349,6 +353,8 @@ class Importer:
             if not item.deleted:
                 try:
                     self._bring_in(source, item)
+                except StaysPersonal:  # counted where it was refused, and named nowhere: not even in the log
+                    self._put_back(source, item.id, before_update.get(item.id), kept)
                 except (PageFormatError, WikiError) as problem:
                     # One odd item doesn't hold up the rest. If an older version of it was
                     # in the wiki, that version goes back, so nothing is lost.
@@ -395,6 +401,8 @@ class Importer:
         kept[item_id] = previous
         try:
             self._bring_in(source, IngestItem.model_validate(previous))
+        except StaysPersonal:
+            pass  # counted where it was refused, and named nowhere: not even in the log
         except (PageFormatError, WikiError, ValueError) as problem:
             log.warning("Couldn't put back %s item %s: %s", source, item_id, problem)
 
@@ -407,6 +415,17 @@ class Importer:
             before = any(key.startswith("group:") for key in self._made) or bool(self._made.get("_counts"))
             mode = self._made[PLACES_MODE] = {"one_page": not before}
         return bool(mode.get("one_page"))
+
+    def _place_named(self, source: str, item_id: str, item: dict) -> str:
+        """The place a photo or visit is filed at. No model reads its name first, so a name that says what a visit is for
+        gets the wider floor, as an event's place does (``memory/personal.py``): left out, with no page, counted once
+        for each item while June runs, and named nowhere, not even in a file."""
+        named = clean(item.get("place"), 80)
+        place = plain_title(named, "")
+        if named and not place and f"{source}:{item_id}" not in self._left_out:
+            self._left_out.add(f"{source}:{item_id}")
+            left_out()
+        return place
 
     def _places(self, source: str, kept: dict[str, dict]) -> None:
         if self.one_page_per_place():
@@ -421,14 +440,16 @@ class Importer:
         store = self.wiki.store
         pages: dict[str, object] = {}
         totals: dict[str, list] = {}  # page id -> [place name, how many, newest day]
-        for item in kept.values():
-            place = clean(item.get("place"), 80)
+        for item_id, item in kept.items():
+            place = self._place_named(source, item_id, item)
             moment = _local(item.get("at"))
             if not place or moment is None:
                 continue
             if place not in pages:
                 try:
                     pages[place] = self._page("place", place)
+                except StaysPersonal:
+                    pages[place] = None  # counted where it was refused, and named nowhere: not even in the log
                 except (PageFormatError, WikiError) as problem:
                     log.warning("Skipped photos or visits at %r: %s", place, problem)
                     pages[place] = None
@@ -462,8 +483,8 @@ class Importer:
     def _places_by_day(self, source: str, kept: dict[str, dict]) -> None:
         """One fact per place and day, for the photos or visits there. Only groups whose count changed are rewritten."""
         counts: dict[str, tuple[str, dt.date, int]] = {}
-        for item in kept.values():
-            place = clean(item.get("place"), 80)
+        for item_id, item in kept.items():
+            place = self._place_named(source, item_id, item)
             moment = _local(item.get("at"))
             if not place or moment is None:
                 continue
@@ -480,6 +501,8 @@ class Importer:
             self._forget_group(key)
             try:
                 page = self._page("place", place)
+            except StaysPersonal:
+                continue  # counted where it was refused, and named nowhere: not even in the log
             except (PageFormatError, WikiError) as problem:
                 log.warning("Skipped photos or visits at %r: %s", place, problem)
                 continue
@@ -604,6 +627,8 @@ class Importer:
                             written += 1
                         except Removed:
                             continue  # you took these words out in the review list
+                        except StaysPersonal:
+                            continue  # counted where it was refused, and named nowhere
                         except (PageFormatError, WikiError) as problem:
                             log.warning("Skipped a %s fact: %s", source, problem)
             self._save(self._made_path, self._made)
@@ -629,6 +654,7 @@ class Importer:
 
     def _forget_source(self, source: str) -> int:
         with self._lock:
+            self._left_out = {key for key in self._left_out if not key.startswith(f"{source}:")}
             kept = self.items(source)
             if not kept and not any(key.startswith((f"{source}:", f"{DERIVED}{source}:", f"group:{source}@")) for key in self._made):
                 return 0
@@ -737,8 +763,8 @@ class Importer:
         source = Source(kind=source.kind, id=source.id, title=clean(source.title, 80) or source.kind.title())
         try:
             fact = self.wiki.store.add_fact(page_id, _fact_text(text), date=day, source=source, origin=origin)
-        except Removed:
-            return  # you took these words out in the review list: sent again, they stay out
+        except (Removed, StaysPersonal):
+            return  # you took these words out in the review list, or they stay personal: sent again, they stay out
         self._made.setdefault(key, []).append([page_id, fact.id])
 
     def _bring_in(self, source: str, item: IngestItem) -> None:
@@ -773,15 +799,23 @@ class Importer:
     def _event(self, key: str, title: str, item: IngestItem) -> None:
         if not title:
             return
+        # No model reads an event first: a title that says what a visit is for is filed as a plain word, and a place
+        # that says it is left out (``memory/personal.py``).
+        title = plain_title(title, PLAIN_EVENT)
         source = Source(kind="calendar", id=_source_id("calendar", item.id), title=title)
         day = _day(item)
-        people = [clean(p, 80) for p in item.people or [] if _LOOKS_LIKE_A_NAME.match(clean(p, 80))]
-        where = clean((item.place or "").splitlines()[0] if item.place else "", 80)
-        homes = []
-        for name in people:
-            homes.append(self._page("person", name).id)
-        if where:
-            homes.append(self._page("place", where).id)
+        named = [clean(p, 80) for p in item.people or [] if _LOOKS_LIKE_A_NAME.match(clean(p, 80))]
+        place = plain_title(clean((item.place or "").splitlines()[0] if item.place else "", 80), "")
+        homes, people, where = [], [], ""
+        for name, kind in [*((name, "person") for name in named), *([(place, "place")] if place else [])]:
+            try:
+                homes.append(self._page(kind, name).id)
+            except StaysPersonal:
+                continue  # a name June may not write down is left out of the fact as well
+            if kind == "person":
+                people.append(name)
+            else:
+                where = name
         if not homes:
             homes.append(self._page("project", CALENDAR_PAGE, "Events from your calendar.").id)
         with_whom = f" with {', '.join(people)}" if people else ""
@@ -792,6 +826,7 @@ class Importer:
     def _reminder(self, key: str, title: str, item: IngestItem) -> None:
         if not title:
             return
+        title = plain_title(title, PLAIN_REMINDER)  # no model reads it first: see ``_event``
         done = bool((item.data or {}).get("done"))
         source = Source(kind="task", id=_source_id("reminders", item.id), title=title)
         page = self._page("project", REMINDERS_PAGE, "Your reminders, done or not.")

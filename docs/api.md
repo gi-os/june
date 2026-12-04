@@ -731,7 +731,7 @@ Space   { "id": "work", "label": "Work", "cloud": "never|ask|allowed", "keep_act
 - With `agent: "auto"`, the server picks local or cloud per message. It stays local when the message touches anything in `never_send`, or when `cloud` is `never`.
 - An image counts as content. With `auto`, it goes to the cloud only when `shares` lists it (for example `"1 photo"`).
 - With `cloud: "ask"`, the chat stream sends `consent {"id","agent","reason","shares": ["…"]}` and waits for `POST /consents/{id}`. No answer within 2 minutes means no. On no, or after 2 minutes, June answers with the local model and the message says `where: "local"`.
-- `remember: true` with `allow: true` stops the asking for that agent: later messages that need it go to the cloud agent without a question. It lasts until you take it back with `DELETE /consents/{id}` or change `cloud`. It does not widen `never_send`, which always wins.
+- `remember: true` with `allow: true` stops the asking for that agent: later messages that need it go to the cloud agent without a question. It lasts until you take it back with `DELETE /consents/{id}` or change `cloud`. It does not widen `never_send`, which always wins. A "don't ask again" waits for your OK (new in the next contract version): the answer is still `204` and holds for this once, and the standing yes is a loosening, so it becomes a `policy.change` proposal (tier `auth`) on Today. The app learns of it there, not from this answer. Until you approve it, the question is asked again. A new `cloud` rule ends a waiting one.
 - June's message says where it ran (`where`) and which `sources` it used. Web sources carry a `url`.
 
 ## Meetings (new in 0.3, shape may change)
@@ -1487,6 +1487,11 @@ Research is June looking something up on the open web, apart from everything els
 ## Changes
 
 ### Next version (the number is set when this merges)
+
+A "don't ask again" waits for your OK.
+
+- **Changed: `remember: true` on `POST /consents/{id}`.** The answer is still `204` and holds for this once. The standing yes is a loosening (see Loosening needs your OK, 0.10), so it waits as a `policy.change` proposal (tier `auth`) on Today and is remembered only when you approve it.
+- **For the app:** nothing to change. It already shows `policy.change` proposals on Today.
 
 Notes from outside that come up by themselves.
 
