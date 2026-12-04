@@ -433,6 +433,29 @@ class WikiStore:
         page_id = self._names.get(name.strip().casefold())
         return self.get(page_id) if page_id else None
 
+    # The three below read without copying, for code that only looks. ``get`` copies the whole page, which on a page of
+    # thousands of facts (the calendar, the reminders) is most of what an import costs. A page is never changed once it
+    # is kept (a change is made on a copy and kept in its place), so what they return is a picture that stays as it was.
+    # Never change it.
+
+    def id_of(self, name: str) -> str | None:
+        """The id of the page with this title or alias, whatever its case, or None."""
+        self._fresh()
+        return self._names.get(name.strip().casefold())
+
+    def peek(self, page_id: str) -> Page:
+        """The page as it is kept, for reading only. ``NoSuchPage`` if there is none."""
+        self._fresh()
+        page = self._pages.get(page_id)
+        if page is None:
+            raise NoSuchPage(page_id)
+        return page
+
+    def peek_pages(self) -> list[Page]:
+        """Every page as it is kept, for reading only."""
+        self._fresh()
+        return list(self._pages.values())
+
     def path_of(self, page_id: str) -> Path:
         if page_id not in self._paths:
             raise NoSuchPage(page_id)
@@ -554,6 +577,46 @@ class WikiStore:
             if refused:
                 raise Removed(f"{page.title}: you took these words out in the review list")
             return copy.deepcopy(fact)
+
+    def add_facts(self, page_id: str, specs: list[dict], *, by: str = "june", **commit) -> list[Fact | None]:
+        """Several new facts on one page, with the page read, rendered and written once, not once for each fact. A spec
+        has what ``add_fact`` takes: ``text``, ``date``, ``source``, ``image``, ``origin``, ``categories``. The answer has
+        one entry for each spec, in order: the fact made, or ``None`` for one you took out in the review list (``add_fact``
+        raises ``Removed`` for that). Each fact is checked (``pagefile.check_fact``) before anything is written, so one
+        that cannot be written stops the lot before any change."""
+        with self._lock:
+            title = self.peek(page_id).title
+            if by == "june" and any(spec.get("source") is None for spec in specs):
+                raise WikiError("June needs a source for every fact it adds")
+            with self.batch(f"Add facts to {title}", by=by, **commit):
+                page = self.get(page_id)  # as it is under the lock: another process may have changed it
+                decisions = self._decisions(page_id) if by == "june" else {}
+                taken = self._fact_ids(page)
+                made: list[Fact | None] = []
+                for spec in specs:
+                    source, text = spec.get("source"), spec["text"]
+                    decided = decisions.get(_decision_key(source, text) or "")
+                    if decided == "removed":
+                        made.append(None)  # taken out in the review list: sent again, it stays out
+                        continue
+                    fact = Fact(
+                        id=self._new_id("fact", taken),
+                        date=spec.get("date") or _now().date(),
+                        text=text,
+                        set_by=by,
+                        source=source,
+                        image=spec.get("image"),
+                        origin=origin_for(by, source, spec.get("origin")),
+                    )
+                    taken.add(fact.id)
+                    fact.categories = _tagged(fact, spec.get("categories"))
+                    fact.kept = decided == "kept"
+                    pagefile.check_fact(fact)
+                    page.facts.append(fact)
+                    made.append(fact)
+                if any(fact is not None for fact in made):
+                    self._write(page)
+            return [copy.deepcopy(fact) if fact is not None else None for fact in made]
 
     def _fact(self, page: Page, fact_id: str, by: str) -> Fact:
         fact = next((fact for fact in page.facts if fact.id == fact_id), None)
