@@ -340,3 +340,43 @@ def test_the_command_line_says_so_and_leaves_the_phone_paired(tmp_path, monkeypa
     assert code == 1 and "could not be saved" in out and "still paired" in out
     monkeypatch.undo()
     assert phone["id"] in {item["id"] for item in Devices(tmp_path / "data").listing()}
+
+
+# --- a call in flight ---
+
+CALL_ENDS_WITHIN = 2.0  # seconds after the removal: the check runs every 0.2 s here (10 s in production) and the removal itself ends it at once
+
+
+@pytest.mark.parametrize("remove", REMOVALS)
+def test_a_call_in_flight_ends_when_its_device_is_removed(client, remove, monkeypatch):
+    """June is speaking when the phone is removed: the socket closes, the answer is cancelled and nothing more is sent."""
+    import time
+
+    cancelled = []
+
+    async def speaking(pause):
+        try:
+            while True:
+                await asyncio.sleep(0.02)
+                yield "word "
+        except asyncio.CancelledError:
+            cancelled.append(1)
+            raise
+
+    monkeypatch.setattr("june_server.routes.call._sample_words", speaking)
+    token, device_id = pair(client)
+    with client.websocket_connect("/v1/call", headers={"Authorization": f"Bearer {token}"}) as socket:
+        assert socket.receive_json() == {"type": "state", "state": "listening"}
+        socket.send_json({"type": "say", "id": "t1", "text": "tell me something long"})
+        while socket.receive_json()["type"] != "words":
+            pass  # she is speaking now
+        began = time.monotonic()
+        remove(client, device_id, token)
+        after = []
+        with pytest.raises(WebSocketDisconnect):
+            while True:
+                after.append(socket.receive_json())
+        took = time.monotonic() - began
+    assert took < CALL_ENDS_WITHIN
+    assert after == []  # nothing was sent once the device was gone
+    until(lambda: cancelled)  # and the answer was cancelled, not left to run
