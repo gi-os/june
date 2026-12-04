@@ -1572,6 +1572,15 @@ A new device waits for you.
 - **New: the terminal** lists waiting devices (`june devices`) and approves one (`june devices approve <id>`).
 - **Nothing else changes** on a server with no phone that signs, or for a device that was already let in.
 
+A new device waits for you.
+
+- **Changed: a new device opens nothing until you approve it.** While a phone that signs is paired, every new device, of any kind, is *waiting*: its token answers `403 not_approved` on every route, stream and socket except `GET /pair` (and, for a browser, its two passkey routes). Approval switches the same token on. One hour with no answer, a denial or a restart of June removes it. The first device on a server where no phone signs pairs with the code alone, as before. See Waiting for approval.
+- **New: `GET /pair`**, a device's own status (`PairStatus`: `state`, `ends_at`, `name`, `check_code?`), and nothing else; `waiting` on `POST /pair` and on `Device`; the error code `not_approved` (403); a check code, made from the device's key, on the waiting device and on the request.
+- **Changed: the request** is made for every kind of device, says the name only inside fixed words, and says when the device paired, how it reached June, what kind it is and what it may do. `POST /pair` gives a waiting device no `proposal_id`.
+- **Changed: at most three devices wait at once** (a fourth pairing is `409 conflict`), and the wait is one hour.
+- **New: the terminal** lists waiting devices (`june devices`) and approves one (`june devices approve <id>`).
+- **Nothing else changes** on a server with no phone that signs, or for a device that was already let in.
+
 ### 0.12
 
 Places on a map.
