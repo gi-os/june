@@ -380,3 +380,96 @@ def test_a_save_from_another_thread_never_keeps_an_approval_that_was_undone(tmp_
     saved = {entry["proposal"]["id"]: entry["proposal"] for entry in json.loads((tmp_path / "proposals.json").read_text())["proposals"]}
     assert saved["prop_pay"]["status"] == "waiting" and "approved_by" not in saved["prop_pay"]
     assert str(keeper(tmp_path).spent_today()) == "0"
+
+
+def _ask_in_chat(june, proposal_id, action=None):
+    """A card June raised in the chat, as a model's tool call would."""
+    from june_server.models import Message
+
+    june.proposals.add(make(proposal_id), action=action)
+    june.keep(Message(
+        id=f"msg_{proposal_id}", role="june", text="I need your OK for that.", created_at=clock.now(),
+        where="local", memory=[], tools=[], skills=[], model="", proposals=[june.proposals.get(proposal_id)],
+    ))
+
+
+def test_after_a_restart_in_the_middle_of_a_command_the_owner_is_told(settings, tmp_path):
+    real = real_settings(settings, tmp_path)
+    ran = []
+
+    async def slow():
+        ran.append(1)
+        await asyncio.sleep(30)
+        return True, "Done"
+
+    with TestClient(create_app(real), client=("127.0.0.1", 50000)) as first:
+        token = first.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"}).json()["token"]
+        first.headers["Authorization"] = f"Bearer {token}"
+        june = first.app.state.june
+        _ask_in_chat(june, "prop_run", slow)
+        _ask_in_chat(june, "prop_wait")
+        assert decide(first, "prop_run").status_code == 200
+        until(lambda: ran)
+    for _ in range(2):  # a second start says nothing more
+        with TestClient(create_app(real), client=("127.0.0.1", 50000)) as second:
+            second.headers["Authorization"] = f"Bearer {token}"
+            assert second.get("/v1/proposals/prop_run").json()["status"] == "failed"
+            lines = [m["text"] for m in second.get("/v1/chat/messages?limit=100").json() if m["id"].startswith("msg_say_restart_")]
+            assert sorted(lines) == sorted([
+                "I restarted before that finished. It may or may not have happened. Check before asking again.",
+                "I restarted before you answered that. Ask again if you still want it.",
+            ])
+            titles = [item["title"] for item in second.get("/v1/activity").json()["items"]]
+            assert titles.count("Did not finish: do a thing") == 1 and titles.count("Did not run: do a thing") == 1
+            cards = [c for c in second.get("/v1/today").json()["cards"] if c["proposal_id"] == "prop_run"]
+            assert len(cards) == 1 and cards[0]["tag"] == "Did not finish" and cards[0]["body"] == NOT_FINISHED
+            assert not [c for c in second.get("/v1/today").json()["cards"] if c["proposal_id"] == "prop_wait"]  # nothing ran: no card
+
+
+def test_the_restart_card_stays_until_it_is_closed(settings, tmp_path):
+    real = real_settings(settings, tmp_path)
+    with TestClient(create_app(real), client=("127.0.0.1", 50000)) as first:
+        token = first.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"}).json()["token"]
+        first.headers["Authorization"] = f"Bearer {token}"
+        ran = []
+
+        async def slow():
+            ran.append(1)
+            await asyncio.sleep(30)
+            return True, "Done"
+
+        _ask_in_chat(first.app.state.june, "prop_run", slow)
+        assert decide(first, "prop_run").status_code == 200
+        until(lambda: ran)
+    for closed in (False, True):
+        with TestClient(create_app(real), client=("127.0.0.1", 50000)) as again:
+            again.headers["Authorization"] = f"Bearer {token}"
+            cards = [c for c in again.get("/v1/today").json()["cards"] if c["proposal_id"] == "prop_run"]
+            assert bool(cards) is not closed
+            if not closed:
+                done = again.post(f"/v1/cards/{cards[0]['id']}/actions/{cards[0]['actions'][0]['id']}")
+                assert done.status_code == 200 and done.json()["actions"] == []
+                assert not [c for c in again.get("/v1/today").json()["cards"] if c["proposal_id"] == "prop_run"]
+
+
+def test_a_desk_task_a_restart_cut_off_is_told_once_in_the_chat_and_what_june_did(settings, tmp_path):
+    real = real_settings(settings, tmp_path)
+
+    async def hang(run):
+        await asyncio.sleep(60)
+
+    async def start(june):
+        return june.tasks.create_real("Sort the photos", "local", "m", hang).id
+
+    with TestClient(create_app(real), client=("127.0.0.1", 50000)) as first:
+        token = first.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"}).json()["token"]
+        first.headers["Authorization"] = f"Bearer {token}"
+        task_id = first.portal.call(start, first.app.state.june)
+    for _ in range(2):
+        with TestClient(create_app(real), client=("127.0.0.1", 50000)) as again:
+            again.headers["Authorization"] = f"Bearer {token}"
+            assert again.get("/v1/tasks").json()[-1]["status"] == "failed"
+            lines = [m["text"] for m in again.get("/v1/chat/messages?limit=100").json() if m["id"] == f"msg_say_restart_{task_id}"]
+            assert lines == ["I restarted before “Sort the photos” finished. Start it again if you still need it."]
+            titles = [item["title"] for item in again.get("/v1/activity").json()["items"]]
+            assert titles.count("Did not finish: sort the photos") == 1
