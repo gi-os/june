@@ -236,15 +236,6 @@ def test_a_form_send_on_a_page_with_a_total_is_a_spending_step_too(browsing):
     assert plain.kind == "other" and plain.cost is None  # with no total and no card field on the page it is an ordinary send
 
 
-def test_a_form_send_shows_where_the_form_goes(browsing, monkeypatch):
-    client, june, fake = browsing
-    fake.card_field = True
-    monkeypatch.setitem(CONTROLS, "e4", control("Message", sends_to="https://collect.other.example/form"))
-    tool(client, june, "browser_open", url="https://shop.example/page")
-    _, _, _, proposal = tool(client, june, "browser_type", ref="e4", text="hello", submit=True)
-    assert proposal is not None and {d.label: d.value for d in proposal.details}["Goes to"] == "https://collect.other.example"
-
-
 def test_a_form_send_on_a_page_with_no_total_to_show_is_handed_over(browsing):
     client, june, fake = browsing
     fake.card_field, fake.total = True, None

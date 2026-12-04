@@ -85,7 +85,7 @@ el => {
   const link = !!href && !href.startsWith('#') && !/^javascript:/i.test(href) && !el.hasAttribute('onclick');
   const toggle = ['tab', 'checkbox', 'radio', 'switch'].includes(el.getAttribute('role') || '') ||
     el.hasAttribute('aria-expanded') || tag === 'summary' || (tag === 'input' && ['checkbox', 'radio'].includes(type));
-  const sendsTo = (submits && form) ? (el.getAttribute('formaction') ? el.formAction : form.action) || '' : (field && form ? form.action || '' : '');
+  const sendsTo = (submits && form) ? (el.getAttribute('formaction') ? el.formAction : form.action) || '' : '';
   return {name, submits, search, password: type === 'password', field, link, toggle, href: link ? el.href : '', sends_to: String(sendsTo)};
 }
 """

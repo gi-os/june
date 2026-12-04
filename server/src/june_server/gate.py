@@ -166,6 +166,18 @@ class Hand:
         self.turn: dict | None = None  # the turn it belongs to, set by ``Gate.act`` (a command in the workroom needs it)
 
 
+def marking(hand: Hand, before: Callable[[], None]) -> Hand:
+    """The same hand, saying ``before`` right before it does its step. Whatever stops it earlier (the gate's last look, a
+    refusal) never reaches ``before``: nothing had moved."""
+    go = hand._go
+
+    async def marked() -> Any:
+        before()
+        return await go()
+
+    return Hand(hand.what, marked, hand._outcome)
+
+
 def _sync(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[], Awaitable[Any]]:
     async def go() -> Any:
         return function(*args, **kwargs)
@@ -361,18 +373,6 @@ def open_card_and_press(cards, card_id: str, backend, pin: str, opened: Callable
 def fill_login(backend, username: str, password: str, approved_url: str) -> Hand:
     """The password goes from the password manager into the page, and nowhere else (never the log)."""
     return Hand("sign in", lambda: backend.fill_login(username, password, approved_url), str)
-
-
-def marking(hand: Hand, before: Callable[[], None]) -> Hand:
-    """The same hand, saying ``before`` right before it does its step. Whatever stops it earlier (the gate's last look, a
-    refusal) never reaches ``before``: nothing had moved."""
-    go = hand._go
-
-    async def marked() -> Any:
-        before()
-        return await go()
-
-    return Hand(hand.what, marked, hand._outcome)
 
 
 def fill_card(backend, card: dict, origin: str) -> Hand:

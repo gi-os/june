@@ -2849,10 +2849,9 @@ class State:
                 details = await asyncio.to_thread(self.passwords.card, card.id, GateRecord(decision.id, approval, origin, amount))
             except PasswordsUnavailable as problem:
                 return False, str(problem)
+            self.proposals.spending(approval)  # the real card goes into the page next: from here no one can say that nothing was paid
             try:
-                hand = hands.marking(  # right before the real card goes into the page: from here no one can say that nothing was paid
-                    hands.fill_card(browser, details, origin), lambda: self.proposals.spending(approval),
-                )
+                hand = hands.fill_card(browser, details, origin)
                 outcome = await self.gate.do(decision, hand, target=url, approval=approval, cost=amount, spends=False)
             except Refused as stop:
                 return False, str(stop)
