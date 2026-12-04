@@ -142,7 +142,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .inbox.drafts_folder import Copy, ImapDrafts
 from .inbox.imap import MailError
-from .life import HELD_DELETE, HELD_TRANSCRIBE, REMINDER_DONE, RESTART_SEEN, Life
+from .life import HELD_DELETE, HELD_TRANSCRIBE, MEETINGS_KEEP, MEETINGS_LET_CLAUDE, REMINDER_DONE, RESTART_SEEN, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
@@ -1110,6 +1110,14 @@ class State:
         if action_id == RESTART_SEEN and card.proposal_id:
             self.proposals.acknowledge(card.proposal_id)
             return card.model_copy(update={"actions": []})
+        if action_id in (MEETINGS_KEEP, MEETINGS_LET_CLAUDE):
+            # Keep at home changes nothing: they are already in never_send. The other is a request for the owner's key,
+            # the one a change on the phone makes: what the key signs names transcripts. It is asked before the card goes,
+            # so a request that can't be kept leaves the card on Today.
+            if action_id == MEETINGS_LET_CLAUDE:
+                self.privacy_service.ask_to_send("meetings")
+            self.privacy.meetings_card_answered()
+            return card.model_copy(update={"actions": []})
         raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
     # --- feedback ---
@@ -1260,8 +1268,9 @@ class State:
 
     def withheld_for(self, brain) -> frozenset[str]:
         """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
-        is in never_send, and recordings and what stays personal always. Decide from the brain that will send, and no brain on a
-        Claude server (a key that went away) counts as Claude: never as the model at home."""
+        is in never_send (meetings among them by default), and recordings (the audio) and what stays personal always. Decide
+        from the brain that will send, and no brain on a Claude server (a key that went away) counts as Claude: never as the
+        model at home."""
         if getattr(brain, "where", "cloud" if self.on_claude else "local") != "cloud":
             return frozenset()
         return frozenset([*self.privacy.settings.never_send, *ALWAYS_HOME, *self.privacy.kept_spaces()])
@@ -1334,8 +1343,10 @@ class State:
             return False
         if not self.on_claude and self.privacy.settings.cloud == "never":
             return True
-        # What is always kept home can't have got stricter: a job set up before one joined the list goes on (#457).
-        return was is not None and not (self.withheld_for(brain) - ALWAYS_HOME) <= set(was)
+        # What is always kept home can't have got stricter: a job set up before one joined the list goes on (#457). Nor has
+        # what an update put in never_send without you asking (meetings, issue 763): what was set up before goes on, and
+        # keeps it home as everything else does now.
+        return was is not None and not (self.withheld_for(brain) - ALWAYS_HOME - self.privacy.added_by_update) <= set(was)
 
     def model_down(self, brain, problem: Exception) -> str:
         """What the app is told when the model can't answer."""

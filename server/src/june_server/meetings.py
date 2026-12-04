@@ -69,6 +69,9 @@ def _create(path: Path):
     return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb")
 
 
+NOTES_WAIT = "Waiting for a model at home, since meetings stay home"  # no model at home, and meetings in never_send
+
+
 class _Record:
     """One recorded meeting: what the app sees, and what only the server needs."""
 
@@ -571,11 +574,31 @@ class Meetings:
         self._progress(record, stage, 0)
 
     def _brain(self):
-        """The model at home. Recordings never go to a cloud model."""
+        """The model that writes a meeting's notes from its transcript: the model at home whenever the server has one.
+        Claude only on a server with no model at home, and only when you have taken meetings out of never_send, which
+        asks with Face ID (issue 763). The transcript is masked and fenced as outside text first (``fence``, in
+        ``ModelNotes``). The audio never goes to a model. None: the notes wait."""
         brain = getattr(self.state, "local_brain", None)
-        if brain is None or getattr(brain, "where", "local") == "cloud":
-            return None
-        return brain
+        if brain is not None and getattr(brain, "where", "local") != "cloud":
+            return brain
+        cloud = self._cloud()
+        withheld_for = getattr(self.state, "withheld_for", None)
+        if cloud is not None and withheld_for is not None and "meetings" not in withheld_for(cloud):
+            return cloud
+        return None
+
+    def _cloud(self):
+        find = getattr(self.state, "cloud_brain", None)
+        return find() if callable(find) else None
+
+    async def _wait_for_writer(self, record: _Record) -> None:
+        """Meetings stay home and there is no model at home: the notes wait, and the meeting says so. They go on by
+        themselves once a model may read the transcript."""
+        while self.writer is None and self._brain() is None:
+            if self._cloud() is None:
+                raise NotesError("June needs the model at home to write notes, and it isn't there")
+            self._progress(record, "writing", None, NOTES_WAIT)
+            await asyncio.sleep(self.wait_seconds)
 
     def _notes_writer(self, record: _Record) -> NotesWriter:
         if self.writer is not None:
@@ -630,6 +653,7 @@ class Meetings:
                 return
             self._forget_audio(record)  # ... and only then does the sound go: it isn't needed again
             self._progress(record, "writing", 0)
+            await self._wait_for_writer(record)
             notes = await self._notes_writer(record).write(record.pending, lambda percent: self._percent(record, percent))
             if self._sender_gone(record):
                 return  # the words are kept (they were saved), and no notes are written for a held recording
@@ -760,14 +784,16 @@ class Meetings:
 
     # --- reading the notes in chat ---
 
-    def read_for_model(self, meeting_id: str, turn: dict | None = None, *, where: str = "local") -> str | None:
+    def read_for_model(
+        self, meeting_id: str, turn: dict | None = None, *, where: str = "local", withheld: frozenset[str] | None = None,
+    ) -> str | None:
         """The notes and the words of a meeting, redacted and fenced as outside text, for a model to read.
 
         What others said is outside text: reading it taints ``turn`` (``Gate.taint``), so the rest of that turn
-        can't act on what was in it without the owner's OK. A model in the cloud gets nothing (``None``): recordings
-        always stay home."""
+        can't act on what was in it without the owner's OK. A model in the cloud gets nothing (``None``) while meetings
+        are in never_send (``withheld``, what stays home from that model), and nothing when the caller didn't say."""
         meeting = self.get(meeting_id)
-        if where == "cloud":
+        if where == "cloud" and (withheld is None or "meetings" in withheld):
             return None
         Gate.taint(turn, "meeting")
         lines = [f"Meeting: {meeting.title}"]
