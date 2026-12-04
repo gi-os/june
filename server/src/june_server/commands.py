@@ -95,7 +95,8 @@ def end_group(child: subprocess.Popen, grace: float = GRACE_SECONDS) -> None:
 # being a member of the group, keeps the group's number from being given to another. The watcher has no output of its own: it
 # must not hold the command's pipes open, or the command would seem to run on. It cannot be started from outside afterwards:
 # a process may not join a group of another session. A command that starts a session of its own is out of reach, as before.
-WRAP = 'exec 3<&0; group=$$; ( IFS= read -r line <&3; [ "$line" = done ] || kill -KILL -- -"$group" ) >/dev/null 2>&1 & exec "$@" 3<&- </dev/null'
+SHELL = "/bin/sh"  # what runs the wrapper: dash on Debian and Ubuntu, bash on a Mac. Only the forms every one of them takes are used (``kill -s KILL``, a one-digit ``<&3``).
+WRAP = 'exec 3<&0; group=$$; ( IFS= read -r line <&3; [ "$line" = done ] || kill -s KILL -- -"$group" ) >/dev/null 2>&1 & exec "$@" 3<&- </dev/null'
 
 
 def _unwatch(pipe: int | None) -> None:
@@ -419,7 +420,7 @@ class Commands:
             held, watching = os.pipe()  # the watcher reads ``held``; this process keeps ``watching`` and nothing else has it
             try:
                 child = subprocess.Popen(
-                    ["/bin/sh", "-c", WRAP, "june-run", *argv], cwd=where, env=env, stdin=held,
+                    [SHELL, "-c", WRAP, "june-run", *argv], cwd=where, env=env, stdin=held,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     start_new_session=True,  # bytes: what it prints is read as it is, then decoded without assuming it is valid text
                 )
