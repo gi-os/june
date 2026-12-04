@@ -224,3 +224,29 @@ def test_delete_on_a_held_recording_removes_the_audio_and_the_card(home):  # noq
     assert held_card(home.client, meeting) is None
     assert not any("audio.mp4" in name for name in files(home.client))
     assert home.get(meeting)["recording"] == "none"
+    titles = [item["title"] for item in home.client.get("/v1/activity").json()["items"]]
+    assert titles.count("Deleted a recording from a removed device") == 1  # one line in What June Did
+
+
+def test_a_held_recording_is_not_opened_or_sent_anywhere_before_the_owner_chooses(home, monkeypatch):  # noqa: F811
+    """After the phone is removed and before Transcribe: the audio is not read, not given to the transcriber, not measured for
+    anything but its size."""
+    from pathlib import Path
+
+    meeting = sent_and_removed(home, by_id)
+    opened = []
+    for name in ("open", "read_bytes", "read_text"):
+        original = getattr(Path, name)
+
+        def spy(self, *args, _original=original, _name=name, **kwargs):
+            if self.name == "audio.mp4":
+                opened.append(_name)
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, name, spy)
+    calls_before = len(home.meetings.transcriber.calls)
+    assert held_card(home.client, meeting) is not None  # Today is read
+    home.get(meeting)  # and the meeting
+    home.client.get("/v1/meetings")
+    assert opened == []  # the file was not opened by anything
+    assert len(home.meetings.transcriber.calls) == calls_before  # nothing was sent to be transcribed after the removal

@@ -811,6 +811,8 @@ class State:
             return acted.value
         if action_id in (HELD_TRANSCRIBE, HELD_DELETE) and card.id.startswith("card_") and action.target:
             (self.meetings.transcribe_held if action_id == HELD_TRANSCRIBE else self.meetings.discard_held)(action.target)
+            if action_id == HELD_DELETE:
+                self.activity.record("removed", "Deleted a recording from a removed device", key=f"held-deleted:{action.target}")
             return card.model_copy(update={"actions": []})
         raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
