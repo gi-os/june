@@ -27,7 +27,7 @@ The app only reads something after you allow it, and only to send it to your own
 
 Place names: to name a place, the app asks Apple Maps what is at a spot, using the location rounded as above. That request goes to Apple, under Apple's privacy policy. Only the resulting name goes to your server.
 
-On the phone, the app keeps a pairing token in the iPhone Keychain, the server address and a few settings, and place names it already looked up. Face ID or your passcode is used on the phone only, to confirm things that cost money. The app never sees those.
+On the phone, the app keeps a pairing token in the iPhone Keychain, the server address and a few settings, and place names it already looked up. Face ID, Touch ID or your passcode is used on the phone only, to confirm a purchase, a command or a change to what June may do. The app never sees those.
 
 ## June on Claude
 

@@ -1,6 +1,6 @@
 # Releases
 
-A June release is a **signed tag** named `v1.2.3` on a commit of `main`. It is the only thing a home server installs on its own (see "Signed updates" in [`server/docs/deploy.md`](../server/docs/deploy.md)). This page is for the owner: which number a release gets, what must be true first, how to sign and push it, and how to take a bad one back.
+A June release is a **signed tag** named `v1.2.3` on a commit of `main`. It is the only thing a home server installs on its own (see "Signed updates" in [`server/docs/deploy.md`](../server/docs/deploy.md)). This page is for you: which number a release gets, what must be true first, how to sign and push it, and how to take a bad one back.
 
 Cutting a release takes four steps, from your own computer:
 

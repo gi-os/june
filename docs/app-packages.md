@@ -1,6 +1,6 @@
 # June apps as packages
 
-Design, 2026-12-02. Nothing here is built yet. This page says what a June app is once skills, connectors and small apps become one thing, where it runs, what it may do, and how June may act on what a background app tells her.
+App packages shipped in 0.6.0 and 0.7.0. The built reference is [server/docs/app-packages.md](../server/docs/app-packages.md); this page is the design it came from. It says what a June app is once skills, connectors and small apps become one thing, where it runs, what it may do, and how June may act on what a background app tells her.
 
 Three sessions build from it: the app runtime (T9, `server/app-runtime`), notes and acting on them (T10, `server/app-notes`), and the catalog and developer kit (T11, `server/app-kit`). The changes the contract needs are listed in [section 8](#8-what-the-contract-needs) for the session that writes the next contract version. [Section 9](#9-build-order) gives the order.
 
@@ -852,11 +852,11 @@ The field names come from Truffle's SDK repository as of 2026-11. T11 checks the
 
 | Command | What it does |
 |---|---|
-| `june app new <dir> [--view] [--tools] [--background] [--remote URL] [--example library]` | A new package: `app.toml` with the parts asked for, stub files that pass `check`, `sample/` with invented data, and `AGENTS.md` holding the bundled skill for a coding agent (left out of the digest) |
+| `june app new <dir> [--view] [--tools] [--background]` | A new package: `app.toml` with the parts asked for, stub files that pass `check`, `sample/` with invented data, and `AGENTS.md` holding the bundled skill for a coding agent (left out of the digest) |
 | `june app check <dir>` | Everything an install checks, short of installing: manifest fields, files and sizes, the digest, lock hashes, the secrets scan from `skills.py`, tool classes against the word check, addresses in the code that aren't listed hosts, writes in read tools' recorded traffic, and a run of the view and background against the sample data with the note checks. Prints the digest and the install card as text. Exits 0 only when clean |
-| `june app run <dir> [view \| background \| tool NAME] [--sample FILE] [--action ID --values JSON] [--args JSON] [--live]` | Runs one part against sample data with a fake June. Prints the blocks, the notes with each check's result, or the tool result. See below |
-| `june app install <dir or url>` | Sends the package to this server and makes the install proposal. You approve it on the phone. It says plainly when the server can't install it (a package that needs the workroom, on a server with none) |
-| `june app logs <install id> [--part P] [--follow] [--since TIME]` | Each run and call: time, part, reason, exit, seconds, output size, notes, proxy lines (host, method, path, status, bytes; no query or bodies), and the app's own error output. Logs stay at home and are never shown to a model |
+| `june app run <dir> [view \| background \| tool NAME] [--action ID --values JSON] [--args JSON]` | Runs one part against sample data with a fake June. Prints the blocks, the notes with each check's result, or the tool result. See below |
+| `june app install <dir>` | Sends the package to this server and makes the install proposal. You approve it on the phone. It says plainly when the server can't install it (a package that needs the workroom, on a server with none) |
+| `june app logs <install id> [--part P]` | Each run and call: time, part, reason, exit, seconds, output size, notes, proxy lines (host, method, path, status, bytes; no query or bodies), and the app's own error output. Logs stay at home and are never shown to a model |
 
 ### The test harness
 
