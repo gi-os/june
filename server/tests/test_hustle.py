@@ -12,7 +12,7 @@ import pytest
 from fake_anthropic import fake_claude  # noqa: F401 (fixture)
 from fake_anthropic import tool_call as claude_tool
 from fake_model_server import tool_call
-from helpers import until
+from helpers import set_privacy, until
 from june_server import brain, capabilities, hustle
 from june_server.config import GpuSettings, McpServerSettings, McpSettings
 from june_server.privacy import PrivacyStore
@@ -52,7 +52,7 @@ def june(client):
 
 
 def cloud(client, setting):
-    assert client.patch("/v1/settings/privacy", json={"cloud": setting}).status_code == 200
+    set_privacy(client, {"cloud": setting})
 
 
 def done(events):
@@ -423,6 +423,31 @@ def test_an_answer_with_nothing_looked_up_is_asked_for_again_once(home, fake_mod
     assert again[-2] == {"role": "assistant", "content": "the landlord's number is 555 0100, call after nine."}
     assert again[-1] == {"role": "user", "content": hustle.LOOK_FIRST}
     assert "555" not in reply["text"] and "don't have" in reply["text"]
+
+
+def deltas(events):
+    return "".join(data["text"] for name, data in events if name == "delta")
+
+
+def test_the_first_answer_that_is_sent_back_never_reaches_the_stream(home, fake_model):
+    fake_model.replies += [
+        "the landlord's number is 555 0100, call after nine.",
+        looked_up(query="landlord"),
+        "don't have the landlord's number in your notes, I looked. where would it be?",
+    ]
+    events = send(home, text="what's my landlord's number?", agent="local")
+    streamed = deltas(events)
+    assert "555" not in streamed and "don't have" in streamed  # the owner never watches a wrong answer typed
+    assert "555" not in done(events)["text"]
+
+
+def test_an_answer_that_is_not_sent_back_still_streams_as_it_is_written(home, fake_model):
+    fake_model.replies += ["the router restarts at 4 every night.", "the router restarts at 4 every night, I'm sure."]
+    events = send(home, text="when does the router restart?", agent="local")
+    assert "router restarts" in deltas(events)  # the second answer is the one sent on, once the asking again is over
+    fake_model.replies += ["doing well, thanks for asking."]
+    plain = send(home, text="how are you?", agent="local")
+    assert deltas(plain) == "doing well, thanks for asking."
 
 
 def test_it_asks_only_once(home, fake_model):

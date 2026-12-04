@@ -137,15 +137,15 @@ struct GateTextTests {
     }
 
     @Test func unsignedApprovers() {
-        #expect(GateText.unsignedLine(1) == "1 device can approve without signing. Update June on it.")
-        #expect(GateText.unsignedLine(3) == "3 devices can approve without signing. Update June on them.")
+        #expect(GateText.unsignedLine(1, biometry: .faceID) == "1 device can approve without Face ID. Update June on it.")
+        #expect(GateText.unsignedLine(3, biometry: .touchID) == "3 devices can approve without Touch ID. Update June on them.")
     }
 
     @Test func limitRowsSkipWhatTheServerLeftOut() {
         #expect(GateText.limitRows(Gate(paused: false)).isEmpty)
         let rows = GateText.limitRows(Gate(paused: false, spentToday: Money(amount: "12.50"),
-                                           caps: .init(perDay: Money(amount: "100.00")), signedOnly: true))
-        #expect(rows.map(\.label) == ["Spent today", "Daily limit", "Signed approvals only"])
+                                           caps: .init(perDay: Money(amount: "100.00")), signedOnly: true), biometry: .faceID)
+        #expect(rows.map(\.label) == ["Spent today", "Daily limit", "Approve only with Face ID"])
         #expect(rows.last?.value == "On")
     }
 
@@ -160,7 +160,7 @@ struct GateTextTests {
         let waiting = Device(id: "dev_c", name: "iPad", scope: "app", signs: true, canApprove: false)
         #expect(DeviceText.warning(waiting) == "Waiting to be allowed on another device")
         let unsigned = Device(id: "dev_d", name: "Old phone", scope: "app", signs: false, canApprove: true)
-        #expect(DeviceText.warning(unsigned) == "Approves without signing")
+        #expect(DeviceText.warning(unsigned, biometry: .touchID) == "Approves without Touch ID")
         #expect(DeviceText.kind(Device(id: "dev_e", scope: "read", client: "web")) == "Web browser, view only")
         #expect(DeviceText.name(Device(id: "dev_f")) == "Device")
         #expect(DeviceText.spoken(phone).hasPrefix("iPhone, this phone. Phone or tablet"))
@@ -525,7 +525,8 @@ struct GateWireTests {
         #expect(GateRows.settings(gateAvailable: false, devicesAvailable: true, autonomyAvailable: false) == [.devices])
         // Neither answers: nothing.
         #expect(GateRows.settings(gateAvailable: false, devicesAvailable: false, autonomyAvailable: false).isEmpty)
-        #expect(GateRows.footer(for: [.autonomy]) == "Choose what June does on her own.")
+        #expect(GateRows.footer(for: [.autonomy]) == "Choose what June may do on her own.")
+        #expect(GateRows.footer(for: [.devices, .autonomy]) == "See your devices, and choose what June may do on her own.")
     }
 
     @MainActor @Test func aWrongScopeSaysToPairAgain() async throws {
