@@ -38,9 +38,9 @@ class Kept:
         page = self.store.get(made.id)
         day = dt.date(2026, 11, 2)
         page.facts += [
-            Fact("fct_0000aa01", day, "Robin was diagnosed with asthma", source=Source(kind="mail", id="src_m1", title="Catching up"), origin="outside"),
-            Fact("fct_0000aa02", day, "Dinner with Robin on Friday", origin="outside"),
-            Fact("fct_0000aa03", day, "Robin sent a flirty message", set_by="you"),  # your own words: left alone
+            Fact("fact_0000aa01", day, "Robin was diagnosed with asthma", source=Source(kind="mail", id="src_m1", title="Catching up"), origin="outside"),
+            Fact("fact_0000aa02", day, "Dinner with Robin on Friday", origin="outside"),
+            Fact("fact_0000aa03", day, "Robin sent a flirty message", set_by="you"),  # your own words: left alone
         ]
         page.summary, page.summary_by = "A friend who had a biopsy last month", "june"
         page.history = [Past(day, "Robin said it in confidence"), Past(day, "Robin moved to the coast")]
