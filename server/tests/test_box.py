@@ -623,7 +623,7 @@ def test_status_gives_each_model_a_role_and_the_speed_from_the_last_bakeoff(sett
     (folder / "today.json").write_text(json.dumps({"date": clock.today().isoformat(), "bakeoff": {"models": [{"model": "gpt-oss-120b", "summary": summary}]}}))
     monkeypatch.setattr(probe, "look_at", lambda *a, **k: probe.Seen("up", ["gpt-oss-120b", "qwen3-30b-a3b"]))
     configured = dataclasses.replace(settings, source=tmp_path / "june.local.toml", gpu=GpuSettings(base_url="http://203.0.113.7:9931/v1"))
-    with TestClient(create_app(configured)) as client:
+    with TestClient(create_app(configured), client=("127.0.0.1", 50000)) as client:
         token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
         body = ok(client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}), contract.STATUS)
     models = {m["id"]: m for m in body["models"]}
