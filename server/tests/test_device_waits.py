@@ -1068,3 +1068,28 @@ def test_a_terminal_removal_of_a_device_that_waits_that_the_disk_could_not_take_
     again.on_event = lambda event, record, by: told.append((event, by))
     assert again.revoke_id(ipad.id, by="terminal", once=True) is not None
     assert told == [("denied", "terminal")] and again.ended(ipad.token)["state"] == "denied"
+
+
+def test_the_pinned_texts_turn_a_device_that_waits_away_without_waiting_in_front(server, monkeypatch):
+    """The pinned texts decide by the token's scope themselves (``token_first.OPEN``), so ``require_known_token`` is their device check, the one
+    ``check_device`` does not cover. It asks ``waiting.refusal`` first, as ``check_device`` does. With the ``Waiting`` middleware taken away a device
+    that waits (any scope) is still told not_approved, by the check before the body; with that taken away too, by the route itself. A device that is
+    in still reads and changes them."""
+
+    async def straight_on(self, scope, receive, send):
+        await self.app(scope, receive, send)
+
+    phone = pair(server, "iPhone", Phone())
+    devices = [pair(server, f"{scope} device", keys, scope=scope) for scope, keys in (("app", Phone()), ("read", None), ("mcp", None))]
+    monkeypatch.setattr(waiting.Waiting, "__call__", straight_on)  # Waiting taken away
+    for device in devices:
+        for method in ("GET", "PATCH"):
+            status, body, reached = run_the_check(server, method, "/v1/settings/pinned", device._auth())
+            assert (status, reached) == (403, []) and b"not_approved" in body and WAITING.encode() in body, (device.id, method, body)
+    monkeypatch.setattr(TokenBeforeBody, "__call__", straight_on)  # and the check before the body: only the route's own check is left
+    for device in devices:
+        for method in ("GET", "PATCH"):
+            answer = probe(server, method, "/v1/settings/pinned", device._auth())
+            assert refused(answer) and answer.json()["error"]["message"] == WAITING, (device.id, method, answer.status_code, answer.text[:80])
+    assert server.get("/v1/settings/pinned", headers=phone._auth()).status_code == 200
+    assert server.patch("/v1/settings/pinned", json={}, headers=phone._auth()).status_code == 200
