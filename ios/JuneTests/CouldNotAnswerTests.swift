@@ -24,7 +24,7 @@ struct CouldNotAnswerTests {
         await settle(app)
         #expect(app.failedMessageIDs.isEmpty)                                        // it was sent
         let turn = try #require(app.messages.last { $0.role == .june })
-        #expect(app.answerFailures[turn.id] == "Could not reach the model on the GPU box.")
+        #expect(app.answerFailures[turn.id] == "Could not reach the model server.")
         #expect(app.messages.filter { $0.role == .you && $0.text.hasPrefix("[boom]") }.count == 1)
         #expect(app.cutOffAnswers.isEmpty)                                           // and it is not a cut-off answer either
     }

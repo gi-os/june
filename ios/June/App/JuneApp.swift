@@ -78,6 +78,9 @@ struct JuneApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                // The one accent. Everything that takes the tint (selected tab, links, menu values, button rows, toggles,
+                // progress bars) is clay; no other control sets its own, so nothing falls back to the system blue.
+                .tint(.clay)
                 .environment(store)
                 .environment(setupStore)
                 .environment(actions)

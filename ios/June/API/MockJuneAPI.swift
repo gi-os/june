@@ -52,20 +52,20 @@ private final class MockWikiStore: @unchecked Sendable {
                 .init(id: "f_mm4", date: "2026-11-20", text: "Bought a short Ethernet cable.", source: src(.mail, "Order receipt"), setBy: .june)
             ],
             history: [.init(date: "2026-11-20", text: "Sits on the desk, connected over Wi-Fi.", replacedBy: "f_mm2")],
-            links: [.init(id: "pg_gpu_box", title: "GPU box"), .init(id: "pg_home_server", title: "Home server")],
+            links: [.init(id: "pg_gpu_box", title: "Model server"), .init(id: "pg_home_server", title: "Home server")],
             updatedAt: at("2026-11-30", 7, 40), images: [sunrise, lilies])
 
         let z13 = WikiPage(
-            id: "pg_gpu_box", title: "GPU box",
+            id: "pg_gpu_box", title: "Model server",
             summary: "The machine that runs the model. 128 GB of memory, with 96 GB given to the GPU.",
             facts: [
                 .init(id: "f_z1", date: "2026-11-24", text: "LM Studio is installed.", source: src(.chat, "Chats"), setBy: .june),
-                .init(id: "f_z2", date: "2026-11-24", text: "SSH is still off.", source: src(.note, "GPU box notes"), setBy: .june),
+                .init(id: "f_z2", date: "2026-11-24", text: "SSH is still off.", source: src(.note, "Model server notes"), setBy: .june),
                 .init(id: "f_z3", date: "2026-11-23", text: "Gave the GPU 96 GB of memory.", source: nil, setBy: .you),
                 .init(id: "f_z4", date: "2026-11-22", text: "Arrived with a cracked charger cable.", source: src(.photo, "Phone"), setBy: .june, image: bridge)
             ],
             history: [.init(date: "2026-11-22", text: "Waiting for delivery.", replacedBy: "f_z4")],
-            links: [.init(id: "pg_gpu_setup", title: "GPU box notes"), .init(id: "pg_mac_mini", title: "Mac mini")],
+            links: [.init(id: "pg_gpu_setup", title: "Model server notes"), .init(id: "pg_mac_mini", title: "Mac mini")],
             updatedAt: at("2026-11-24", 9, 5), images: [bridge])
 
         let server = WikiPage(
@@ -78,12 +78,12 @@ private final class MockWikiStore: @unchecked Sendable {
                 .init(id: "f_s4", date: "2026-11-10", text: "Set up to start June on boot.", source: src(.chat, "Chats"), setBy: .june)
             ],
             history: [.init(date: "2026-11-10", text: "Started June by hand after each restart.", replacedBy: "f_s4")],
-            links: [.init(id: "pg_gpu_box", title: "GPU box"), .init(id: "pg_mac_mini", title: "Mac mini")],
+            links: [.init(id: "pg_gpu_box", title: "Model server"), .init(id: "pg_mac_mini", title: "Mac mini")],
             updatedAt: at("2026-11-29", 22, 0), images: [sunset, sunrise])
 
         let setup = WikiPage(
-            id: "pg_gpu_setup", title: "GPU box notes",
-            summary: "Steps to get the GPU box ready. Install the model app, share memory with the GPU, then turn on SSH.",
+            id: "pg_gpu_setup", title: "Model server notes",
+            summary: "Steps to get the model server ready. Install the model app, share memory with the GPU, then turn on SSH.",
             facts: [
                 .init(id: "f_n1", date: "2026-11-24", text: "SSH was off and its address had changed.", source: src(.chat, "Chats"), setBy: .june),
                 .init(id: "f_n2", date: "2026-11-24", text: "Next step: reserve its address on the router.", source: nil, setBy: .you),
@@ -91,7 +91,7 @@ private final class MockWikiStore: @unchecked Sendable {
                 .init(id: "f_n4", date: "2026-11-23", text: "Screenshot of the memory setting.", source: src(.photo, "Phone"), setBy: .june, image: lilies)
             ],
             history: [.init(date: "2026-11-23", text: "SSH on, address 1 of 2.", replacedBy: "f_n1")],
-            links: [.init(id: "pg_gpu_box", title: "GPU box"), .init(id: "pg_home_server", title: "Home server")],
+            links: [.init(id: "pg_gpu_box", title: "Model server"), .init(id: "pg_home_server", title: "Home server")],
             updatedAt: at("2026-11-24", 9, 5), images: [lilies])
 
         return Dictionary(uniqueKeysWithValues: ([macMini, z13, server, setup] + MockJuneAPI.samplePlacePages).map { ($0.id, $0) })
@@ -142,7 +142,7 @@ struct MockJuneAPI: JuneAPI {
     func status() async throws -> ServerStatus {
         ServerStatus(version: "0.1.0",
                      brain: Self.cloudBrainDemo ? .init(where: .cloud, model: "claude-opus-5-5") : .init(where: .local, model: "local-model"),
-                     machines: [.init(role: .gpu, online: true, detail: "GPU box, model ready"),
+                     machines: [.init(role: .gpu, online: true, detail: "Model server, ready"),
                                 .init(role: .server, online: true, detail: "Home server, up 12 days"),
                                 .init(role: .mac, online: false, detail: "Mac mini, offline")],
                      models: [.init(id: "local-model", where: .local, ready: true)]
@@ -226,9 +226,9 @@ struct MockJuneAPI: JuneAPI {
                 .init(time: "18:40", text: "Picked Monet for June", source: src(.chat, "Chats"), ink: .lilac),
                 .init(time: "22:15", text: "Designed four screens", source: src(.chat, "Chats"), ink: .clay)
             ],
-            next: [.init(time: "19:00", text: "Turn on SSH on the GPU box")],
+            next: [.init(time: "19:00", text: "Turn on SSH on the model server")],
             mood: .init(label: "Curious", pebble: .ochre),
-            note: "You spent the day dreaming up a home for me. Sleep early, the GPU box can wait.",
+            note: "You spent the day dreaming up a home for me. Sleep early, the model server can wait.",
             photos: [Self.sampleRef("img_sample_lilies", alt: "Postcard of a pond with water lilies")])
     }
 
@@ -254,20 +254,20 @@ struct MockJuneAPI: JuneAPI {
         }
         let tue = "2026-11-24", mon = Self.todayKey
         let sample = [
-            Message(id: "msg_1", role: .june, text: "So the GPU box runs the model, and the Mac mini goes on the shelf by the router.",
+            Message(id: "msg_1", role: .june, text: "So the model server runs the model, and the Mac mini goes on the shelf by the router.",
                     createdAt: Self.at("2026-11-23", 21, 10), memory: [], tools: [], skills: [], model: "local-model"),
-            Message(id: "msg_2", role: .you, text: "Where did I leave the GPU box setup?",
+            Message(id: "msg_2", role: .you, text: "Where did I leave the model server setup?",
                     createdAt: Self.at(tue, 9, 2), memory: [], tools: [], skills: [], model: nil),
             Message(id: "msg_3", role: .june, text: "Last Tuesday. SSH was off and its address had changed. I saved the steps.",
                     createdAt: Self.at(tue, 9, 3),
-                    memory: [MemoryRef(pageId: "pg_gpu_setup", title: "GPU box notes", date: tue)],
-                    tools: [.init(summary: "checked the GPU box"), .init(summary: "read your notes")],
+                    memory: [MemoryRef(pageId: "pg_gpu_setup", title: "Model server notes", date: tue)],
+                    tools: [.init(summary: "checked the model server"), .init(summary: "read your notes")],
                     skills: [], model: "local-model"),
             Message(id: "msg_4", role: .you, text: "Can you turn SSH on tonight?",
                     createdAt: Self.at(mon, 8, 30), memory: [], tools: [], skills: [], model: nil),
-            Message(id: "msg_5", role: .june, text: "I can't reach the GPU box until SSH is on. I'll remind you at 7 pm with the steps.",
+            Message(id: "msg_5", role: .june, text: "I can't reach the model server until SSH is on. I'll remind you at 7 pm with the steps.",
                     createdAt: Self.at(mon, 8, 31), memory: [], tools: [],
-                    skills: [.init(name: "GPU box checkup", event: .new)], model: "local-model"),
+                    skills: [.init(name: "Model server checkup", event: .new)], model: "local-model"),
             Message(id: "msg_6", role: .you, text: "Save this one for the living room",
                     createdAt: Self.at(mon, 9, 20), memory: [], tools: [], skills: [], model: nil,
                     images: [Self.sampleRef("img_sample_lilies", alt: "Postcard of a pond with water lilies")]),
@@ -290,7 +290,7 @@ struct MockJuneAPI: JuneAPI {
     /// `-JuneCloudBrain YES`: the sample server answers as a Claude server, for screenshots and UI tests.
     static let cloudBrainDemo = LaunchFlags.bool("JuneCloudBrain")
     static let checkInMessage = Message(id: "msg_checkin_morning", role: .june,
-                                        text: "The GPU box is still offline. Want the SSH steps before tonight?",
+                                        text: "The model server is still offline. Want the SSH steps before tonight?",
                                         createdAt: at(todayKey, 7, 45), memory: [], tools: [], skills: [], model: "local-model")
 
     /// The sample chat with the check-in before today's messages, then a packing list long enough to fill
@@ -343,7 +343,7 @@ struct MockJuneAPI: JuneAPI {
                 // (`[drop]`), for tests.
                 if text.hasPrefix("[boom]") {
                     continuation.yield(.accepted)
-                    continuation.yield(.error(code: "unavailable", message: "Could not reach the model on the GPU box."))
+                    continuation.yield(.error(code: "unavailable", message: "Could not reach the model server."))
                     continuation.finish()
                     return
                 }
@@ -479,7 +479,7 @@ struct MockJuneAPI: JuneAPI {
         let homeLab = Board(
             id: "board_home", title: "home lab", pebble: .sage, count: 3,
             items: [
-                .init(pageId: "pg_gpu_box", title: "GPU box", subtitle: "Runs the model · 128 GB", status: .ok, x: 0, y: 0),
+                .init(pageId: "pg_gpu_box", title: "Model server", subtitle: "Runs the model · 128 GB", status: .ok, x: 0, y: 0),
                 .init(pageId: "pg_mac_mini", title: "Mac mini", subtitle: "Wi-Fi drops overnight", status: .warn, x: 1, y: 0.42),
                 .init(pageId: "pg_home_server", title: "Home server", subtitle: "Always on · runs June", status: .ok, x: 0.09, y: 0.95,
                       image: Self.sampleRef("img_sample_sunrise", alt: "Morning light on the shelf"))
@@ -514,8 +514,8 @@ struct MockJuneAPI: JuneAPI {
                   changes: [
                     .init(id: "chg_d1", kind: .habit, text: "You read email around 8. The brief now comes at 7:45.", undoLabel: "Undo"),
                     .init(id: "chg_d2", kind: .style, text: "You like short answers. Replies are shorter now.", undoLabel: "Undo"),
-                    .init(id: "chg_d3", kind: .skill, text: "GPU box checkup. Checks the model server every morning.", undoLabel: "Remove"),
-                    .init(id: "chg_d4", kind: .model, text: "Trained on the GPU box. Test score 71 to 76.", undoLabel: "Roll back")],
+                    .init(id: "chg_d3", kind: .skill, text: "Model server checkup. Checks it every morning.", undoLabel: "Remove"),
+                    .init(id: "chg_d4", kind: .model, text: "Trained on the model server. Test score 71 to 76.", undoLabel: "Roll back")],
                   score: .init(before: 71, after: 76, questions: 42),
                   voice: .init(checked: 120, flagged: 3, rewritten: 3, testFlagged: 1, testQuestions: 20),
                   draftEditScore: .init(percent: 12, drafts: 3)),

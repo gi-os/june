@@ -147,10 +147,7 @@ struct TodayCardView: View {
         let rating = store.rating(for: card.id)
         PaperCard {
             VStack(alignment: .leading, spacing: 0) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { tag; Spacer(minLength: 8); badge }
-                    VStack(alignment: .leading, spacing: 6) { tag; badge }
-                }
+                TagRow { tag; badge }
 
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -320,6 +317,68 @@ struct TodayCardView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(up ? "Useful" : "Not useful")
         .accessibilityAddTraits(on ? [.isSelected] : [])
+    }
+}
+
+/// A card's tag at the left and its badge at the right of one row. When the two do not fit side by side (the text is
+/// larger), the badge goes under the tag, and a text wider than the card wraps. It is one layout with the same two views
+/// in both cases, not two layouts to choose from, so each keeps its place in the tree while the text grows and the
+/// Dynamic Type check can follow it.
+private struct TagRow: Layout {
+    var spacing: CGFloat = 8
+    var stackedSpacing: CGFloat = 6
+
+    /// Where the views go for a row `width` wide.
+    private struct Arrangement {
+        var size: CGSize
+        var frames: [CGRect]
+        var proposals: [ProposedViewSize]
+    }
+
+    private func arrange(width proposed: CGFloat?, subviews: Subviews) -> Arrangement {
+        let width = proposed.flatMap { $0.isFinite ? $0 : nil }
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified) }
+        guard let first = ideal.first else { return Arrangement(size: .zero, frames: [], proposals: []) }
+        guard ideal.count > 1 else {
+            // A card with a tag and no badge.
+            let own = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
+            return Arrangement(size: CGSize(width: width ?? first.width, height: own.height),
+                               frames: [CGRect(origin: .zero, size: own)],
+                               proposals: [ProposedViewSize(width: width, height: nil)])
+        }
+        let side = ideal[0].width + spacing + ideal[1].width
+        if let width, side > width {
+            // Two rows: each text takes the width of the card at most, and wraps when it is wider.
+            let wrap = ProposedViewSize(width: width, height: nil)
+            let tag = subviews[0].sizeThatFits(wrap)
+            let badge = subviews[1].sizeThatFits(wrap)
+            return Arrangement(
+                size: CGSize(width: width, height: tag.height + stackedSpacing + badge.height),
+                frames: [CGRect(origin: .zero, size: tag),
+                         CGRect(x: 0, y: tag.height + stackedSpacing, width: badge.width, height: badge.height)],
+                proposals: [wrap, wrap])
+        }
+        // One row: the tag at the left, the badge at the right, both centered on the row.
+        let rowWidth = width ?? side
+        let height = max(ideal[0].height, ideal[1].height)
+        return Arrangement(
+            size: CGSize(width: rowWidth, height: height),
+            frames: [CGRect(x: 0, y: (height - ideal[0].height) / 2, width: ideal[0].width, height: ideal[0].height),
+                     CGRect(x: rowWidth - ideal[1].width, y: (height - ideal[1].height) / 2,
+                            width: ideal[1].width, height: ideal[1].height)],
+            proposals: [.unspecified, .unspecified])
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let result = arrange(width: bounds.width, subviews: subviews)
+        for (index, frame) in result.frames.enumerated() {
+            subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                                  proposal: result.proposals[index])
+        }
     }
 }
 

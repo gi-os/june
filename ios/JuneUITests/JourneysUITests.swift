@@ -97,7 +97,7 @@ final class JourneysUITests: XCTestCase {
     @MainActor
     func testAMessageSentWhileJuneIsAnsweringIsTakenBack() {
         let app = launch(["-JuneTab", "chat", "-JuneBusy", "YES"])
-        let words = "Can you check the GPU box tonight?"
+        let words = "Can you check the model server tonight?"
         say(app, words)
 
         let queued = element(app, "queuedBubble")
