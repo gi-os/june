@@ -167,11 +167,11 @@ enum SharedThreadsState {
         @Test func startingFromAMessageOpensItOnceAndAgainFindsTheSame() async {
             let (store, _) = makeStore()
             await store.load()
-            await store.start(.message, id: "msg_2", title: "Where did I leave the GPU box setup?")
+            await store.start(.message, id: "msg_2", title: "Where did I leave the model server setup?")
             let first = store.open
             #expect(first?.from.kind == .message && first?.shownTitle.hasPrefix("About: Where did I leave") == true)
             store.open = nil
-            await store.start(.message, id: "msg_2", title: "Where did I leave the GPU box setup?")
+            await store.start(.message, id: "msg_2", title: "Where did I leave the model server setup?")
             #expect(store.open?.id == first?.id)
             #expect(store.threads.filter { $0.from.id == "msg_2" }.count == 1)
         }
@@ -188,7 +188,7 @@ enum SharedThreadsState {
         @Test func theArchivedListHoldsOnlyArchivedThreadsEvenIfTheServerSendsBoth() async throws {
             let (store, _) = makeStore()
             await store.load()
-            await store.start(.message, id: "msg_2", title: "Where did I leave the GPU box setup?")
+            await store.start(.message, id: "msg_2", title: "Where did I leave the model server setup?")
             let second = try #require(store.open)
             store.open = nil
             let first = try #require(store.threads.first { $0.id == "thr_sample" })
@@ -231,10 +231,10 @@ enum SharedThreadsState {
             let (store, _) = makeStore()
             await store.load()
             let thread = try #require(store.threads.first)
-            await store.rename(thread, to: "  GPU box address  ")
-            #expect(store.threads.first?.title == "GPU box address")
+            await store.rename(thread, to: "  Model server address  ")
+            #expect(store.threads.first?.title == "Model server address")
             await store.rename(thread, to: "   ")                            // a blank name is not a name
-            #expect(store.threads.first?.title == "GPU box address")
+            #expect(store.threads.first?.title == "Model server address")
             await store.archive(thread, true)
             #expect(store.threads.isEmpty)
             await store.loadArchived()
@@ -560,11 +560,11 @@ enum SharedThreadsState {
             let app = makeApp()
             app.chatQueueing = true
             let hold = LaneHold("main")
-            #expect(app.submit("Can you check the GPU box?"))
+            #expect(app.submit("Can you check the model server?"))
             for _ in 0..<400 where app.queuedPositions.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
             #expect(app.submit("And the shelf?"))
             for _ in 0..<400 where app.queuedPositions.count < 2 { try? await Task.sleep(nanoseconds: 25_000_000) }
-            let first = try #require(app.messages.first { $0.role == .you && $0.text == "Can you check the GPU box?" })
+            let first = try #require(app.messages.first { $0.role == .you && $0.text == "Can you check the model server?" })
             let second = try #require(app.messages.first { $0.role == .you && $0.text == "And the shelf?" })
             #expect(app.queuedInfo(for: first)?.position == 1 && app.queuedInfo(for: first)?.isFirst == true)
             #expect(app.queuedInfo(for: second)?.position == 2 && app.queuedInfo(for: second)?.isFirst == false)

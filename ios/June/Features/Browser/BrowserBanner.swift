@@ -69,8 +69,6 @@ struct BrowserBanner: Equatable, Sendable {
     var note: String?
     /// While you have the browser and have not touched it for a while: whole seconds until June takes it back.
     var takesBackIn: Int?
-    /// True when June asked for you, so the button says what it does for her.
-    var asked: Bool
     /// Whose page it is, where the browser is now. It is shown the whole time you have the browser, because a page that
     /// looks like a check is the easiest way to get you to type into it.
     var place: BrowserPlace? = nil
@@ -131,11 +129,11 @@ struct BrowserBanner: Equatable, Sendable {
         }
     }
 
-    /// The one button, which hands the browser back. Its words are the app's own ("Let June continue" when she asked,
-    /// "Hand back" when you took it).
+    /// The one button, which hands the browser back. It has the same words whether June asked for you or you took the
+    /// browser yourself, because it is the same action.
     var buttonTitle: String? {
         switch kind {
-        case .needsYou, .yours: asked ? "Let June continue" : "Hand back"
+        case .needsYou, .yours: "Hand back"
         case .carryingOn: nil
         }
     }
@@ -177,19 +175,18 @@ struct BrowserBanner: Equatable, Sendable {
                      lastInput: Date?, now: Date, place: BrowserPlace? = nil, idleLimit: TimeInterval = BrowserIdle.limit,
                      warning: TimeInterval = BrowserIdle.warning) -> BrowserBanner? {
         if let handedBackAt, now.timeIntervalSince(handedBackAt) < carryingOnFor {
-            return BrowserBanner(kind: .carryingOn, note: nil, takesBackIn: nil, asked: false)
+            return BrowserBanner(kind: .carryingOn, note: nil, takesBackIn: nil)
         }
         switch state {
         case .needsYou:
-            return BrowserBanner(kind: .needsYou, note: handoff?.note, takesBackIn: nil, asked: true, place: place, help: help)
+            return BrowserBanner(kind: .needsYou, note: handoff?.note, takesBackIn: nil, place: place, help: help)
         case .yours:
             var left: Int?
             if let lastInput {
                 let idle = now.timeIntervalSince(lastInput)
                 if idle >= idleLimit - warning { left = max(0, Int((idleLimit - idle).rounded(.up))) }
             }
-            return BrowserBanner(kind: .yours, note: handoff?.note, takesBackIn: left, asked: handoff != nil || help != nil,
-                                 place: place, help: help)
+            return BrowserBanner(kind: .yours, note: handoff?.note, takesBackIn: left, place: place, help: help)
         case .idle, .working:
             return nil
         }

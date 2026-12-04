@@ -82,10 +82,10 @@ final class AccessibilityAuditTests: XCTestCase {
         // Today's cards stay in the accessibility tree under the Reminders sheet, and the audit measures them through
         // the sheet's glass. They are audited on Today.
         ("Reminders", "Show me"), ("Reminders", "Promise"), ("Reminders", "You said you'd reply"),
-        // On Today, a card's tag and badge and the line under the greeting go from one row to two (or one line to its parts) when the
-        // audit makes the text larger. They are the same views in a new place, which the audit cannot follow; the same styles pass
-        // on every other screen.
-        ("Today", "Needs your OK"), ("Today", "Dinner"), ("Today", "Monday, Nov 30"),
+        // On Today, the line under the greeting goes from one line to its parts when the audit makes the text larger. They are the
+        // same views in a new place, which the audit cannot follow; the same styles pass on every other screen. (A card's tag and
+        // badge used to be listed here too; they are one layout now, and the audit follows them.)
+        ("Today", "Monday, Nov 30"),
         // The place card sits at the bottom of the map and grows upward as the text grows. The Dynamic Type check makes the text
         // larger and compares the screen before and after, so its two lines no longer line up (the same text styles pass
         // everywhere else, and the card's own layout is checked at the largest size by a screenshot).
@@ -353,7 +353,7 @@ final class AccessibilityAuditTests: XCTestCase {
         let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Message June")).firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 15), "No message field")
         field.tap()
-        field.typeText("Can you check the GPU box tonight?")
+        field.typeText("Can you check the model server tonight?")
         app.buttons["Send"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "queuedBubble").firstMatch.waitForExistence(timeout: 15),
                       "The message didn't show as queued")

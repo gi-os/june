@@ -20,7 +20,6 @@ struct AutonomyView: View {
                         Toggle(AutonomyText.signedOnlyTitle(), isOn: Binding(
                             get: { signedOnly },
                             set: { value in Task { await gate.setSignedOnly(value) } }))
-                            .tint(.clay)
                             .frame(minHeight: 44)
                             .disabled(gate.working.contains("signed_only"))
                             .accessibilityIdentifier("signedOnly")
@@ -30,7 +29,6 @@ struct AutonomyView: View {
                         Toggle("Let June send mail", isOn: Binding(
                             get: { sendMail },
                             set: { value in Task { await gate.setSendMail(value) } }))
-                            .tint(.clay)
                             .frame(minHeight: 44)
                             .disabled(gate.working.contains("send_mail"))
                             .accessibilityIdentifier("sendMail")

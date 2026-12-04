@@ -191,7 +191,6 @@ struct MapView: View {
         .accessibilityElement(children: .combine)
         let open = Button("Open") { store.openPage(place.pageId) }
             .buttonStyle(.borderedProminent)
-            .tint(Color.clay)
             .accessibilityLabel("Open page \(place.name)")
         let close = Button { selectedPlaceID = nil } label: {
             Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(Color.ink3)
@@ -465,7 +464,7 @@ struct MapView: View {
         place(50, 412, scale: s) {
             PaperCard {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("GPU box setup").serif(22, relativeTo: .title2)
+                    Text("Model server setup").serif(22, relativeTo: .title2)
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach($checklist) { $entry in
                             Button {

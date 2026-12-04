@@ -28,7 +28,6 @@ struct NotificationSettingsView: View {
                 Section {
                     Toggle("Notifications", isOn: Binding(get: { settings.on },
                                                           set: { on in Task { await notifications.setOn(on) } }))
-                        .tint(.clay)
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("notificationsOn")
                 }
@@ -41,7 +40,6 @@ struct NotificationSettingsView: View {
                                 Text(kind.caption).font(.footnote).foregroundStyle(Color.ink2)
                             }
                         }
-                        .tint(.clay)
                         .frame(minHeight: 44)
                         .accessibilityLabel(kind.title)
                         .accessibilityHint(kind.caption)
@@ -103,7 +101,6 @@ struct NotificationSettingsView: View {
         Section {
             Toggle("Quiet hours", isOn: Binding(get: { settings.quiet != nil },
                                                 set: { on in Task { await notifications.setQuietHours(on) } }))
-                .tint(.clay)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("quietHours")
             if let quiet = settings.quiet {

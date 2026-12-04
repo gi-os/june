@@ -30,12 +30,12 @@ final class BrowserUITests: XCTestCase {
         XCTAssertTrue(state.waitForLabel("June needs you", timeout: 10), "June didn't ask for help")
         XCTAssertEqual(app.staticTexts["browserNote"].label, "example.com is checking for a person")
         XCTAssertEqual(app.staticTexts["browserNoteDetail"].label, "Solve the check on example.com")
-        XCTAssertEqual(app.buttons["browserHandBack"].label, "Let June continue")
+        XCTAssertEqual(app.buttons["browserHandBack"].label, "Hand back")
 
         image.tap()
         XCTAssertTrue(state.waitForLabel("You have it", timeout: 5), "A tap didn't take the browser")
         XCTAssertEqual(app.staticTexts["browserNote"].label, "example.com is checking for a person", "What June asked should stay while you have it")
-        XCTAssertEqual(app.buttons["browserHandBack"].label, "Let June continue", "The one button should not change its words")
+        XCTAssertEqual(app.buttons["browserHandBack"].label, "Hand back", "The one button should not change its words")
 
         app.buttons["browserHandBack"].tap()
         XCTAssertTrue(app.staticTexts["browserBannerState"].waitForLabel("June is carrying on", timeout: 5), "No line that June goes on")
@@ -61,7 +61,7 @@ final class BrowserUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["browserSite"].label, "Site example.com", "Whose page it is should show")
         XCTAssertFalse(app.staticTexts["browserDone"].exists, "Nothing is done yet")
         let button = app.buttons["browserHandBack"]
-        XCTAssertEqual(button.label, "Let June continue")
+        XCTAssertEqual(button.label, "Hand back")
 
         // The box is small on a phone: a tap on it only lands if it lands where the finger is.
         let page = image.frame

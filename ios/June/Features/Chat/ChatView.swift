@@ -621,7 +621,7 @@ private struct ChecklistProgressCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("GPU box setup").font(.subheadline.weight(.semibold))
+                Text("Model server setup").font(.subheadline.weight(.semibold))
                 Spacer()
                 Text("4 of 6 done").font(.footnote).foregroundStyle(Color.ink3)
             }

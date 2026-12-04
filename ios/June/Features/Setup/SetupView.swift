@@ -295,7 +295,6 @@ private struct ReadingStep: View {
                     VStack(alignment: .leading, spacing: 8) {
                         if let total = progress.itemsTotal, total > 0 {
                             ProgressView(value: Double(min(progress.itemsRead, total)), total: Double(total))
-                                .tint(.clay)
                         }
                         stat("Items read", number(progress.itemsRead) + (progress.itemsTotal.map { " of \(number($0))" } ?? ""))
                         stat("Pages made", number(progress.pagesMade))
