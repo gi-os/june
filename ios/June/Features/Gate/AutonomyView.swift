@@ -13,11 +13,11 @@ struct AutonomyView: View {
                         AutonomyRow(group: group)
                     }
                 } footer: {
-                    Text("Letting June do more asks for Face ID. Making her ask more doesn't.")
+                    Text(AutonomyText.moreFooter())
                 }
                 if AutonomyText.hasSwitches(autonomy) { Section {
                     if let signedOnly = autonomy.signedOnly {
-                        Toggle("Approve only with a signature", isOn: Binding(
+                        Toggle(AutonomyText.signedOnlyTitle(), isOn: Binding(
                             get: { signedOnly },
                             set: { value in Task { await gate.setSignedOnly(value) } }))
                             .tint(.clay)
@@ -104,6 +104,14 @@ private struct AutonomyRow: View {
 }
 
 enum AutonomyText {
+    /// The switch that keeps approvals to devices that check it is you, in this device's word.
+    static func signedOnlyTitle(_ biometry: Biometry = .current) -> String { "Approve only with \(biometry.name)" }
+
+    /// Under the groups: what loosening a setting asks for.
+    static func moreFooter(_ biometry: Biometry = .current) -> String {
+        "Letting June do more asks for \(biometry.name). Making her ask more doesn't."
+    }
+
     /// Under the switches: only about the switches the server has.
     static func switchesFooter(_ autonomy: Autonomy) -> String {
         autonomy.sendMail != nil ? "While sending mail is off, June sends none. When it's on, each mail still asks." : ""
