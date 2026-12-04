@@ -27,6 +27,7 @@ import datetime as dt
 import logging
 import re
 from collections.abc import Iterable
+from email.utils import formataddr, parseaddr
 
 from . import clock
 from .errors import ApiError
@@ -60,6 +61,34 @@ MOST_DRAFT = 8000
 MOST_SUBJECT = 200
 THE_SOURCE = {"mail": "mail", "messages": "Messages"}
 ID_SOURCE = {"mail_": "mail", "chat_": "messages"}
+
+
+_ROOT_ID = re.compile(r"^<[^<>\s]+>$")
+
+
+def _correspondent(wanted: str, people: list[tuple[str, str]]) -> tuple[str, tuple[str, str] | None]:
+    """The person among ``people`` (name, address) that ``wanted`` means: by address, by the whole name, or by the first name
+    when one word is given. Returns ("found", person), ("none", None) or ("many", None) when two addresses fit and no guess is
+    made. A name on a mail is whatever its sender wrote, so this is only ever asked of the people of one thread."""
+    wanted = wanted.strip()
+    address = parseaddr(wanted)[1].casefold()  # a plain name comes back as "an address" too, so it has to hold an @
+    if "@" in address:
+        hits = [p for p in people if p[1].casefold() == address]
+    else:
+        name = wanted.casefold()
+        hits = [p for p in people if p[0].casefold() == name]
+        if not hits and len(name.split()) == 1:
+            hits = [p for p in people if p[0].casefold().split()[:1] == [name]]
+    if not hits:
+        return "none", None
+    if len({p[1].casefold() for p in hits}) > 1:
+        return "many", None
+    return "found", hits[0]
+
+
+def _addressed(name: str, address: str) -> str:
+    """``Name <address>`` for a header, or the bare address when the name is the address."""
+    return address if not name or "@" in name else formataddr((name, address))
 
 
 async def _in_thread(function, *args):
@@ -319,6 +348,12 @@ class AgentTools:
         names = [clean(t, 120) for t in to if isinstance(t, str) and t.strip()][:MOST_TO] if isinstance(to, list) else None
         subject = clean(args.get("subject"), MOST_SUBJECT) if args.get("subject") is not None else None
         draft_id = str(args.get("id") or "").strip()
+        wanted_thread = str(args.get("reply_to") or "").strip()
+        withheld = frozenset(turn.get("withheld") or ())
+        if wanted_thread and "mail" not in withheld | self._in_kept_spaces(withheld):  # mail kept home: no word of whether there is such a thread
+            found = state.inbox.store.thread_for(wanted_thread)
+            if found is None or found.source != "mail":
+                return "reply_to is the id of a mail thread, from search_messages or read_message.", None
         state.voice.review(text, "draft")
         if draft_id:
             before = state.changes.draft_state(state.drafts.get(draft_id))
@@ -346,9 +381,45 @@ class AgentTools:
             )
         who = ", ".join(draft.to or [])
         turn["draft_id"] = draft.id  # so a save to the Drafts folder, asked for with this call, knows which
+        if draft.kind == "email":
+            said += self._answer(draft, wanted_thread, turn)
         state.today.put(draft_card(draft))
         article = "an" if draft.kind == "email" else "a"
         return f"{said} (id {draft.id})", ToolLine(summary=f"drafted {article} {draft.kind}{f' to {who}' if who else ''}"[:70])
+
+    def _answer(self, draft, wanted: str, turn: dict) -> str:
+        """What an email draft answers, kept with the draft (``Drafts.answers``): the Message-ID of the root of the mail thread
+        (for the reply headers) and an address for each name in ``to`` that is one of that thread's people. The thread is the
+        one ``reply_to`` names, or else the last mail thread this turn read that has one of the recipients in it. A name is
+        never looked up anywhere else: a name on a mail is whatever its sender wrote. Mail kept home from the model is not
+        looked in. Returns what to add for the model about a name that stays without an address. The model is never given an
+        address."""
+        state = self.state
+        earlier = state.drafts.reply_of(draft.id) or {}
+        root, known = earlier.get("thread") or None, {n: a for n, a in (earlier.get("addresses") or {}).items() if n in (draft.to or [])}
+        withheld = frozenset(turn.get("withheld") or ())
+        if "mail" not in withheld | self._in_kept_spaces(withheld):
+            store = state.inbox.store
+            for candidate in dict.fromkeys([wanted] if wanted else reversed(turn.get("read_mail") or [])):
+                thread = store.thread_for(candidate)
+                if thread is None or thread.source != "mail":
+                    continue
+                people = store.correspondents(thread.key)
+                matched = {r: _correspondent(r, people) for r in draft.to or []}
+                if not wanted and not any(found == "found" for found, _ in matched.values()):
+                    continue  # read, but not the one these are written to
+                tail = thread.key.split(":", 2)[2] if thread.key.count(":") >= 2 else ""
+                root = tail if _ROOT_ID.match(tail) else None
+                known = {r: _addressed(*person) for r, (found, person) in matched.items() if found == "found"}
+                break
+        state.drafts.answers(draft.id, root, known)
+        lost = [r for r in draft.to or [] if "@" not in parseaddr(r)[1] and r not in known]
+        if not lost:
+            return ""
+        return (
+            f" There is no email address for {', '.join(lost)} here, so it can't go in their Drafts folder yet. "
+            "Ask them for it, or read the mail you're answering and pass its id as reply_to."
+        )
 
     # --- later ---
 

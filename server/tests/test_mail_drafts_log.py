@@ -16,7 +16,8 @@ from test_real_server import frozen, real_settings  # noqa: F401 (fixtures)
 
 FIRST = "Hi Dana, signed and attached."
 SECOND = "Hi Dana, signed, attached, and a new line."
-SAVED = "Saved the draft email to Dana Reyes in your Drafts folder"
+DANA = address("dana")
+SAVED = f"Saved the draft email to {DANA} in your Drafts folder"
 
 
 def june(client):
@@ -44,7 +45,7 @@ def agree(client, box: FakeMailbox) -> None:
 
 
 def draft_and_save(client, turn=None, **more):
-    return line_of(client, june(client), "draft", turn, kind="email", to=["Dana Reyes"], subject="Lease", text=FIRST, save_to_mail=True, **more)
+    return line_of(client, june(client), "draft", turn, kind="email", to=[DANA], subject="Lease", text=FIRST, save_to_mail=True, **more)
 
 
 def undo(client, item: dict):
@@ -86,13 +87,13 @@ def test_save_change_undo_remove_and_after_each_the_folder_and_what_june_did_agr
     ok(undo(home, entry(home, "Drafted an email")), contract.ACTIVITY)  # Remove the draft: its copy goes out of the folder with it
     assert june_.drafts.all() == [] and box.inside == {}
     agree(home, box)
-    assert entry(home, "Took the draft email")["title"] == "Took the draft email to Dana Reyes out of your Drafts folder"
+    assert entry(home, "Took the draft email")["title"] == f"Took the draft email to {DANA} out of your Drafts folder"
     assert not [item for item in log(home) if item.get("undo") and item["title"].startswith("Saved the draft email")]
 
 
 def test_every_save_is_an_entry_the_owners_own_included_and_hers_say_she_did_it_on_her_own(home, box):
     june_ = june(home)
-    owned = june_.drafts.create("email", ["Dana Reyes"], "Lease", FIRST).id
+    owned = june_.drafts.create("email", [DANA], "Lease", FIRST).id
     ok(home.post(f"/v1/drafts/{owned}/save"), contract.DRAFT)  # the owner's own tap
     mine = entry(home, "Saved the draft email")
     assert (mine["kind"], mine["on_her_own"], mine["undo"]) == ("filed", False, {"label": "Remove"})
@@ -211,7 +212,7 @@ def test_undoing_a_change_while_the_mailbox_refuses_leaves_the_newer_words_in_th
 
 def test_undoing_a_change_to_a_draft_with_no_copy_touches_no_mailbox(home, box):
     june_ = june(home)
-    line_of(home, june_, "draft", None, kind="email", to=["Dana Reyes"], subject="Lease", text=FIRST)  # not saved to the folder
+    line_of(home, june_, "draft", None, kind="email", to=[DANA], subject="Lease", text=FIRST)  # not saved to the folder
     draft_id = the_draft(home)
     line_of(home, june_, "draft", None, id=draft_id, text=SECOND)
     ok(undo(home, entry(home, "Changed the draft email")), contract.ACTIVITY)
@@ -231,7 +232,7 @@ def test_after_outside_text_her_save_is_offered_on_a_card_and_nothing_is_filed_u
     said, _, _, card = draft_and_save(home, dict(OUTSIDE))
     assert "needs their OK first" in said and "You read mail in this turn" in said
     assert card is not None and card.status == "waiting" and card.title == "Save a draft in your Drafts folder"
-    assert {d.label: d.value for d in card.details} == {"To": "Dana Reyes", "Subject": "Lease", "Draft": FIRST}  # the whole draft is on it
+    assert {d.label: d.value for d in card.details} == {"To": DANA, "Subject": "Lease", "Draft": FIRST}  # the whole draft is on it
     assert box.filed == [] and june(home).drafts.all()[-1].saved is None
     assert home.get(f"/v1/proposals/{card.id}").json()["status"] == "waiting"
     assert not saves(home)
@@ -304,11 +305,11 @@ def test_in_a_desk_task_after_outside_text_the_save_waits_for_the_approval(home,
         return "approve" if len(asked) == 2 else "deny"
 
     def save(**more):
-        args = dict(kind="email", to=["Dana Reyes"], subject="Lease", text=FIRST, save_to_mail=True, **more)
+        args = dict(kind="email", to=[DANA], subject="Lease", text=FIRST, save_to_mail=True, **more)
         return home.portal.call(june(home)._use_tool, call("draft", **args), "asked", approver, dict(OUTSIDE))
 
     said, _, _, card = save()
-    assert asked == [("mail.draft", "Dana Reyes")] and card is None  # asked in the task, no card in a chat
+    assert asked == [("mail.draft", DANA)] and card is None  # asked in the task, no card in a chat
     assert box.filed == [] and june(home).drafts.all()[-1].saved is None
     save()
     assert len(asked) == 2 and len(box.filed) == 1 and len(saves(home)) == 1

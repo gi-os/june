@@ -521,6 +521,9 @@ class Drafts:
         # Whether sending mail is switched on (Autonomy ``send_mail``). Off, an email can't be sent at all (``409 switched_off``).
         self.mail_on: Callable[[], bool] = mail_on or (lambda: True)
         self._copies: dict[str, dict] = {}  # draft id -> where its copy in the owner's Drafts folder is (inbox/drafts_folder.py)
+        # draft id -> the mail it answers: the Message-ID of the thread's root, and the address June found for each name in ``to``.
+        # Kept apart from the draft, which the app shows with the names June used.
+        self._replies: dict[str, dict] = {}
         self._saving: dict[str, str] = {}  # draft id -> the card that asks to save it in the owner's Drafts folder (not kept: a card waits only until a restart)
         self.sends = sends  # False on a real server for now: nothing delivers mail or texts yet, so an approval says so
         self._items = {draft.id: draft for draft in drafts}
@@ -541,6 +544,8 @@ class Drafts:
             self._mine = {i for i in saved.get("mine", []) if isinstance(i, str)}
             copies = saved.get("copies", {})
             self._copies = {i: c for i, c in copies.items() if isinstance(i, str) and isinstance(c, dict)} if isinstance(copies, dict) else {}
+            replies = saved.get("replies", {})
+            self._replies = {i: r for i, r in replies.items() if isinstance(i, str) and isinstance(r, dict)} if isinstance(replies, dict) else {}
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return  # nothing kept yet, or unreadable: no drafts
         skipped = 0
@@ -570,6 +575,7 @@ class Drafts:
                             "originals": {i: self._originals[i] for i in self._items if i in self._originals},
                             "mine": sorted(self._mine & set(self._items)),
                             "copies": {i: c for i, c in self._copies.items() if i in self._items},
+                            "replies": {i: r for i, r in self._replies.items() if i in self._items},
                         }
                     )
                 )
@@ -657,6 +663,20 @@ class Drafts:
             self._mine.add(draft_id)
             self._save()
         return draft
+
+    def answers(self, draft_id: str, thread: str | None, addresses: dict[str, str]) -> None:
+        """This draft answers the mail thread whose root has this Message-ID, and each name in ``addresses`` is that address
+        (as ``Name <address>``). Nothing about the draft that the app shows changes."""
+        self.get(draft_id)
+        if thread or addresses:
+            self._replies[draft_id] = {"thread": thread or "", "addresses": dict(addresses)}
+        else:
+            self._replies.pop(draft_id, None)
+        self._save()
+
+    def reply_of(self, draft_id: str) -> dict | None:
+        """What this draft answers (``thread``, ``addresses``), or None."""
+        return self._replies.get(draft_id)
 
     def copy_of(self, draft_id: str) -> dict | None:
         """Where this draft's copy in the owner's Drafts folder is (``account``, ``folder``, ``message_id``), or None."""
