@@ -1346,7 +1346,12 @@ class Sentinel:
             self._owe({"ev": "admin", "kind": "audit_repaired", "detail": f"the log ended in half a line ({length} bytes) before a stop; it was set aside then, and the line saying so is written now"}, length)
         owed = state.get("owed")
         if self._repair and isinstance(owed, dict):
-            gone = {name: info for name, info in owed.items() if name != self._me and isinstance(info, dict) and not _alive(info.get("pid"))}
+            # A marker under this process's own number is its predecessor's: a server in a container has the same number at every start,
+            # and nothing else can hold that number while this process runs. Any other number is gone when no process has it.
+            gone = {
+                name: info for name, info in owed.items()
+                if name != self._me and isinstance(info, dict) and (info.get("pid") == os.getpid() or not _alive(info.get("pid")))
+            }
             if gone:
                 counts = [info.get("count") for info in gone.values()]
                 since = min((str(info["since"]) for info in gone.values() if info.get("since")), default="")

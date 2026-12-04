@@ -9,23 +9,17 @@ which protects against what happens by accident, not against someone who can rew
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
+import sys
 
-import pytest
-
-from june_server import sentinel as sentinel_module
 from june_server.sentinel import STATE_FILE, Sentinel, verify_file
 from test_devices_command import command, setup_folder
 from test_gate_log_whole_lines import HALF, Disk, audit, clock  # noqa: F401 (fixture)
 from test_real_server import real_settings, start  # noqa: F401 (fixture)
 from test_sentinel import lines, make
 from june_server.devices import Devices
-
-
-@pytest.fixture
-def gone(monkeypatch):
-    """The processes that left a marker have ended. (Every Sentinel here is in this one process, which is alive.)"""
-    monkeypatch.setattr(sentinel_module, "_alive", lambda pid: False)
 
 
 def write_three(tmp_path, clock) -> Sentinel:
@@ -106,7 +100,7 @@ def full(sentinel) -> Disk:
     return disk
 
 
-def test_lines_still_owed_when_a_process_stops_are_counted_at_the_next_start(tmp_path, clock, gone):
+def test_lines_still_owed_when_a_process_stops_are_counted_at_the_next_start(tmp_path, clock):
     first = make(tmp_path, clock)
     first.admin("grant_end", "grant_0", "ended", by="June")
     full(first)
@@ -125,7 +119,7 @@ def test_lines_still_owed_when_a_process_stops_are_counted_at_the_next_start(tmp
     assert "owed" not in state(tmp_path)  # said once
 
 
-def test_a_process_that_is_killed_with_lines_owed_leaves_a_marker_that_says_some_were(tmp_path, clock, gone):
+def test_a_process_that_is_killed_with_lines_owed_leaves_a_marker_that_says_some_were(tmp_path, clock):
     first = make(tmp_path, clock)
     first.admin("grant_end", "grant_0", "ended", by="June")
     full(first)
@@ -167,7 +161,7 @@ def test_a_cut_whose_line_died_with_the_process_is_written_at_the_next_start(tmp
     assert [item["kind"] for item in lines(audit(tmp_path))] == ["command.run", "audit_repaired"]
 
 
-def test_the_count_a_command_leaves_is_not_wiped_by_the_running_server(tmp_path, clock, gone):
+def test_the_count_a_command_leaves_is_not_wiped_by_the_running_server(tmp_path, clock):
     server = write_three(tmp_path, clock)
     terminal = make(tmp_path, clock, repair=False)
     full(terminal)
@@ -181,7 +175,7 @@ def test_the_count_a_command_leaves_is_not_wiped_by_the_running_server(tmp_path,
     assert verify_file(audit(tmp_path)).ok and "owed" not in state(tmp_path)
 
 
-def test_a_command_does_not_report_or_clear_a_running_servers_marker(tmp_path, clock, gone):
+def test_a_command_does_not_report_or_clear_a_running_servers_marker(tmp_path, clock):
     server = make(tmp_path, clock)
     server.admin("grant_end", "grant_0", "ended", by="June")
     disk = full(server)
@@ -195,6 +189,43 @@ def test_a_command_does_not_report_or_clear_a_running_servers_marker(tmp_path, c
     assert server.flush_waiting() == 0  # the server writes its own line late, and clears its own marker
     assert [item["kind"] for item in lines(audit(tmp_path))] == ["grant_end", "device_removed", "grant_end", "log_back"]
     assert "owed" not in state(tmp_path)
+
+
+def a_state_with_a_marker(tmp_path, clock, pid: int) -> None:
+    write_three(tmp_path, clock)  # the state beside the log: the last line
+    saved = state(tmp_path)
+    saved["owed"] = {"other-1a2b3c": {"pid": pid, "since": "2026-12-01T09:00:00+01:00", "count": 2}}
+    (tmp_path / STATE_FILE).write_text(json.dumps(saved))
+
+
+def test_a_marker_of_a_process_that_is_running_is_left_alone_at_a_start(tmp_path, clock):
+    a_state_with_a_marker(tmp_path, clock, os.getppid())  # a process that is running, and is not this one
+    make(tmp_path, clock)
+    assert [item["kind"] for item in lines(audit(tmp_path))] == ["grant_end"] * 3  # no gap: it has not stopped
+    assert list(state(tmp_path)["owed"]) == ["other-1a2b3c"]  # and its marker is as it was
+
+
+def test_a_marker_of_a_process_that_has_ended_is_reported_at_a_start_and_cleared(tmp_path, clock):
+    ended = subprocess.Popen([sys.executable, "-c", "pass"])
+    ended.wait()
+    a_state_with_a_marker(tmp_path, clock, ended.pid)
+    make(tmp_path, clock)
+    found = lines(audit(tmp_path))
+    assert found[-1]["kind"] == "log_gap" and found[-1]["detail"].startswith("2 lines could not be written when June last stopped, the first at 2026-12-01")
+    assert "owed" not in state(tmp_path)
+
+
+def test_a_restart_under_the_same_process_number_reports_its_predecessors_marker(tmp_path, clock):
+    """A server in a container has the same process number at every start. A marker under this process's own number, under
+    another id, is the one it left before it was killed: nothing else can hold that number while this process runs."""
+    first = make(tmp_path, clock)
+    first.admin("grant_end", "grant_0", "ended", by="June")
+    full(first)
+    first.admin("grant_end", "grant_1", "ended", by="June")  # kept: its marker is set, and then it is killed
+    [mine] = state(tmp_path)["owed"].values()
+    assert mine["pid"] == os.getpid()
+    make(tmp_path, clock)  # the restart: the same number, another id
+    assert lines(audit(tmp_path))[-1]["kind"] == "log_gap" and "owed" not in state(tmp_path)
 
 
 # --- a cut made by another process ------------------------------------------------------------------------------------
