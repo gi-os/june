@@ -5,6 +5,20 @@ struct RootView: View {
     @Environment(SetupStore.self) private var setupStore
     @Environment(NotificationsStore.self) private var notifications
     @Environment(ThreadsStore.self) private var threads
+    // The rest of the stores, only to hand them to a sheet (see `withStores`).
+    @Environment(ActionsStore.self) private var actionsStore
+    @Environment(LiveCardsStore.self) private var liveCardsStore
+    @Environment(PrivacyStore.self) private var privacyStore
+    @Environment(MeetingsStore.self) private var meetingsStore
+    @Environment(MoneyStore.self) private var moneyStore
+    @Environment(AppsStore.self) private var appsStore
+    @Environment(DeskStore.self) private var deskStore
+    @Environment(ActivityStore.self) private var activityStore
+    @Environment(JobsStore.self) private var jobsStore
+    @Environment(PinnedStore.self) private var pinnedStore
+    @Environment(PlacesStore.self) private var placesStore
+    @Environment(GateStore.self) private var gateStore
+    @Environment(RemindersStore.self) private var remindersStore
 
     /// Presents setup when the server wants it (or `-JuneSetup YES`) and the person hasn't closed it.
     private var setupBinding: Binding<Bool> {
@@ -110,6 +124,18 @@ struct RootView: View {
         }
     }
 
+    /// Hands a sheet its stores itself. A sheet is built while the window is still laying out, and what it carries over from this
+    /// view can then be missing them: the Mac build quit with "No Observable object of type AppStore found" as Settings and
+    /// What June Did opened. A view inside the sheet looks them up in the sheet's own tree, where they are always set.
+    private func withStores<Content: View>(_ content: Content) -> some View {
+        content
+            .environment(store).environment(setupStore).environment(actionsStore).environment(liveCardsStore)
+            .environment(privacyStore).environment(meetingsStore).environment(moneyStore).environment(appsStore)
+            .environment(deskStore).environment(notifications).environment(activityStore)
+            .environment(jobsStore).environment(pinnedStore).environment(placesStore).environment(threads)
+            .environment(gateStore).environment(remindersStore)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let wide = SpreadLayout.isWide(width: geo.size.width)
@@ -119,13 +145,13 @@ struct RootView: View {
                 .onChange(of: wide) { _, now in store.isWide = now }
                 .sheet(item: Binding(get: { activeSheet(wide: wide) },
                                      set: { if $0 == nil { dismissSheet(wide: wide) } })) { sheet in
-                    sheetContent(sheet).consentSheet(wide: sheetsWide).sized(sheetsWide)
+                    withStores(sheetContent(sheet).consentSheet(wide: sheetsWide).sized(sheetsWide))
                 }
                 // Only while no other sheet is up; every sheet above carries its own, so a cloud question
                 // is always reachable.
                 .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil && threads.open == nil)
                 // A side thread, from Chat or from a card.
-                .sheet(item: Bindable(threads).open) { ThreadView(thread: $0) }
+                .sheet(item: Bindable(threads).open) { withStores(ThreadView(thread: $0)) }
                 .environment(\.juneWide, wide)
                 // For sheets that open at half height: they need to know when the window is too short for that.
                 .environment(\.windowHeight, geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)

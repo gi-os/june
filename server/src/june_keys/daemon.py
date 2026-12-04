@@ -43,7 +43,7 @@ from urllib.parse import urlsplit
 from june_server.passwords import Bitwarden, PasswordsUnavailable
 
 from . import wire
-from .microsoft import GRAPH_HOST, MicrosoftError, graph_path
+from .microsoft import GRAPH_HOST, LOGIN_HOST, TIMEOUT, MicrosoftError, graph_path
 from .outlook import OutlookTokens
 from .records import Records, amount, origin
 
@@ -56,6 +56,10 @@ GRAPH_REQUEST_HEADERS = ("accept", "prefer")
 MOST_GRAPH = 8_000_000  # bytes of one Graph answer that Keys passes on
 GRAPH_RESPONSE_HEADERS = ("content-type", "retry-after", "www-authenticate")
 OUTLOOK_STATUS = {"sign_in": 401, "later": 503, "refused": 403}
+GRAPH_TIMEOUT = 60.0  # seconds for one Graph read (the Claude forward's 600 s is for long answers, not for this)
+# Keys' own answer to an Outlook request carries this header, with its kind. Keys sets it, and never passes it on from
+# Graph (``GRAPH_RESPONSE_HEADERS`` is what passes), so Core can tell a refusal of Keys' from a status of Graph's.
+KEYS_SAID = "x-june-keys"
 
 
 @dataclass(frozen=True)
@@ -234,7 +238,12 @@ class Keys:
         self.ledger = Ledger(config.folder / "ledger.json", config.record_hours, now=now)
         self.log = AccessLog(config.folder / "keys.log", now=now)
         self.upstream = lambda host: http.client.HTTPSConnection(host, 443, timeout=600, context=ssl.create_default_context())
-        self.outlook = OutlookTokens(config.secrets, lambda host: self.upstream(host))
+        # Outlook's own connections, not the Claude forward's: Microsoft's sign-in host gets ``TIMEOUT`` (30 s) and Graph
+        # ``GRAPH_TIMEOUT``, so a host that stalls can't hold the token lock, and every read and clear behind it, for long.
+        self.outlook_upstream = lambda host: http.client.HTTPSConnection(
+            host, 443, timeout=TIMEOUT if host == LOGIN_HOST else GRAPH_TIMEOUT, context=ssl.create_default_context(),
+        )
+        self.outlook = OutlookTokens(config.secrets, lambda host: self.outlook_upstream(host))
 
     # --- the requests ---
 
@@ -463,11 +472,11 @@ class KeysHandler(wire.Handler):
                 answer = {"ok": True, "cleared": self.keys.outlook.clear(body)}
         except MicrosoftError as problem:
             self.keys.log.write(uid, op, f"refused: {problem.kind}", code=problem.code)
-            self.send_json(OUTLOOK_STATUS.get(problem.kind, 503), {"error": "Microsoft didn't let June in.", "kind": problem.kind, "code": problem.code})
+            self.send_json(OUTLOOK_STATUS.get(problem.kind, 503), {"error": "Microsoft didn't let June in.", "kind": problem.kind, "code": problem.code}, {KEYS_SAID: problem.kind})
             return
         except Exception as problem:  # never its words
             self.keys.log.write(uid, op, f"failed: {type(problem).__name__}")
-            self.send_json(500, {"error": "Keys couldn't do that.", "kind": "later"})
+            self.send_json(500, {"error": "Keys couldn't do that.", "kind": "later"}, {KEYS_SAID: "later"})
             return
         self.keys.log.write(uid, op, "done")  # never the tenant or the user: those stay in the file
         self.send_json(200, answer)
@@ -480,7 +489,7 @@ class KeysHandler(wire.Handler):
         if target is None or self.read_body(0) != b"":
             self.close_connection = True
             self.keys.log.write(uid, "outlook/graph", "refused: not a read June may make", path=shape)
-            self.send_json(403, {"error": "That isn't a read June may make.", "kind": "refused"})
+            self.send_json(403, {"error": "That isn't a read June may make.", "kind": "refused"}, {KEYS_SAID: "refused"})
             return
         headers = {h: self.headers[h] for h in GRAPH_REQUEST_HEADERS if self.headers.get(h)}
         headers["accept-encoding"] = "identity"
@@ -489,24 +498,30 @@ class KeysHandler(wire.Handler):
         except ValueError:
             most = MOST_GRAPH
         response = upstream = None
-        for fresh in (False, True):  # a token Graph turns down is refreshed once
+        turned_down = None  # the token Graph turned down, if it did
+        for _ in range(2):  # a token Graph turns down is refreshed once
             try:
-                headers["authorization"] = "Bearer " + self.keys.outlook.token(fresh)
+                token = self.keys.outlook.token(turned_down is not None, turned_down)
+                headers["authorization"] = "Bearer " + token
             except MicrosoftError as problem:
                 self.keys.log.write(uid, "outlook/graph", f"refused: {problem.kind}", path=shape, code=problem.code)
-                self.send_json(OUTLOOK_STATUS.get(problem.kind, 503), {"error": "Sign in to Outlook again.", "kind": problem.kind, "code": problem.code})
+                self.send_json(
+                    OUTLOOK_STATUS.get(problem.kind, 503), {"error": "Sign in to Outlook again.", "kind": problem.kind, "code": problem.code},
+                    {KEYS_SAID: problem.kind},
+                )
                 return
             try:
-                upstream = self.keys.upstream(GRAPH_HOST)
+                upstream = self.keys.outlook_upstream(GRAPH_HOST)
                 upstream.request("GET", target, headers=headers)
                 response = upstream.getresponse()
             except (OSError, http.client.HTTPException) as problem:
                 headers.pop("authorization", None)
                 self.keys.log.write(uid, "outlook/graph", f"failed: {type(problem).__name__}", path=shape)
-                self.send_json(502, {"error": f"{GRAPH_HOST} didn't answer.", "kind": "later"})
+                self.send_json(502, {"error": f"{GRAPH_HOST} didn't answer.", "kind": "later"}, {KEYS_SAID: "later"})
                 return
-            if response.status != 401 or fresh:
+            if response.status != 401 or turned_down is not None:
                 break
+            turned_down = token  # refreshed next, unless another read refreshed it meanwhile
             response.read()
             upstream.close()
         headers.pop("authorization", None)

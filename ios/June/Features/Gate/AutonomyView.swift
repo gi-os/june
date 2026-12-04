@@ -80,7 +80,8 @@ private struct AutonomyRow: View {
 
     private var labels: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(group.label)
+            // The picker beside it carries the name, so VoiceOver does not read it twice.
+            Text(group.label).accessibilityHidden(true)
             if let detail = group.detail, !detail.isEmpty {
                 Text(detail).font(.footnote).foregroundStyle(Color.ink3)
             }
@@ -88,11 +89,12 @@ private struct AutonomyRow: View {
     }
 
     private var picker: some View {
-        Picker(group.label, selection: Binding(
+        // No title of its own: the label below names it, and a title as well made VoiceOver read the name twice.
+        Picker(selection: Binding(
             get: { group.choice },
             set: { value in Task { await gate.setChoice(value, for: group) } })) {
             ForEach(group.choices, id: \.self) { Text($0.label).tag($0) }
-        }
+        } label: { EmptyView() }
         .pickerStyle(.menu)
         .labelsHidden()
         .disabled(gate.working.contains(group.id))

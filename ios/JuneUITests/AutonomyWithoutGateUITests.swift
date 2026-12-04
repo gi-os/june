@@ -36,6 +36,26 @@ final class AutonomyWithoutGateUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["What June may do on her own"].waitForExistence(timeout: 10), "Autonomy didn't open")
     }
 
+    /// A group's menu button, by its exact name. If it is not there, the failure carries the screen's tree, which shows
+    /// what the picker's label really is.
+    @MainActor
+    private func picker(_ app: XCUIApplication, _ label: String) -> XCUIElement {
+        let button = app.buttons[label].firstMatch
+        let popUp = app.popUpButtons[label].firstMatch
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if button.exists { return button }
+            if popUp.exists { return popUp }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        // What the screen has under that name, by element type, and the row itself.
+        let named = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).allElementsBoundByIndex
+            .map { "type \($0.elementType.rawValue) label '\($0.label)' value '\(String(describing: $0.value))' id '\($0.identifier)'" }
+        let row = String(element(app, "autonomy-memory").debugDescription.prefix(3000))
+        XCTFail("No picker named \(label). Elements with that name: \(named). The row: \(row)")
+        return button
+    }
+
     @MainActor
     func testSettingsOpensAutonomyWithNoGate() {
         let app = launch()
@@ -51,8 +71,7 @@ final class AutonomyWithoutGateUITests: XCTestCase {
     func testAStricterChoiceAppliesAndALooserOneAsksForASignature() {
         let app = launch()
         openAutonomy(app)
-        let memory = app.buttons["Remember things"].firstMatch
-        XCTAssertTrue(memory.waitForExistence(timeout: 10), "No picker for Remember things")
+        let memory = picker(app, "Remember things")
         XCTAssertEqual(memory.value as? String, "Just do it")
         // Stricter: at once, no sheet.
         memory.tap()
@@ -63,8 +82,7 @@ final class AutonomyWithoutGateUITests: XCTestCase {
         XCTAssertFalse(element(app, "proposal.decision").exists, "A stricter choice asked for a signature")
 
         // Looser: comes back as a proposal to sign.
-        let calendar = app.buttons["Calendar"].firstMatch
-        XCTAssertTrue(calendar.exists, "No picker for Calendar")
+        let calendar = picker(app, "Calendar")
         XCTAssertEqual(calendar.value as? String, "Ask me")
         calendar.tap()
         app.buttons["Just do it"].firstMatch.tap()

@@ -33,7 +33,7 @@ def ms():
 @pytest.fixture
 def keys(start_keys, ms):
     running = start_keys()
-    running.keys.upstream = lambda host: FakeConnection(ms, host)
+    running.keys.outlook_upstream = lambda host: FakeConnection(ms, host)
     return running
 
 
@@ -301,6 +301,93 @@ def test_graph_paths():
     assert graph_path("/v1.0/me/calendarView?startDateTime=a&endDateTime=b") is not None
     for refused in ("/v1.0/me/drive", "/v1.0/me/sendMail", "/v1.0/meX", "v1.0/me", "/v1.0/me#x", "/v1.0/me/contacts/../../users"):
         assert graph_path(refused) is None
+    # Anything not plain printable ASCII, anywhere: the rule doesn't lean on the HTTP client to refuse it.
+    for refused in (
+        "/v1.0/me/messages?x=1\r\nHost: evil.example", "/v1.0/me/mail\tFolders", "/v1.0/me\n", "/v1.0/me/messages?$filter=a b",
+        "/v1.0/me/messages?x=\x00", "/v1.0/me/messages?x=\u00e9", "",
+    ):
+        assert graph_path(refused) is None, repr(refused)
+
+
+def test_keys_own_refusals_are_told_by_its_header_not_by_what_graph_says(keys, ms):
+    signed_in_keys(keys, ms)
+    ms.graph_answer = (403, {"kind": "refused", "error": "Graph's own words"}, {"x-june-keys": "refused"})
+    status, headers, body = keys.client.outlook_get("/v1.0/me")  # Graph's 403 comes back as Graph's: Keys never passes the header on
+    assert status == 403 and "x-june-keys" not in headers and json.loads(body)["kind"] == "refused"
+    with pytest.raises(KeysError) as said:
+        keys.client.outlook_get("/v1.0/me/sendMail")  # Keys' own refusal carries the header
+    assert (said.value.status, said.value.kind) == (403, "refused")
+
+
+def test_reads_turned_down_at_once_make_one_refresh(keys, ms):
+    signed_in_keys(keys, ms)
+    tokens = keys.keys.outlook
+    old = tokens.token()
+    first = tokens.token(True, old)  # Graph refused ``old``: refresh
+    second = tokens.token(True, old)  # another read Graph refused ``old`` too: the refresh is already done
+    assert first == second != old and ms.refreshes == 1
+
+
+def test_keys_files_each_have_their_own_temporary_name(keys, ms):
+    signed_in_keys(keys, ms)
+    keys.client.outlook_clear(1)  # writes the floor while the tokens are there
+    names = {p.name for p in keys.keys.cfg.secrets.iterdir()}
+    assert {"outlook.json", "outlook.floor"} <= names and not any(name.endswith(".tmp") for name in names)
+
+
+def test_outlook_has_its_own_short_connections_in_keys(start_keys):
+    from june_keys.daemon import GRAPH_TIMEOUT
+    from june_keys.microsoft import GRAPH_HOST, LOGIN_HOST, TIMEOUT
+
+    running = start_keys()
+    login, graph = running.keys.outlook_upstream(LOGIN_HOST), running.keys.outlook_upstream(GRAPH_HOST)
+    assert (login.timeout, graph.timeout) == (TIMEOUT, GRAPH_TIMEOUT) and max(TIMEOUT, GRAPH_TIMEOUT) <= 60
+    assert running.keys.upstream("api.anthropic.com").timeout == 600  # the Claude forward's own, unchanged
+
+
+def test_a_clear_keys_didnt_answer_is_kept_and_done_when_it_answers(real_settings, keys, ms, tmp_path, monkeypatch):
+    """Keys is down during an Undo, then comes back: the tokens go with no new action from the owner."""
+    from june_server.outlook import service
+    from test_zones import Running
+
+    monkeypatch.setattr(service, "OWED_RETRY", (0.05, 0.2))
+    monkeypatch.setattr(service, "LIMIT", 2.0)
+    outlook = Outlook(settings_for(real_settings, keys), tmp_path, keys=KeysClient(keys.keys.cfg.socket, timeout=2))
+
+    async def go():
+        back = ms.sign_in((await outlook.connect("dev-a")).url)
+        assert await outlook.take_code(back["state"], back["code"], None, "dev-a")
+        await outlook.approve()
+        assert keys_file(keys).exists()
+        keys.close()  # Keys stops answering
+        assert await outlook.sign_out(outlook.sign_in_id()) is not None  # the Undo: Core forgets at once
+        assert outlook.status == "off" and outlook.source().detail == service.REMOVING and keys_file(keys).exists()
+        again = Running(keys.keys)  # Keys is back, with what it held
+        try:
+            again.keys.outlook_upstream = lambda host: FakeConnection(ms, host)
+            for _ in range(100):
+                if not keys_file(keys).exists():
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            again.close()
+
+    asyncio.run(go())
+    assert not keys_file(keys).exists() and outlook._owed() is None and outlook.source().detail is None
+
+
+def test_a_clear_owed_from_before_a_restart_is_done_at_start(real_settings, keys, ms, tmp_path):
+    signed_in_keys(keys, ms, epoch=5)
+    outlook = Outlook(settings_for(real_settings, keys), tmp_path, keys=KeysClient(keys.keys.cfg.socket, timeout=5))
+    (tmp_path / "secrets").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "secrets" / "outlook.owed").write_text(json.dumps({"epoch": 10}))
+
+    async def go():
+        outlook.start()
+        await outlook._retrying
+
+    asyncio.run(go())
+    assert not keys_file(keys).exists() and outlook._owed() is None
 
 
 def test_a_move_is_a_post_so_a_get_on_its_path_changes_nothing():
