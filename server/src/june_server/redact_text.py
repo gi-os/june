@@ -408,13 +408,28 @@ _OPAQUE = re.compile(r"[A-Za-z0-9_~-]{24,}")  # a long token in a path or query
 _SPACE_RUN = re.compile(r"[ \t 　]{16,}")  # no wording needs more than a few spaces: a run is folded to one
 
 
+_GIVE_VERB = re.compile(r"(?i)(?<!\w)(?:" + _GIVE + r")(?!\w)")
+
+
+def _plain_code_link(match: re.Match, rest: str) -> bool:
+    """A plain short parameter (?c=482913) is a code when the link or the words around it (100 characters each side) are about signing
+    in or giving a code. Four digits need a plain sign-in word: ?c=2026 is a year."""
+    found = _PLAIN_PARAM.search(rest)
+    if not found:
+        return False
+    around = rest + " " + match.string[max(0, match.start() - 100) : match.end() + 100]
+    if len(re.sub(r"\D", "", found.group())) == 4 and not found.group().lower().startswith(("?code", "&code")):
+        return bool(_SIGNIN_NOT_CODE.search(around))
+    return bool(_SIGNIN.search(around) or _GIVE_VERB.search(around))
+
+
 def _link(match: re.Match) -> str:
     url = match.group(0)
     trail = ""
     while url and url[-1] in ".,;:!?":
         url, trail = url[:-1], url[-1] + trail
     rest = url.split("://", 1)[1]
-    plain = _PLAIN_PARAM.search(rest) and _SIGNIN.search(rest + " " + match.string[max(0, match.start() - 100) : match.start()])
+    plain = _plain_code_link(match, rest)
     return (LINK if _LINK_WORDS.search(rest) or _OPAQUE.search(rest) or _CODE_PARAM.search(rest) or plain else url) + trail
 
 

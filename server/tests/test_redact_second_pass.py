@@ -81,7 +81,7 @@ MORE = [
     ("Code: [[482913]]", ["482913"]),
     ("Your code is 482_913", ["482_913"]),
     ("Your verification code is ABCDEF1234567890XY", ["ABCDEF1234567890XY"]),
-    ("Open https://example.test/v?id=482913 now", ["482913"]),
+    ("Open https://example.test/go?c=482913 to sign in", ["482913"]),
     ("Open https://example.test/verify/482913 now", ["482913"]),
     ("Backup phrase: apple river stone window candle forest mirror ocean bridge pencil lemon garden", ["river stone"]),
     ("mnemonic: apple river stone window candle forest mirror ocean bridge pencil lemon garden", ["river stone"]),
