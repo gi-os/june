@@ -12,14 +12,15 @@ import pytest
 
 from helpers import fails
 from phone import Phone
-from june_server.gate_view import AuditPage, audit_page
+from june_server.gate_view import AuditPage, audit_entry, audit_page
 from june_server.sentinel import Sentinel
+from test_gate_log_whole_lines import Disk
 from test_signed_approvals import finished, pair, server  # noqa: F401 (fixture)
 
 ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$")
 AUDIT_KEYS = {
     "seq", "at", "event", "kind", "target", "verdict", "rule", "result", "proposal_id", "grant_id", "device_id", "signed_with",
-    "amount", "trigger", "source", "note_id", "by", "hash",
+    "amount", "trigger", "source", "note_id", "by", "late", "hash",
 }
 
 
@@ -169,6 +170,31 @@ def test_the_log_page_has_the_contracts_fields_newest_first_and_no_start_lines(s
     assert not any(item["target"] == "only-in-a-start-line" for item in items if item.get("target"))  # a start line is no event
     by_seq = {line["seq"]: line["hash"] for line in lines(server)}
     assert all(item["hash"] == by_seq[item["seq"]] for item in items)  # the hash the chain holds, so the app can compare
+
+
+def test_a_line_written_after_it_happened_says_late_and_no_other_does(server):
+    phone = pair(server, "iPhone", Phone())
+    sentinel = server.app.state.sentinel
+    disk = Disk()
+    sentinel._write_bytes = disk
+    sentinel.check_now("command.run", "touch x", "to make a file")
+    disk.room = 0  # a full disk: a line that says what already happened is kept, and written when there is room
+    sentinel.admin("device_removed", "dev_1", "Removed Old phone", by="Phone terminal")
+    sentinel.record("command.run", "touch x", "ok")
+    disk.room = None
+    sentinel.approval("command.run", "touch x", "approved", proposal="prop_1", device="dev_ab", by="iPhone", signed_with="auth")
+    items = phone.get("/v1/gate/audit").json()["items"]
+    mine = [item for item in reversed(items) if item["kind"] in ("command.run", "device_removed")]
+    assert [(item["event"], item["kind"], item.get("late")) for item in mine] == [
+        ("check", "command.run", None), ("admin", "device_removed", True), ("result", "command.run", True), ("approval", "command.run", None),
+    ]
+    assert not any(item.get("late") is False for item in items)  # true, or left out: never false
+
+
+@pytest.mark.parametrize("value, shown", [(True, True), (False, None), ("true", None), (1, None), (None, None)])
+def test_late_is_shown_only_when_the_line_says_exactly_true(value, shown):
+    raw = {"ev": "admin", "ts": "2026-12-04T10:00:00+00:00", "seq": 1, "hash": "0" * 64, "kind": "device_removed", "late": value}
+    assert audit_entry(raw, "USD").late is shown
 
 
 def test_the_log_page_pages_back_with_before_and_says_when_there_is_more(server):

@@ -49,7 +49,9 @@ class GateView(Model):
 
 class AuditEntry(Model):
     """``AuditEntry`` in the contract. ``rule`` is the gate's own word for what decided it: the contract lists some, and the
-    log also holds ``policy``, ``rule``, ``caller``, ``audit``, ``broken``, ``address`` and ``unknown``, which pass as they are."""
+    log also holds ``policy``, ``rule``, ``caller``, ``audit``, ``broken``, ``address`` and ``unknown``, which pass as they are.
+    ``late`` is true on a line written after it happened, because the log could not be written then: ``at`` is when it
+    happened, and the line's place in the chain is when it was written."""
 
     seq: int
     at: IsoTime
@@ -67,6 +69,7 @@ class AuditEntry(Model):
     trigger: Literal["you", "schedule", "app"] | None = None
     source: str | None = None
     by: str | None = None
+    late: bool | None = None
     hash: str
 
 
@@ -169,6 +172,7 @@ def audit_entry(raw: dict, currency: str) -> AuditEntry | None:
         trigger=raw.get("trigger") if raw.get("trigger") in _TRIGGERS else None,
         source=str(raw["source"]) if raw.get("source") else None,
         by=(clean_name(raw["by"]) or None) if raw.get("by") else None,  # a name as the devices show it, however it was sent
+        late=True if raw.get("late") is True else None,  # true or left out, never false
         hash=str(raw["hash"]),
     )
 
