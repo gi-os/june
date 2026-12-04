@@ -110,13 +110,14 @@ def _refused(message: str) -> ApiError:
     return ApiError(401, "invalid_code", message)
 
 
-class RemovalNotSaved(ApiError):
-    """A device was removed in memory (its token is refused, what it held has ended) but the file could not be written."""
+class RemovalNotSaved(NotSaved):
+    """A device was removed in memory (its token is refused, what it held has ended) but the file could not be written.
+    It is a ``NotSaved``, as every change that takes power away and could not be written is: ``kept`` is true."""
 
     def __init__(self) -> None:
         super().__init__(
-            503, "unavailable",
             "The device is removed for now, but the removal could not be saved. Free some space on the disk and remove the device again, or it comes back when June restarts.",
+            kept=True,
         )
 
 
