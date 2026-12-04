@@ -55,6 +55,7 @@ from . import clock, intents
 from .errors import ApiError
 from .home import PAIRING_CODE_FILE, write_private
 from .models import iso
+from .saving import NotSaved, Saver
 from .signing import WAITING, Moving, check_code
 
 log = logging.getLogger("june.pairing")
@@ -77,6 +78,7 @@ WAIT = dt.timedelta(hours=1)  # how long a new device waits for its owner's OK (
 MOST_WAITING = 3  # how many devices wait at once
 MOST_ENDED = 50  # how many removed devices are remembered, to tell them what happened
 TOO_MANY_WAITING = "Three devices are already waiting for approval. Approve or remove one first."
+LET_IN_FIELDS = ("let_in", "held", "wait_until", "waiting_on", "waiting_since", "approved_at")  # what approving a device changes
 
 CLOSED = "Pairing is closed. On the machine that runs June, run june pair, then try again."
 PAUSED = "Too many wrong codes from here. Wait a little, then try again."
@@ -269,6 +271,7 @@ class Devices:
         self._now = now  # for pauses
         self._epoch = epoch  # for the window, which another process writes, and for last_seen
         self._lock = threading.RLock()  # one pairing at a time: a code works once
+        self.saver = Saver(data_dir)  # saving.py: the server gives every store the same one
         self._addresses: dict[str, _Address] = {}
         self._window_wrong = 0
         self._window_seen: str | None = None  # the window the overall count belongs to
@@ -377,12 +380,11 @@ class Devices:
             except Exception:  # noqa: BLE001 - the device is already gone from the file; the rest is the second line's job
                 log.exception("Could not end everything a removed device held")
 
-    def _save(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        scratch = self._path.with_suffix(".tmp")
-        scratch.write_text(json.dumps(self._devices, indent=2))
-        os.chmod(scratch, 0o600)
-        scratch.replace(self._path)
+    def _save(self, takes: bool = True) -> None:
+        """Write the devices (saving.py), ``NotSaved`` (a 503) when they can't be. The default is that the change is in effect
+        already and only takes power away (a phone removed): it stays, and is tried again. Pairing and letting a device in give
+        power: ``takes=False``, and nothing is kept if they can't be written."""
+        self.saver.write(self._path, json.dumps(self._devices, indent=2), takes=takes)
         self._stamp = self._stat()
         self._unsaved.clear()  # what was written is what is in memory, the removed ones left out
 
@@ -505,8 +507,8 @@ class Devices:
                 self.moving.app_paired(record["id"], signs=bool(record.get("keys")))
             self._devices[_digest(token)] = record
             try:
-                self._save()
-            except OSError:
+                self._save(takes=False)
+            except (OSError, NotSaved):  # a device that couldn't be written down is not paired
                 self._devices.pop(_digest(token), None)
                 if scope == "app":
                     self.moving.pairing_failed(record["id"])
@@ -691,8 +693,8 @@ class Devices:
                 if current is None:
                     return  # removed meanwhile, here or by `june devices revoke`: do not bring it back
                 current["last_seen"] = iso(self._moment())
-                self._save()
-        except OSError:
+                self._save(takes=False)  # nothing in it to keep and try again
+        except (OSError, NotSaved):
             log.warning("Could not save when a device was last seen.")  # best effort: never fail the request
 
     def key_of(self, token: str) -> str | None:
@@ -804,14 +806,19 @@ class Devices:
                     if ends is not None and clock.now() >= ends:
                         return False  # its hour is over: the next look removes it
                     was_held = is_held(record)
+                    kept = {key: record[key] for key in LET_IN_FIELDS if key in record}  # to put back if it can't be written
                     record["let_in"] = True
-                    record.pop("held", None)
-                    record.pop("wait_until", None)
-                    record.pop("waiting_on", None)
-                    record.pop("waiting_since", None)
+                    for key in ("held", "wait_until", "waiting_on", "waiting_since"):
+                        record.pop(key, None)
                     if was_held:
                         record["approved_at"] = iso(clock.now())
-                    self._save()
+                    try:
+                        self._save(takes=False)  # switches it on and lets it approve: written first, and not done if it can't be
+                    except (OSError, NotSaved):
+                        for key in LET_IN_FIELDS:
+                            record.pop(key, None)
+                        record.update(kept)
+                        raise
                     if was_held:
                         self._event("approved", _public(record), by)
                     return True

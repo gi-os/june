@@ -102,7 +102,7 @@ def test_the_groups_are_the_contracts_table():
 # Kinds that act and belong to no group, each on purpose. A new kind that acts must be put in a group or named here, so
 # a new way for June to act is never silently outside Autonomy.
 UNGROUPED = {
-    "command.workspace": "a safe line that changes her own workspace (local git); the file's, with command.safe",
+    "command.workspace": "a safe line that changes her own workspace (local git); the file's, with command.safe, and stopped by Never for Run commands",
     "job.cancel": "taking back something she scheduled",
     "draft.write": "a draft only the owner can send, kept on her own Today screen",
     "model.background": "a model call June starts herself; limited and paused, never asked about",
@@ -665,3 +665,16 @@ def test_never_for_new_connectors_skills_and_apps_refuses_an_app_install_and_ask
     door.autonomy.set({"trust": "deny"})
     stopped = door.check_now("app.install", "notes")
     assert (stopped.verdict, stopped.rule) == ("deny", "setting")
+
+
+def test_never_for_run_commands_stops_the_read_only_ones_too(tmp_path):
+    door = Sentinel(tmp_path)
+    door.autonomy = Autonomy(tmp_path / "autonomy.json")
+    assert door.check_now("command.safe", "ls").verdict == "allow"  # the default: a read-only line runs
+    door.autonomy.set({"commands": "deny"})
+    for kind in ("command.safe", "command.workspace", "command.run"):
+        stopped = door.check_now(kind, "ls")
+        assert (stopped.verdict, stopped.rule) == ("deny", "setting"), kind
+    door.autonomy.set({"commands": "ask"})
+    assert door.check_now("command.safe", "ls").verdict == "allow"  # Ask me asks for what writes, as before
+    assert door.check_now("command.run", "touch a").verdict == "ask"

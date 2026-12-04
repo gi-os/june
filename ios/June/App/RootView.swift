@@ -29,7 +29,7 @@ struct RootView: View {
     /// One sheet at a time. Welcome, Setup, Settings and meetings can present on any layout.
     /// Other details are sheets on the phone and show on the spread in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
-        case welcome, firstRun, setup, settings, activity, notificationSettings
+        case welcome, firstRun, setup, settings, activity, notificationSettings, gate(GateRoute)
         case proposal(String), draft(DraftRoute), money, browser, reminders, apps(AppsRoute), wiki(WikiRoute), meeting(String)
 
         var id: String {
@@ -40,6 +40,7 @@ struct RootView: View {
             case .settings: "settings"
             case .activity: "activity"
             case .notificationSettings: "notificationSettings"
+            case .gate(let route): "gate:\(route)"
             case .proposal(let id): "proposal:\(id)"
             case .draft(let route): "draft:\(route.id)"
             case .money: "money"
@@ -59,6 +60,7 @@ struct RootView: View {
         if store.showSettings { return .settings }
         if store.activityRoute { return .activity }
         if store.notificationSettingsRoute { return .notificationSettings }
+        if let route = store.gateRoute { return .gate(route) }
         if let id = store.meetingRoute { return .meeting(id) }
         if wide { return nil }
         if let id = store.proposalRoute { return .proposal(id) }
@@ -89,6 +91,7 @@ struct RootView: View {
         case .settings: store.showSettings = false
         case .activity: store.activityRoute = false
         case .notificationSettings: store.notificationSettingsRoute = false
+        case .gate: store.gateRoute = nil
         case .proposal: store.proposalRoute = nil
         case .draft: store.draftRoute = nil
         case .money: store.moneyRoute = false
@@ -109,6 +112,7 @@ struct RootView: View {
         case .settings: SettingsView()
         case .activity: ActivitySheet()
         case .notificationSettings: NotificationSettingsSheet()
+        case .gate(let route): GateRouteSheet(route: route)
         case .proposal(let id): ProposalSheet(proposalID: id)
         case .draft(let route): DraftSheet(draftID: route.id, fallbackText: route.text)
         case .money: MoneyView()

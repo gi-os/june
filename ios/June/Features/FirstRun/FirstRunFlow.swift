@@ -11,16 +11,31 @@ enum FirstRunHelp {
     /// Anything else is nil.
     static func link(from text: String) -> PairingLink? { PairingLink(text: text) }
 
+    /// A note about not reaching home ("Could not reach the server…", "…find the server", "…connect securely…").
+    private static func isAboutReaching(_ note: String) -> Bool {
+        note.contains("find the server") || note.contains("reach the server") || note.contains("securely")
+    }
+
+    /// The note without the checks the advice under it already gives: for a note about reaching home, its first sentence.
+    static func headline(for note: String) -> String {
+        guard isAboutReaching(note.lowercased()), let end = note.range(of: ". ") else { return note }
+        return String(note[..<end.upperBound]).trimmingCharacters(in: .whitespaces)
+    }
+
     /// Why pairing didn't go and what to try, in plain words. `nil` when the note isn't about reaching home.
-    static func advice(for note: String?) -> [String] {
+    /// `server` is the address that was tried: the Tailscale half is only for a Tailscale address.
+    static func advice(for note: String?, server: String? = nil) -> [String] {
         guard let note = note?.lowercased() else { return [] }
-        if note.contains("find the server") || note.contains("reach the server") || note.contains("securely") {
-            return ["Check that the computer at home is on and not asleep.",
-                    "If you use Tailscale, check that it is on here and on the computer.",
-                    "Run `june doctor` on the computer. It says what is wrong."]
+        if isAboutReaching(note) {
+            let host = server.flatMap { URLComponents(string: $0)?.host } ?? ""
+            let network = ServerAddress.isTailscale(host: host)
+                ? "Check that this phone and the computer are on the same Wi-Fi, or both on Tailscale."
+                : "Check that this phone and the computer are on the same Wi-Fi."
+            return ["Check that the computer at home is on and awake.", network,
+                    "Run june doctor on the computer. It says what is wrong."]
         }
         if note.contains("code") || note.contains("expired") || note.contains("pairing") {
-            return ["The code works once and runs out. Run `june pair` on the computer for a new one."]
+            return ["A pairing link works once and then runs out. Run june pair on the computer for a new one."]
         }
         return []
     }
@@ -43,6 +58,8 @@ final class FirstRunModel {
     }
 
     private(set) var step: Step = .start
+    /// The address the last pairing tried, so the advice after a failure can fit it.
+    private(set) var triedServer: String?
     /// What was pasted, so a mistake can be shown and corrected.
     var pasted = ""
     private(set) var pasteProblem: String?
@@ -93,6 +110,7 @@ final class FirstRunModel {
     func confirm() async {
         guard case .confirm(let link) = step else { return }
         step = .pairing(link)
+        triedServer = link.server
         if let problem = await pair(link) {
             step = .failed(problem)
         } else {
