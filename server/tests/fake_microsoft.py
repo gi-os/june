@@ -69,6 +69,7 @@ class FakeMicrosoft:
         self.access: set[str] = set()  # access tokens Graph takes
         self.graph: list[tuple[str, str, bool]] = []  # every Graph request: (method, path and query, had a token Graph takes)
         self.reject_next_token = False  # Graph turns down the next token once (401), as after a revoke
+        self.graph_answer: tuple | None = None  # (status, json, headers): what Graph answers for /v1.0/me instead
         self.big = b"From: someone\r\nSubject: big\r\n\r\n" + b"x" * 100_000
         self.codes: dict[str, dict] = {}
         self.refresh_tokens: dict[str, tuple[str, str]] = {}  # still good -> (tenant, user)
@@ -193,6 +194,9 @@ class FakeMicrosoft:
             return httpx2.Response(401, json={"error": {"code": "InvalidAuthenticationToken", "message": "Access token is empty."}})
         path = request.url.path
         if path == "/v1.0/me":
+            if self.graph_answer is not None:
+                status, body, headers = self.graph_answer
+                return httpx2.Response(status, json=body, headers=headers)
             return httpx2.Response(200, json={"id": "me", "displayName": "Sam Example"})
         if path.startswith("/v1.0/me/messages/") and path.endswith("/$value"):
             return httpx2.Response(200, content=self.big, headers={"content-type": "message/rfc822"})

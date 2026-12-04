@@ -130,7 +130,7 @@ def test_tasks_outlast_a_restart(real_settings, fake_model, frozen):
         # One that was waiting when June stopped says so, instead of hanging.
         assert status(again, waiting["id"]) == "failed"
         last = [data for name, data in events(again, waiting["id"]) if name == "message"][-1]
-        assert "stopped when june restarted" in last["text"]
+        assert last["text"] == "This stopped when June restarted. Start it again if you still need it."
     finally:
         again.__exit__(None, None, None)
 
