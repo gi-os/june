@@ -30,7 +30,7 @@ import re
 import secrets
 import shutil
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 from . import clock, sample_life
@@ -82,6 +82,7 @@ class _Record:
         self.retry_until: dt.datetime | None = None  # a failed recording can be tried again until then
         self.job: asyncio.Task | None = None
         self.held: str | None = None  # the name of a removed device whose recording waits for the owner to say what to do
+        self.sent_by: dict | None = None  # the device that sent the recording being worked on, kept after a failure (the upload is gone then)
 
     @property
     def stage(self) -> str | None:
@@ -91,7 +92,7 @@ class _Record:
     def words(self) -> list[TranscriptSegment]:
         """The words the app is shown: always the ones the notes were written from. While there are no notes yet
         (a first recording whose notes failed), the words that are waiting for them."""
-        if self.meeting.notes is not None:
+        if self.meeting.notes is not None or self.held:  # a held recording's words are not shown or read until the owner chooses
             return self.transcript
         return self.pending if self.pending is not None else self.transcript
 
@@ -103,6 +104,7 @@ class _Record:
             "upload": self.upload,
             "retry_until": self.retry_until.isoformat() if self.retry_until else None,
             "held": self.held,
+            "sent_by": self.sent_by,
         }
 
     @classmethod
@@ -114,6 +116,7 @@ class _Record:
         record.upload = data.get("upload")
         record.retry_until = dt.datetime.fromisoformat(data["retry_until"]) if data.get("retry_until") else None
         record.held = data.get("held") or None
+        record.sent_by = data.get("sent_by") or None
         return record
 
 
@@ -134,6 +137,7 @@ class Meetings:
         self._jobs: set[asyncio.Task] = set()
         self.settings = settings or MeetingSettings()
         self.state = state  # for the gate, the model at home and the privacy rules
+        self.device_here: Callable[[str], bool] = lambda device_id: True  # whether a device is still paired (the app sets it)
         # A real server keeps its meetings; the sample server keeps them in a folder that goes with it.
         self._temp = None if folder is not None else tempfile.TemporaryDirectory(prefix="june-meetings-")
         self.folder = folder if folder is not None else Path(self._temp.name)
@@ -522,6 +526,8 @@ class Meetings:
         leaves the end time alone."""
         if fresh:
             record.pending = None
+            record.held = None  # a new recording is not the one that was held
+            record.sent_by = (record.upload or {}).get("by") or None
             now = clock.now().replace(microsecond=0)
             record.meeting.ends_at = max(record.meeting.starts_at, now)
         self._progress(record, "writing" if record.pending is not None else "transcribing")
@@ -543,6 +549,8 @@ class Meetings:
         self._expire(record)
         if record.stage != "failed" or (record.job is not None and not record.job.done()):
             raise ApiError(409, "conflict", "This recording hasn't failed")
+        if record.held:
+            raise ApiError(409, "conflict", "This recording is held. Choose Transcribe or Delete on its card")
         if record.pending is None and not self._audio(record).exists():
             raise ApiError(409, "conflict", "The recording was deleted. Record again")
         self._begin(record, fresh=False)
@@ -581,8 +589,24 @@ class Meetings:
 
         return ModelNotes(brain, wait)
 
+    def _sender_gone(self, record: _Record) -> bool:
+        """Whether the phone that sent this recording was removed (while the parts were joined, or while the server was off),
+        and so it is held for the owner. Asked where the work starts and before the notes are written, so the hold doesn't
+        depend on when the removal was seen."""
+        if record.held:
+            return True
+        by = record.sent_by or {}
+        if not by.get("id") or self.device_here(by["id"]):
+            return False
+        record.held = str(by.get("name") or "a removed device")
+        record.job = None
+        self._fail(record, "Held until you say what to do with it", keep_audio=True)
+        return True
+
     async def _process(self, record: _Record) -> None:
         try:
+            if self._sender_gone(record):
+                return
             if record.pending is None:
                 if self.transcriber is None:
                     raise TranscribeError("No transcription address is set in the config yet")
@@ -592,27 +616,28 @@ class Meetings:
                 await self._hold(record, "transcribing")
                 if self._sample:
                     await asyncio.sleep(self._delay * 2)
-                if record.held:
+                if self._sender_gone(record):
                     return  # the hold stands whatever the cancel does: the audio is left for the owner
                 segments = await self.transcriber.transcribe(audio, RECORDING_TYPE, lambda percent: self._percent(record, percent))
-                if record.held:
+                if self._sender_gone(record):
                     return  # held while it was being read: nothing of it is kept and the audio stays
                 record.pending = segments
                 if segments:
                     record.meeting.ends_at = max(record.meeting.ends_at, record.meeting.starts_at + dt.timedelta(seconds=segments[-1].until_s))
                 self._progress(record, "writing", 0)
                 self._save(record)  # the words are saved first ...
-            if record.held:
+            if self._sender_gone(record):
                 return
             self._forget_audio(record)  # ... and only then does the sound go: it isn't needed again
             self._progress(record, "writing", 0)
             notes = await self._notes_writer(record).write(record.pending, lambda percent: self._percent(record, percent))
-            if record.held:
+            if self._sender_gone(record):
                 return  # the words are kept (they were saved), and no notes are written for a held recording
             record.transcript, record.pending = record.pending, None
             record.meeting.notes = notes
             record.retry_until = None
             record.upload = None
+            record.sent_by = None
             self._progress(record, "done")
             self._save(record)
         except asyncio.CancelledError:
@@ -645,14 +670,22 @@ class Meetings:
         held = []
         for record in self._records.values():
             up = record.upload
-            if not up or not up.get("done") or (up.get("by") or {}).get("id") != device_id:
+            by = record.sent_by or (up.get("by") if up and up.get("done") else None) or {}
+            if by.get("id") != device_id or record.held:
                 continue
-            if record.job is None or record.job.done():
+            running = record.job is not None and not record.job.done()
+            # A try that failed and waits for its retry day is held too: Retry would otherwise read it.
+            waiting = record.stage == "failed" and (record.pending is not None or self._audio(record).exists())
+            if not running and not waiting:
                 continue
             record.held = name  # first: ``_process`` looks at it after each wait, so the hold stands whatever the cancel does
-            job, record.job = record.job, None
-            self._cancel_on_its_loop(job)
-            self._fail(record, "Held until you say what to do with it", keep_audio=True)
+            if running:
+                job, record.job = record.job, None
+                self._cancel_on_its_loop(job)
+                self._fail(record, "Held until you say what to do with it", keep_audio=True)
+            else:
+                self._progress(record, "failed", None, "Held until you say what to do with it")
+                self._save(record)
             held.append(record.meeting.id)
         return held
 
@@ -663,20 +696,30 @@ class Meetings:
 
     def held(self) -> list[tuple[str, str]]:
         """The recordings held for the owner: (meeting id, the removed device's name)."""
-        return [(record.meeting.id, record.held) for record in self._records.values() if record.held and self._audio(record).exists()]
+        return [(record.meeting.id, record.held) for record in self._records.values() if record.held and self._holds_something(record)]
+
+    def _holds_something(self, record: _Record) -> bool:
+        """Its audio, or the words already made from it (the audio goes once they are saved)."""
+        return record.pending is not None or self._audio(record).exists()
 
     def transcribe_held(self, meeting_id: str) -> None:
         record = self._records.get(meeting_id)
         if record is None or not record.held:
             raise ApiError(409, "conflict", "Nothing is held for this meeting")
-        record.held = None
-        self.retry(meeting_id)
+        was, record.held = record.held, None
+        sender, record.sent_by = record.sent_by, None  # the owner chose: the sender being gone no longer holds it
+        try:
+            self.retry(meeting_id)
+        except ApiError:
+            record.held, record.sent_by = was, sender  # it did not start: it is still held
+            raise
 
     def discard_held(self, meeting_id: str) -> None:
         record = self._records.get(meeting_id)
         if record is None or not record.held:
             raise ApiError(409, "conflict", "Nothing is held for this meeting")
         record.held = None
+        record.pending = None  # the words made from it go with the sound
         self._drop_upload(record)
 
     # --- deleting ---
@@ -694,6 +737,7 @@ class Meetings:
         """The upload is over without notes: its sound goes, and the meeting is as it was before (with its last notes, if it had any)."""
         self._forget_audio(record)
         record.upload = None
+        record.sent_by = None
         record.retry_until = None
         self._progress(record, None)
         self._save(record)
@@ -706,6 +750,8 @@ class Meetings:
         if record.retry_until is not None and record.retry_until < now and (record.job is None or record.job.done()):
             self._forget_audio(record)  # a failed recording is kept for a day, then deleted
             record.retry_until = None
+            if record.pending is None:
+                record.held = None  # nothing is left to decide about
             self._save(record)
 
     def sweep(self) -> None:
