@@ -772,3 +772,16 @@ def test_a_card_opened_by_a_read_keeps_the_turn_at_home(home, fake_model, fake_c
     reply = done(send(home, text="which branches are there?", agent="auto"))
     assert reply["where"] == "local" and fake_claude.calls == []
     assert len(reply["proposals"]) == 1  # one card, not a second one from Claude
+
+
+def test_what_i_can_do_says_when_the_log_cannot_be_written(home):
+    state = june(home)
+    sentinel = state.gate.sentinel
+    sentinel.check_now("file.write", "a.txt")  # the log has a line
+    sentinel.audit_path.chmod(0o400)
+    try:
+        sentinel.check_now("file.write", "b.txt")  # the refused write is what shows it
+        text = capabilities.summary(state, {"brain": state.local_brain}, [])
+        assert "- stopped: June can't write her log, so she does nothing but read until it is fixed" in text
+    finally:
+        sentinel.audit_path.chmod(0o600)

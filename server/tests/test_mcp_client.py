@@ -129,7 +129,7 @@ approve = "none"
         ('name = "a"\nurl = "http://tools.example.com/mcp"', "url is https"),
         ('name = "a"\nurl = "ftp://tools.example.com"', "url is https"),
         ('name = "a"\ncommand = "x"\nheaders_file = "h"', "headers_file goes with url"),
-        ('name = "a"\ncommand = "x"\nargs = "not a list"', "args is a list"),
+        ('name = "a"\ncommand = "x"\nargs = "not a list"', "args accepts only a list of text"),
         ('command = "x"', "needs a name"),
     ],
 )

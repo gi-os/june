@@ -40,8 +40,10 @@ turn started with.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import dataclasses
+import functools
 import shlex
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -239,7 +241,21 @@ def command(commands: _commands.Commands, line: str, *, shell: bool, folder: str
     async def go() -> tuple[int, str]:
         if commands.where(line, shell=shell) == "room":
             return await commands.run_in_room(line, folder=folder, turn=hand.turn)
-        return await asyncio.to_thread(commands.run, line, shell=shell, folder=folder)
+        stop = _commands.StopHandle()
+        token = _commands.CURRENT_STOP.set(stop)  # the worker thread takes this context with it
+        try:
+            work = asyncio.ensure_future(asyncio.to_thread(commands.run, line, shell=shell, folder=folder))
+        finally:
+            _commands.CURRENT_STOP.reset(token)
+        try:
+            return await asyncio.shield(work)  # the thread is not the caller's to drop: it ends only when the command has
+        except asyncio.CancelledError:
+            # The task was stopped. The command is ended (its group, after a short grace time, then killed) and waited for, so
+            # nothing it started runs on after the task is gone. Only then does the cancellation go on, and the gate records it.
+            await asyncio.to_thread(stop.stop)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(asyncio.shield(work), _commands.GRACE_SECONDS + 10)
+            raise
 
     hand = Hand("command", go, lambda result: f"exit {result[0]}")
     return hand
@@ -430,9 +446,10 @@ def sign_in(work) -> Hand:
     return Hand("sign in to a service", work)
 
 
-def connect(connector) -> Hand:
-    """Say yes to a service June signed in to (``connectors.Connector.approve``): after this its tools are hers to use."""
-    return Hand("connect a service", connector.approve)
+def connect(connector, about: str | None = None) -> Hand:
+    """Say yes to a service June signed in to (``connectors.Connector.approve``): after this its tools are hers to use.
+    ``about`` names the sign-in the OK is for, for a connector that checks it (Outlook): any other is left alone."""
+    return Hand("connect a service", connector.approve if about is None else functools.partial(connector.approve, about))
 
 
 def mcp_call(hub, server: str, tool: str, arguments: dict, session: int | None = None, account: str | None = None) -> Hand:
