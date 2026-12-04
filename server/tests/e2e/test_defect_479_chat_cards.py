@@ -3,13 +3,13 @@
 A card June raised in the chat is stored with her message when she writes it. While the server runs, the chat shows what
 became of the card; after a restart it shows `waiting` for every card, whatever happened to it, because the status that was
 stored is the one it was written with (the proposals route still says `done`, `denied`, `expired`). An app that draws a card
-from the message then shows an Approve button that answers 409.
+from the message then shows an Approve button that answers 409. Fixed in #598; this test failed on the code before it.
 """
 
 from __future__ import annotations
 
 from .harness.client import until
-from .harness.flows import command_card, known_defect
+from .harness.flows import command_card
 
 
 def cards_in_the_chat(phone) -> dict[str, dict]:
@@ -26,7 +26,6 @@ def says_what_is_true(phone, cards) -> list[str]:
     return [card["id"] for card in cards if shown[card["id"]]["status"] != phone.proposal(card["id"])["status"]]
 
 
-@known_defect(479, "after a restart a card in the chat says waiting, whatever became of it")
 def test_a_card_in_the_chat_shows_what_became_of_it_also_after_a_restart(make_server, model):
     server = make_server()
     phone = server.pair("iPhone")
