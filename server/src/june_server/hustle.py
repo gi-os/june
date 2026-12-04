@@ -72,7 +72,7 @@ _GATE_SAID_NO = "That didn't happen: "
 # Tools that only read. Anything else (and a run_command that isn't a safe read) changes something, or may have.
 READ_ONLY = {
     "search_memory", "read_file", "list_files", "read_skill", "what_i_can_do", "search_messages", "read_message",
-    "calendar", "browser_open", "browser_read", "browser_scroll", "browser_back",
+    "calendar", "day", "june_did", "browser_open", "browser_read", "browser_scroll", "browser_back",
 }  # fmt: skip
 
 # --- does a message ask for facts, and does a reply state them -------------------------------------------
@@ -312,6 +312,10 @@ class Watch:
         elif name == "calendar":
             span = " to ".join(str(args.get(key)) for key in ("from", "to") if args.get(key))
             source = SourceRef(kind="calendar", id=_source_id("calendar", span), title=_title(f"Calendar, {span}" if span else "Calendar, this week", "Calendar"), at=now)
+        elif name in ("day", "june_did"):
+            span = " ".join(str(args.get(key)) for key in ("place", "from", "to") if args.get(key))
+            kind, what = ("calendar", "Their day") if name == "day" else ("activity", "What June did")
+            source = SourceRef(kind=kind, id=_source_id(name, span), title=_title(f"{what}, {span}" if span else f"{what}, today", what), at=now)
         elif name.startswith("browser_") and name != "browser_ask_for_help":
             try:
                 status = self.state.browser.status()

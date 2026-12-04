@@ -105,6 +105,23 @@ def _plural(noun: str, count: int) -> str:
     return noun[:-1] + "ies" if noun.endswith("y") and not noun.endswith(("ay", "ey", "oy", "uy")) else noun + "s"
 
 
+def counted(items: list[dict]) -> list[str]:
+    """What the items come to, as the recap says it ("filed 12 emails"): counts and kinds only, never what an item was about."""
+    counts: Counter[tuple[str, str]] = Counter()
+    orders = 0
+    for item in items:
+        if item.get("noun") == MAIL_ORDERS:
+            orders += int(item.get("count", 1))
+            continue
+        verb, noun = _PHRASE[item["kind"]]
+        counts[(item["kind"], item.get("noun") or noun)] += int(item.get("count", 1))
+    # A mail that tried to give June orders comes first, so it is never the thing "and more" leaves out.
+    phrases = [f"ignored {orders} {'mail' if orders == 1 else 'mails'} that tried to give me orders"] if orders else []
+    for (kind, noun), count in counts.most_common():
+        phrases.append(f"{_PHRASE[kind][0]} {count} {_plural(noun, count)}")
+    return phrases
+
+
 class ActivityLog:
     def __init__(self, path: Path | None) -> None:
         self._path = path  # None: kept in memory only (the sample server)
@@ -290,6 +307,14 @@ class ActivityLog:
             shown = items[:limit]
             return ActivityPage(items=[self.view(item, now) for item in shown], more=True if len(items) > limit else None)
 
+    def between(self, first: dt.date, last: dt.date) -> list[dict]:
+        """The items from the first of these days to the last (days on the clock's own zone), by the time they were made, oldest
+        first. Copies, to read."""
+        with self._lock:
+            zone = clock.now().tzinfo
+            made = [(dt.datetime.fromisoformat(item["at"]), item) for item in self._items]
+            return [dict(item) for at, item in sorted(made, key=lambda pair: pair[0]) if first <= at.astimezone(zone).date() <= last]
+
     def get(self, activity_id: str) -> Activity:
         with self._lock:
             item = next((item for item in self._items if item["id"] == activity_id), None)
@@ -343,18 +368,7 @@ class ActivityLog:
         done = self.on_her_own(day)
         if not done:
             return None
-        counts: Counter[tuple[str, str]] = Counter()
-        orders = 0
-        for item in done:
-            if item.get("noun") == MAIL_ORDERS:
-                orders += int(item.get("count", 1))
-                continue
-            verb, noun = _PHRASE[item["kind"]]
-            counts[(item["kind"], item.get("noun") or noun)] += int(item.get("count", 1))
-        # A mail that tried to give June orders comes first, so it is never the thing "and more" leaves out.
-        phrases = [f"ignored {orders} {'mail' if orders == 1 else 'mails'} that tried to give me orders"] if orders else []
-        for (kind, noun), count in counts.most_common():
-            phrases.append(f"{_PHRASE[kind][0]} {count} {_plural(noun, count)}")
+        phrases = counted(done)
         more = len(phrases) > MOST_PHRASES
         phrases = phrases[:MOST_PHRASES]
         text = ", ".join(phrases[:-1]) + (" and " if len(phrases) > 1 else "") + phrases[-1]

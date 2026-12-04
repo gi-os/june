@@ -2041,6 +2041,7 @@ class State:
         "mail": "You read mail in this turn",
         "messages": "You read Messages in this turn",
         "calendar": "You read their calendar in this turn",
+        "activity": "You read what June did in this turn, and it can hold other people's words",
         "page": "You read a web page in this turn",
         "tool": "A tool from outside sent something back in this turn",
         "command": "A command's output came back in this turn",

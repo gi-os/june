@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import unicodedata
 from collections import Counter
 
@@ -532,6 +533,29 @@ class Life:
         except ValueError:
             moment = None
         return _hhmm(moment) if moment is not None and moment.date() == fact.date else "23:59"
+
+    def went_to(
+        self, wanted: str, withheld: frozenset[str] = frozenset(), *, first: dt.date | None = None, last: dt.date | None = None,
+        most: int = 5,
+    ) -> list[tuple[dt.datetime, str]]:
+        """The newest days they were at a place whose name holds every word of ``wanted``, as (when, the day page's own words):
+        a visit ("At the gym"), or photos taken there. One line a day for a place, from its first time that day. Only what the
+        day page shows (``_entries``), and what ``withheld`` keeps home is left out: places for ``location``, photos for ``photos``."""
+        words = [word for word in re.findall(r"[\w'-]+", wanted.casefold()) if len(word) > 1]
+        if not words:
+            return []
+        found: dict[tuple[dt.date, str, str], tuple[dt.datetime, str]] = {}
+        for source, words_for in (("location", "At {}"), ("photos", "Took photos at {}")):
+            if source in withheld:
+                continue
+            for moment, item in self._dated(source):
+                place = (item.get("place") or "").strip()
+                day = moment.date()
+                if not place or (first is not None and day < first) or (last is not None and day > last):
+                    continue
+                if all(word in place.casefold() for word in words):
+                    found.setdefault((day, place, source), (moment, words_for.format(place)))  # earliest first: the first time that day
+        return sorted(found.values(), key=lambda pair: pair[0], reverse=True)[:most]
 
     def day_page(self, day: dt.date) -> DayPage:
         now = clock.now()
