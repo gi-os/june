@@ -122,6 +122,39 @@ def test_a_cookie_with_no_expiry_is_there_after_the_browser_stops_and_starts_aga
     assert {cookie["name"] for cookie in second.jar} == {"sid", "remember"}
 
 
+def test_the_cookie_file_is_made_new_each_time_and_is_owner_only(tmp_path, chromium):
+    profile = tmp_path / "browser"
+    profile.mkdir()
+    old = profile / "session-cookies.part"  # a file of that name from before, readable by others
+    old.write_text("[]")
+    old.chmod(0o644)
+    context = FakeContext([SESSION])
+
+    async def run():
+        backend = await started(profile, context, chromium)
+        await backend.stop()
+
+    asyncio.run(run())
+    saved = profile / SESSION_COOKIES
+    assert stat.S_IMODE(saved.stat().st_mode) == 0o600 and json.loads(saved.read_text()) == [SESSION]
+    assert not [path for path in profile.iterdir() if path.name.startswith(".session-cookies")]  # nothing left over
+
+
+def test_a_cookie_file_that_cant_be_written_leaves_no_temporary_file(tmp_path, chromium, caplog):
+    profile = tmp_path / "browser"
+    context = FakeContext([{**SESSION, "value": object()}])  # something that can't be written out as text
+    caplog.set_level(logging.WARNING)
+
+    async def run():
+        backend = await started(profile, context, chromium)
+        await backend.stop()
+
+    asyncio.run(run())
+    assert context.closed and "Couldn't keep the browser's session cookies" in caplog.text
+    assert not (profile / SESSION_COOKIES).exists()
+    assert not [path for path in profile.iterdir() if path.name.startswith(".session-cookies")]
+
+
 def test_a_site_you_signed_out_of_stays_signed_out(tmp_path, chromium):
     profile = tmp_path / "browser"
     first = FakeContext([SESSION])
