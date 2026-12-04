@@ -61,8 +61,12 @@ final class RemindersUITests: XCTestCase {
 
         // The phone did what the server asked: the reminder is done in the (sample) Reminders app, and June's two adds are there.
         app.buttons["Settings"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15), "Settings didn't open")
         let open = app.buttons["openReminders"]
-        XCTAssertTrue(open.waitForExistence(timeout: 30), "No Reminders row in Settings")
+        // The row sits below the fold, and the list only builds it once it scrolls near.
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<10 where !open.isHittable { list.swipeUp() }
+        XCTAssertTrue(open.isHittable, "No Reminders row in Settings")
         open.tap()
         XCTAssertTrue(checkbox(app, "Pay the water bill").waitForExistence(timeout: 30), "The Reminders screen didn't open")
         XCTAssertTrue(checkbox(app, "Call the dentist back").waitForNonExistence(timeout: 30), "The reminder wasn't checked off")
