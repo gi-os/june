@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 from june_keys import wire
-from june_server.redact import redact
+from june_server.redact_text import redact_all
 
 from . import chatdb
 
@@ -35,7 +35,7 @@ DEFAULT_DB = Path("~/Library/Messages/chat.db")
 
 def clean(text: str) -> str:
     """A text as it may leave the reader."""
-    return redact(text or "")
+    return redact_all(text or "")
 
 
 def _when(value) -> dt.datetime | None:

@@ -730,7 +730,7 @@ Space   { "id": "work", "label": "Work", "cloud": "never|ask|allowed", "keep_act
 - With `agent: "auto"`, the server picks local or cloud per message. It stays local when the message touches anything in `never_send`, or when `cloud` is `never`.
 - An image counts as content. With `auto`, it goes to the cloud only when `shares` lists it (for example `"1 photo"`).
 - With `cloud: "ask"`, the chat stream sends `consent {"id","agent","reason","shares": ["…"]}` and waits for `POST /consents/{id}`. No answer within 2 minutes means no. On no, or after 2 minutes, June answers with the local model and the message says `where: "local"`.
-- `remember: true` with `allow: true` stops the asking for that agent: later messages that need it go to the cloud agent without a question. It lasts until you take it back with `DELETE /consents/{id}` or change `cloud`. It does not widen `never_send`, which always wins.
+- `remember: true` with `allow: true` stops the asking for that agent: later messages that need it go to the cloud agent without a question. It lasts until you take it back with `DELETE /consents/{id}` or change `cloud`. It does not widen `never_send`, which always wins. A "don't ask again" waits for your OK (new in the next contract version): the answer is still `204` and holds for this once, and the standing yes is a loosening, so it becomes a `policy.change` proposal (tier `auth`) on Today. The app learns of it there, not from this answer. Until you approve it, the question is asked again. A new `cloud` rule ends a waiting one.
 - June's message says where it ran (`where`) and which `sources` it used. Web sources carry a `url`.
 
 ## Meetings (new in 0.3, shape may change)
@@ -785,6 +785,7 @@ Transcript { "meeting_id": "mtg_…", "segments": [ { "at_s": 0, "until_s": 12, 
 - A Mac can record what plays on it (an online meeting) and send it the same way. The app says on screen that it's recording, as in 0.3.
 - **At home.** A home machine transcribes the audio with an open model. Audio and transcripts never go to a cloud model. June then writes the notes from the transcript, with the model at home. Each `notes.items` entry says where it was said (`at_s`, seconds from the start), who said it when the transcript can tell (`who`, a speaker label unless you named them), and a short `quote`. The 0.3 lists (`decisions`, `action_items`, `owed`) are filled from the same items for older apps.
 - **The audio is deleted** once the notes are written. If transcribing fails, the audio is kept for 24 hours so `POST …/recording/retry` can try again, and then deleted.
+- **A recording from a device you removed (new in the next contract version).** A recording the phone sent in full, from a device that was removed before the notes were written, is not transcribed on its own: the server cannot tell a lost phone's own audio from a stranger's. It is held, with its audio, and Today gets a `kind` `other` card, tag `Held`, titled "A recording from '<device name>', which you removed, wasn't transcribed". The name is the one the device gave when it paired, shown cut to letters, digits, spaces, hyphens, dots and underscores. The card has two `server` actions: "Transcribe" (`act_transcribe`) goes on as `POST …/recording/retry` would, and "Delete" (`act_delete_recording`) deletes the audio and leaves one line in What June Did. The card goes with either. A held recording that is left is deleted after 24 hours, as a failed one is. The card is not raised for an upload that was only partly received when the device was removed: the server stops reading it and drops everything of it, and What June Did says an upload from a removed device was dropped.
 - **States.** `progress.stage` is `uploading` while parts arrive (no `percent` while it's still recording), then `transcribing` (with `percent`), `writing` (the notes), and `done` or `failed` (`detail` says why). `recording` stays `processing` through all of them and becomes `done` at the end, so older apps keep working.
 - The transcript stays at home with the meeting. What others said is outside text: facts from it go to the wiki with `origin` `outside`.
 - **No model at home (new in the next contract version).** On a server with no model at home, while `meetings` is in `never_send`, the notes wait: `progress.stage` stays `writing` and `detail` says so. They are written once a model may read the transcript.
@@ -1485,6 +1486,11 @@ Research is June looking something up on the open web, apart from everything els
 ## Changes
 
 ### Next version (the number is set when this merges)
+
+A "don't ask again" waits for your OK.
+
+- **Changed: `remember: true` on `POST /consents/{id}`.** The answer is still `204` and holds for this once. The standing yes is a loosening (see Loosening needs your OK, 0.10), so it waits as a `policy.change` proposal (tier `auth`) on Today and is remembered only when you approve it.
+- **For the app:** nothing to change. It already shows `policy.change` proposals on Today.
 
 Meetings stay home.
 
