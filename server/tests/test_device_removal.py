@@ -3,6 +3,7 @@ that had not started. Every way of removing one, and every streaming route."""
 
 import asyncio
 import datetime as dt
+import json
 import threading
 
 import pytest
@@ -12,8 +13,8 @@ from starlette.websockets import WebSocketDisconnect
 
 from conftest import PAIR_CODE
 from helpers import until
-from june_server import clock, streams
-from june_server.devices import Devices
+from june_server import clock, saving, streams
+from june_server.devices import Devices, RemovalNotSaved
 from june_server.models import Card
 from june_server.proposals import REMOVED
 from june_server.web import access as web
@@ -298,11 +299,19 @@ def test_an_approval_from_a_removed_device_that_has_not_started_does_not_run(cli
 
 # --- a removal that cannot be written ---
 
-def full_disk(monkeypatch):
-    def refuse(self):
-        raise OSError(28, "No space left on device")
+def full_disk(monkeypatch, devices=None):
+    """The disk is full. With ``devices`` the write itself fails, under the saver, as it does in life (and the saver's own
+    error, ``NotSaved``, is what reaches the registry). Without, the registry's own save fails (the command line)."""
+    import errno
 
-    monkeypatch.setattr(Devices, "_save", refuse)
+    def refuse(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    if devices is None:
+        monkeypatch.setattr(saving, "put", refuse)  # every saver's plain write, in this process
+        return
+    monkeypatch.setattr(devices.saver, "_writer", refuse)
+    monkeypatch.setattr(devices.saver, "_free", lambda folder: 0)
 
 
 @pytest.mark.parametrize("how", ["by_id", "forgetting"])
@@ -311,7 +320,7 @@ def test_a_removal_that_cannot_be_saved_is_a_503_and_the_phone_stays_gone(client
     opened = read_stream(client, "GET", "/v1/today/stream", token)
     until(lambda: opened.got)
     grant = make_grant(client, device_id)
-    full_disk(monkeypatch)
+    full_disk(monkeypatch, client.app.state.devices)
     if how == "by_id":
         answer = client.delete(f"/v1/devices/{device_id}")
     else:
@@ -330,6 +339,135 @@ def test_a_removal_that_cannot_be_saved_is_a_503_and_the_phone_stays_gone(client
     assert device_id not in {d["id"] for d in Devices(client.app.state.settings.server.data_dir).listing()}
 
 
+@pytest.mark.parametrize("how", ["by_id", "forgetting"])
+def test_on_a_full_disk_a_removed_phone_is_not_paired_again_by_the_next_device_change(client, monkeypatch, how):
+    """The saver's ``NotSaved`` is what a full disk raises. The removal is kept in memory all the same, and nothing that
+    reads the file back, or writes it for another device, brings the phone back: not while the server runs, not after."""
+    devices = client.app.state.devices
+    token, device_id = pair(client, "Doomed phone")
+    other_token, other_id = pair(client, "Other phone")
+    full_disk(monkeypatch, devices)
+    if how == "by_id":
+        answer = client.delete(f"/v1/devices/{device_id}")
+    else:
+        answer = client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"})
+    assert answer.status_code == 503
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    # A change to another device while the disk is still full (it is noticed that the file changed, or not) brings nothing back.
+    devices._reload(force=True)
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {other_token}"}).status_code == 200
+    # The disk has room again; the next device change is written with the removed one left out.
+    monkeypatch.undo()
+    pair(client, "Third phone")
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    names = {d["name"] for d in client.get("/v1/devices").json()}
+    assert "Doomed phone" not in names and {"Other phone", "Third phone"} <= names
+    # And after a restart: the file does not have it.
+    after_restart = {d["id"] for d in Devices(client.app.state.settings.server.data_dir).listing()}
+    assert device_id not in after_restart and other_id in after_restart
+
+
+@pytest.mark.parametrize("change", ["a second removal", "a pairing", "a last-seen write"])
+@pytest.mark.parametrize("how", ["by_id", "forgetting"])
+def test_a_removal_the_disk_could_not_take_stays_through_every_later_change(client, how, change, monkeypatch):
+    """Full disk, no reserve. The first phone is removed (a 503 says the removal is not written), then something else changes
+    the devices file, then the space returns and the saver writes what waited, then the server restarts. At every step the
+    phone is gone: its token is refused, its stream and its grant have ended, and no copy the saver holds or writes lists it."""
+    devices = client.app.state.devices
+    token, device_id = pair(client, "Doomed phone")
+    other_token, other_id = pair(client, "Other phone")
+    third_token, third_id = pair(client, "Third phone")
+    opened = read_stream(client, "GET", "/v1/today/stream", token)
+    until(lambda: opened.got)
+    grant = make_grant(client, device_id)
+    refused = lambda: client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401  # noqa: E731
+    path = devices._path
+    with monkeypatch.context() as disk:
+        full_disk(disk, devices)
+        if how == "by_id":  # a 503 from the route: the removal is in memory but not written
+            assert client.delete(f"/v1/devices/{device_id}").status_code == 503
+        else:
+            assert client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"}).status_code == 503
+        assert refused() and opened.ended.wait(5)
+        assert not client.app.state.june.grants.get(grant.id).active
+        if change == "a second removal":
+            assert client.delete(f"/v1/devices/{third_id}").status_code == 503
+            assert client.get("/v1/status", headers={"Authorization": f"Bearer {third_token}"}).status_code == 401
+        elif change == "a pairing":
+            made = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Fourth phone"}, headers=NO_TOKEN)
+            assert made.status_code == 503
+        else:
+            disk.setattr("june_server.devices.LAST_SEEN_EVERY", 0)
+            assert client.get("/v1/status", headers={"Authorization": f"Bearer {other_token}"}).status_code == 200
+        assert refused()
+        devices._reload(force=True)
+        devices.listing()
+        assert refused() and device_id not in {d["id"] for d in client.get("/v1/devices").json()}
+        waiting = devices.saver.pending.get(path)
+        assert waiting is None or device_id not in waiting[0]  # what waits to be written never lists it
+    # The space is back: the next write works and writes what is in memory, and the saver's waiting copy goes with it.
+    pair(client, "Fifth phone")
+    assert refused() and not devices.saver.pending.get(path)
+    on_disk = json.loads(path.read_text())
+    assert len(on_disk) == len(devices._devices) and all(record["id"] != device_id for record in on_disk.values())
+    restarted = {d["id"] for d in Devices(client.app.state.settings.server.data_dir).listing()}
+    assert device_id not in restarted and other_id in restarted
+
+
+def test_a_removal_from_the_terminal_that_the_disk_could_not_take_leaves_the_phone_paired_until_it_can(client, monkeypatch):
+    """The terminal is another process: when it cannot write, nothing was removed, and it says so. The server still has the
+    phone, and removes it when the terminal runs again with room."""
+    token, device_id = pair(client, "Doomed phone")
+    opened = read_stream(client, "GET", "/v1/today/stream", token)
+    until(lambda: opened.got)
+    terminal = Devices(client.app.state.settings.server.data_dir)
+    with monkeypatch.context() as disk:
+        full_disk(disk, terminal)
+        with pytest.raises(RemovalNotSaved):
+            terminal.revoke_id(device_id)
+        assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 200  # still paired, here too
+        assert not opened.ended.is_set()
+    again = Devices(client.app.state.settings.server.data_dir)  # a new run of the command, with room
+    assert again.revoke_id(device_id) is not None
+    assert opened.ended.wait(5)
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+@pytest.mark.parametrize("how", ["by_id", "forgetting"])
+def test_the_savers_retry_does_not_put_back_a_phone_the_terminal_removed_meanwhile(client, how, monkeypatch):
+    """A write of devices.json fails on a full disk, then another phone is removed from the terminal, then there is room and
+    the saver retries. What waits is the unsaved removal, not an older copy of the file: both phones are gone from the file
+    and from memory, and after a restart."""
+    devices = client.app.state.devices
+    token, device_id = pair(client, "Doomed phone")
+    other_token, other_id = pair(client, "Other phone")
+    keep_token, keep_id = pair(client, "Kept phone")
+    path = devices._path
+    with monkeypatch.context() as disk:
+        full_disk(disk, devices)
+        if how == "by_id":
+            assert client.delete(f"/v1/devices/{device_id}").status_code == 503
+        else:
+            assert client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"}).status_code == 503
+        assert path in devices.saver.pending  # something waits to be written
+        made = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Late phone"}, headers=NO_TOKEN)
+        assert made.status_code == 503  # a pairing that fails too must leave what waits as it was
+        assert path in devices.saver.pending and path in devices.saver.again
+        from_the_terminal(client, other_id, other_token)  # a process with room removes another phone, from the file
+    assert devices.saver.retry() == 0  # room is back: the saver hands the write to the registry, which builds it from the file now
+    ids = lambda: {d["id"] for d in client.get("/v1/devices").json()}  # noqa: E731
+    on_disk = {record["id"] for record in json.loads(path.read_text()).values()}
+    for gone in (device_id, other_id):
+        assert gone not in on_disk and gone not in ids()
+    assert keep_id in on_disk and keep_id in ids()
+    for gone_token in (token, other_token):
+        assert client.get("/v1/status", headers={"Authorization": f"Bearer {gone_token}"}).status_code == 401
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {keep_token}"}).status_code == 200
+    restarted = {d["id"] for d in Devices(client.app.state.settings.server.data_dir).listing()}
+    assert device_id not in restarted and other_id not in restarted and keep_id in restarted
+
+
 def test_the_command_line_says_so_and_leaves_the_phone_paired(tmp_path, monkeypatch):
     from test_devices_command import command, setup_folder
 
@@ -337,6 +475,178 @@ def test_the_command_line_says_so_and_leaves_the_phone_paired(tmp_path, monkeypa
     phone = next(item for item in registry.listing() if item["device_name"] == "Sam's iPhone")
     full_disk(monkeypatch)
     code, out = command(config, "revoke", phone["id"])
-    assert code == 1 and "could not be saved" in out and "still paired" in out
+    assert code == 1 and "could not be saved" in out and "nothing was removed" in out and "still paired" in out
+    assert "Traceback" not in out and "Removed" not in out
     monkeypatch.undo()
     assert phone["id"] in {item["id"] for item in Devices(tmp_path / "data").listing()}
+
+
+# --- a call in flight ---
+
+CALL_ENDS_WITHIN = 2.0  # seconds after the removal: the check runs every 0.2 s here (10 s in production) and the removal itself ends it at once
+
+
+@pytest.mark.parametrize("remove", REMOVALS)
+def test_a_call_in_flight_ends_when_its_device_is_removed(client, remove, monkeypatch):
+    """June is speaking when the phone is removed: the socket closes, the answer is cancelled and nothing more is sent."""
+    import time
+
+    cancelled = []
+
+    async def speaking(pause):
+        try:
+            while True:
+                await asyncio.sleep(0.02)
+                yield "word "
+        except asyncio.CancelledError:
+            cancelled.append(1)
+            raise
+
+    monkeypatch.setattr("june_server.routes.call._sample_words", speaking)
+    sends = []  # (when the send began, whether it went out)
+    real_send = streams.send_text
+
+    async def spy(connection, text, **kwargs):
+        began_at = time.monotonic()
+        went = await real_send(connection, text, **kwargs)
+        sends.append((began_at, went))
+        return went
+
+    monkeypatch.setattr("june_server.routes.call.send_text", spy)
+    token, device_id = pair(client)
+    with client.websocket_connect("/v1/call", headers={"Authorization": f"Bearer {token}"}) as socket:
+        assert socket.receive_json() == {"type": "state", "state": "listening"}
+        socket.send_json({"type": "say", "id": "t1", "text": "tell me something long"})
+        while socket.receive_json()["type"] != "words":
+            pass  # she is speaking now
+        began = time.monotonic()
+        remove(client, device_id, token)
+        removed_at = time.monotonic()
+        with pytest.raises(WebSocketDisconnect):
+            while True:
+                socket.receive_json()
+        took = time.monotonic() - began
+    assert took < CALL_ENDS_WITHIN
+    # Words already on their way when the removal came may arrive; none was sent once it had: every send that began after the
+    # removal was refused (a time-free check: the words that were already queued for the phone before it are not counted).
+    assert not [when for when, went in sends if went and when > removed_at]
+    until(lambda: cancelled)  # and the answer was cancelled, not left to run
+
+
+@pytest.mark.parametrize("remove", REMOVALS)
+@pytest.mark.parametrize("frame", [{"type": "say", "id": "t1", "text": "tell me something"}, {"type": "image", "id": "img_1"}])
+def test_a_removed_devices_frame_on_an_open_call_is_not_acted_on(client, remove, frame, monkeypatch):
+    """What comes in is checked as what goes out is. The close from ``watch`` is taken away here, so only the check on each
+    received frame stands: the socket closes, no message is kept, no model is asked, no card is made."""
+    acted = []
+
+    async def no_watch(*args, **kwargs):
+        return asyncio.create_task(asyncio.sleep(3600))  # nothing ends the call but the check on what the phone sends
+
+    async def speaking(pause):
+        acted.append("answer")
+        yield "word "
+
+    async def looked(send, socket, image_id, real):
+        acted.append("image")
+
+    monkeypatch.setattr("june_server.routes.call.watch", no_watch)
+    monkeypatch.setattr("june_server.routes.call._sample_words", speaking)
+    monkeypatch.setattr("june_server.routes.call._image", looked)
+    kept = client.app.state.june.messages[:]
+    asked = []
+    original = type(client.app.state.june).add_your_message
+    monkeypatch.setattr(type(client.app.state.june), "add_your_message", lambda self, *a, **k: asked.append(a) or original(self, *a, **k))
+    token, device_id = pair(client)
+    with client.websocket_connect("/v1/call", headers={"Authorization": f"Bearer {token}"}) as socket:
+        assert socket.receive_json() == {"type": "state", "state": "listening"}
+        remove(client, device_id, token)
+        socket.send_json(frame)
+        after = []
+        with pytest.raises(WebSocketDisconnect) as closed:
+            while True:
+                after.append(socket.receive_json())
+    assert closed.value.code == 1008
+    assert after == [] and acted == [] and asked == []  # nothing sent back, nothing started, nothing kept
+    assert client.app.state.june.messages == kept
+
+
+@pytest.mark.parametrize("remove", REMOVALS)
+def test_a_removed_devices_input_on_an_open_live_view_is_not_acted_on(browsing, remove, monkeypatch):
+    """The same for the live view: with the close from ``watch`` and the check between frames taken away, only the check on
+    each received frame stands. The tap is not given to the browser and the socket closes."""
+    client, june, fake = browsing
+
+    async def no_watch(*args, **kwargs):
+        return asyncio.create_task(asyncio.sleep(3600))
+
+    monkeypatch.setattr("june_server.routes.browser.watch", no_watch)
+    monkeypatch.setattr("june_server.routes.browser.TOKEN_CHECK", 3600.0)
+    token, device_id = pair(client)
+    with client.websocket_connect("/v1/browser/live", headers={"Authorization": f"Bearer {token}"}) as socket:
+        socket.receive_json()
+        socket.receive_json()
+        remove(client, device_id, token)
+        socket.send_json({"type": "tap", "x": 3, "y": 4})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            while True:
+                socket.receive_json()
+    assert closed.value.code == 1008
+    assert ("tap", 3.0, 4.0) not in fake.inputs
+
+
+# --- every stream sends through the one helper, and a removed device is sent nothing ---
+
+SSE_ROUTES = ["/v1/today/stream", "/v1/tasks/{task_id}/events", "/v1/chat/messages", "/v1/chat/messages/{message_id}/reply"]
+
+
+def test_every_streaming_route_sends_through_the_helper():
+    """A stream sends content only through ``streams.guarded`` (event streams) or ``streams.send_text`` (sockets), and each
+    socket also holds ``watch``. A route that sends in any other way fails here."""
+    import inspect
+
+    from june_server.routes import browser, call, chat, desk, today
+
+    source = lambda module: inspect.getsource(module)  # noqa: E731
+    for module in (today, desk, chat):
+        assert "guarded(" in source(module), module.__name__
+        assert "StreamingResponse(" not in source(module)  # the response is built by sse.response, around guarded()
+    for module in (call, browser):
+        text = source(module)
+        assert "send_text(" in text and "watch(" in text, module.__name__
+        assert ".send_text(" not in text.replace("await send_text(", "")  # no send of its own beside the helper
+
+
+@pytest.mark.parametrize("remove", REMOVALS)
+@pytest.mark.parametrize("path", SSE_ROUTES)
+def test_a_removed_device_is_sent_no_new_item(client, path, remove, monkeypatch):
+    """Items keep coming; the device is removed; at most the one item already on its way arrives, then the stream ends."""
+    import json as jsonlib
+    import time
+
+    sent = []
+
+    async def ticking(self, *args, **kwargs):
+        while True:
+            await asyncio.sleep(0.02)
+            sent.append(1)
+            yield ("delta" if path.startswith("/v1/chat") else "step", {"text": f"n{len(sent)}", "summary": f"n{len(sent)}"})
+
+    class Live:
+        events: list = []
+        follow = ticking
+
+    monkeypatch.setattr("june_server.threads.Reply.follow", ticking)
+    monkeypatch.setattr("june_server.threads.Chat.follow", lambda self, message_id: (Live(), []))
+    monkeypatch.setattr("june_server.tasks.TaskStore.follow", ticking)
+    monkeypatch.setattr("june_server.today.TodayCards.follow", ticking)
+    token, device_id = pair(client)
+    opened = ROUTES[path](client, token)
+    until(lambda: len(sent) >= 3 and opened.got)
+    remove(client, device_id, token)
+    sent_at_removal = len(sent)
+    began = time.monotonic()
+    assert opened.ended.wait(CALL_ENDS_WITHIN)
+    assert time.monotonic() - began < CALL_ENDS_WITHIN
+    numbers = [int(jsonlib.loads(line[6:]).get("text", "n0")[1:] or 0) for line in opened.got if line.startswith("data: ") and '"n' in line]
+    assert numbers and max(numbers) <= sent_at_removal + 1  # items did arrive, and nothing newer than the one already on its way

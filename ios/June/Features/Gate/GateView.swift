@@ -5,7 +5,7 @@ struct GateView: View {
     @Environment(GateStore.self) private var gate
 
     var body: some View {
-        Form {
+        SheetForm {
             if let current = gate.gate {
                 statusSection(current)
                 if let count = current.unsignedApprovers, count > 0 { unsignedSection(count) }

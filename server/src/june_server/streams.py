@@ -110,6 +110,16 @@ async def guarded(connection: HTTPConnection, stream: AsyncIterator[str], every:
             await stream.aclose()  # type: ignore[attr-defined]
 
 
+async def send_text(connection, text: str, *, apps_only: bool = True) -> bool:
+    """Send one text message on a socket if the device behind it is still paired, and say whether it was sent. The one way
+    a socket sends content: a device removed from another process (the terminal) hears nothing more from the moment the
+    server next looks, which is here, before each send. An event stream does the same inside ``guarded``."""
+    if not still_here(connection, apps_only=apps_only):
+        return False
+    await connection.send_text(text)
+    return True
+
+
 async def watch(
     connection: HTTPConnection, end: Callable[[], Awaitable[None]], *, apps_only: bool = False, every: float | None = None,
 ) -> asyncio.Task:

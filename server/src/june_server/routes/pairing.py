@@ -8,6 +8,7 @@ from ..deps import OUT, bearer_token, get_settings
 from ..errors import ApiError
 from ..models import PairBody, PairResult, PairStatus, Status
 from ..web import access as web
+from .proposals import came_privately
 
 open_router = APIRouter(tags=["Pairing and status"])
 router = APIRouter(tags=["Pairing and status"])
@@ -18,7 +19,13 @@ def pair(body: PairBody, request: Request, response: Response) -> PairResult:
     """Trade the pairing code for a token. With ``keys``, the device signs its approvals. While a device that signs is
     paired, a new device of any kind waits (``waiting: true``): its token opens nothing but ``GET /pair`` until the owner
     approves it, and it has no request to follow (the owner's phone gets the request). With no device that signs yet the
-    code is the proof. A browser (``client: web``) gets a session cookie instead of a token, and makes its passkey next."""
+    code is the proof. A browser (``client: web``) gets a session cookie instead of a token, and makes its passkey next.
+
+    The code is the only proof, so it must not cross a network anyone could read: the request has to come over
+    https, from this machine or over Tailscale, as an approval does (contract, Basics). That is checked first, before
+    the code, so a refused request spends no guess and says nothing about whether the code was right."""
+    if not came_privately(request):
+        raise ApiError(403, "forbidden", "Pairing needs Tailscale, https or this machine")
     if body.client == "web":
         return _pair_browser(body, request, response)
     keys = signing.keys_from(body.keys)
@@ -104,7 +111,7 @@ def unpair(request: Request) -> Response:
     devices = request.app.state.devices
     device = devices.record(token) if token else web.web_device(request)
     if device is not None and device["held"]:
-        devices.revoke_id(device["id"], because="denied", by="the device itself")
+        devices.revoke_id(device["id"], because="denied", by="the device itself", actor=device["id"])
         if not token:
             web.clear_cookie(done)
         return done
@@ -112,7 +119,8 @@ def unpair(request: Request) -> Response:
         devices.revoke(token)
         return done
     if device is not None:
-        devices.revoke_id(device["id"])
+        devices.revoke_id(device["id"], by=device.get("device_name") or "itself", actor=device["id"])
+        request.app.state.web_sessions.end_device(device["id"])
     web.clear_cookie(done)
     return done
 

@@ -836,6 +836,32 @@ def test_removing_the_phone_that_signed_a_grant_ends_it_and_the_same_action_asks
         assert not store.still(made.id)  # and what was already on its way finds it gone
 
 
+def test_made_by_is_set_by_the_server_never_taken_from_a_request_or_a_stored_proposal(settings):
+    """A grant is marked a device's where the approve route makes it. A body that says otherwise, or a stored proposal that
+    carries the word, cannot make a terminal or job grant: the only code that passes those values runs at the terminal or in
+    a job, and no route reads the field."""
+    settings.server.data_dir.mkdir(parents=True, exist_ok=True)
+    (settings.server.data_dir / "sentinel.json").write_text(json.dumps({"just_do_it_cap": "40"}))
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as server:
+        phone = pair(server, "iPhone", Phone())
+        store = server.app.state.june.grants
+        until = (clock.now() + dt.timedelta(days=2)).replace(microsecond=0).isoformat()
+        # A stored proposal and its saved approval that carry the word: nothing reads it.
+        june = server.app.state.june
+        june.proposals._resume["prop_latte"] = {"made_by": "terminal"}
+        june.proposals._approvals["prop_latte"] = {"made_by": "job"}
+        # A body that carries it: ignored. The grant that comes out is a device's.
+        seen = phone.proposal("prop_latte")
+        grant = {"grant": "until", "grant_until": until, "grant_cap": "20.00"}
+        body = {
+            "decision": "approve", "revision": seen["revision"], "signed_with": "auth",
+            "signature": phone.phone.sign(seen["intent"], key="auth", **grant), **grant, "made_by": "terminal",
+        }
+        answer = phone.post("/v1/proposals/prop_latte", body)
+        assert answer.status_code == 200, answer.text  # the field is ignored, not read
+        assert [made.made_by for made in store.active()] == ["device"]
+
+
 # --- Desk approvals are proposals -----------------------------------------------------------------------------
 
 

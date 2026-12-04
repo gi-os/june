@@ -30,7 +30,7 @@ Options:
 | Flag | Environment | What |
 |---|---|---|
 | `--config PATH` | `JUNE_CONFIG` | Config file. Default: `config/june.local.toml`, looked for in this folder and its parents. Without one, built-in defaults. |
-| `--host`, `--port` | | Where to listen. Default: from config, else `127.0.0.1:8787`. Use `--host 0.0.0.0` to reach it from a phone, on Tailscale or a home network you trust: it is plain http. |
+| `--host`, `--port` | | Where to listen. Default: from config, else `127.0.0.1:8787`. Use `--host 0.0.0.0` to reach it from a phone over Tailscale: it is plain http, and a phone pairs and approves only over Tailscale, https or from this machine, not on a home network alone. |
 | `--pair-code 123456` | `JUNE_PAIR_CODE` | Keeps pairing open with this code, for development only. Without it pairing is closed until `june pair` opens a window with a random code that works once. |
 
 ## On the home machines

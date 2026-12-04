@@ -890,7 +890,7 @@ class Sentinel:
         while window and window[0] <= now - per:
             window.popleft()
         if len(window) >= most:
-            return f"Too many {kind} actions ({most} in {_span_words(per)}). Try later."
+            return f"Too many {LIMIT_WORDS.get(kind, 'actions of that kind')} ({most} in {_span_words(per)}). Try later."
         window.append(now)
         return ""
 
@@ -1047,13 +1047,56 @@ class Sentinel:
         self.record(kind, target, "ok", ref=decision.id, approval=approval, spent=cost if KINDS.get(decision.kind, UNKNOWN).spends else None)
         return Guarded(decision, ran=True, value=value, approval=approval)
 
-    def admin(self, kind: str, target: str = "", detail: str = "", by: str = "owner") -> None:
-        """An ``admin`` line in the log: a grant made or ended, say. Never raises."""
+    def admin(self, kind: str, target: str = "", detail: str = "", by: str = "owner", device: str = "") -> None:
+        """An ``admin`` line in the log: a grant made or ended, a device added or removed, say. ``device`` is the id of
+        the device that did it, when one did (``by`` is only the name it was given). Never raises."""
         entry: dict[str, Any] = {"ev": "admin", "kind": clean_text(kind, 40), "by": clean_text(by, 60)}
+        if device:
+            entry["device"] = clean_text(device, 60)
         if target:
             entry["target"] = clean_target(target)
         if detail:
             entry["detail"] = clean_text(detail, MOST_DETAIL)
+        with self._lock:
+            try:
+                self._append(entry)
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
+
+    def approval(
+        self, kind: str, target: str, result: str, *, proposal: str, device: str = "", by: str = "", signed_with: str = "",
+    ) -> None:
+        """An ``approval`` line: you said yes or no to a proposal (``result`` is ``approved`` or ``denied``), on which
+        device (its id, and the name you gave it) and with which key (``tap``, ``auth`` or ``none``). Written when the
+        answer is taken, before what was approved starts. Never raises: the action that follows writes its own line first,
+        and does not run when the log can't be written."""
+        entry: dict[str, Any] = {"ev": "approval", "kind": kind_name(kind), "target": clean_target(target), "result": clean_text(result, 20)}
+        entry["approval"] = clean_text(proposal, 60)
+        if device:
+            entry["device"] = clean_text(device, 60)
+        if by:
+            entry["by"] = clean_text(by, 60)
+        if signed_with:
+            entry["signed_with"] = clean_text(signed_with, 20)
+        with self._lock:
+            try:
+                self._append(entry)
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
+
+    def refused(self, kind: str, target: str, reason: str, *, rule: str, detail: str = "", source: str = "", trigger: str = "you") -> None:
+        """A ``check`` line for something turned away before the policy was asked (a request out of a room to a private
+        address): verdict ``deny``, with the ``rule`` and the ``reason``. It counts against no limit. Never raises."""
+        entry: dict[str, Any] = {
+            "ev": "check", "kind": kind_name(kind), "target": clean_target(target), "verdict": "deny", "rule": clean_text(rule, 20),
+            "reason": clean_text(reason, 200),
+        }
+        if detail:
+            entry["detail"] = clean_text(detail, MOST_DETAIL)
+        if source:
+            entry["source"] = clean_text(source, 60)
+        if trigger and trigger != "you":
+            entry["trigger"] = clean_text(trigger, 20)
         with self._lock:
             try:
                 self._append(entry)
@@ -1291,6 +1334,23 @@ def read_tail(path: Path, count: int = 50) -> list[dict[str, Any]]:
         except ValueError:
             continue
     return out[-count:]
+
+
+# What a kind's limit counts, in the words June may pass on to the owner (never the kind's own name: browser.checkout).
+LIMIT_WORDS = {
+    "command.run": "commands", "command.workspace": "commands that change the workspace", "file.write": "file writes",
+    "skill.write": "skill changes", "memory.write": "notes in memory", "pinned.write": "changes to your profile",
+    "job.create": "new jobs", "job.change": "job changes", "job.cancel": "job cancellations", "draft.write": "drafts",
+    "reminders.add": "reminders added", "reminders.done": "reminders ticked off", "reminder.write": "reminders",
+    "push.send": "notifications", "model.background": "background model calls", "net.fetch": "web requests",
+    "browser.navigate": "pages opened", "browser.click": "clicks", "browser.search": "searches", "browser.type": "texts typed",
+    "browser.submit": "forms sent", "browser.download": "downloads", "browser.signin": "sign-ins", "browser.checkout": "purchases",
+    "purchase": "purchases", "payment": "payments", "research.run": "research runs", "mail.send": "emails sent",
+    "message.send": "messages sent", "calendar.write": "calendar changes", "mail.file": "mails filed", "mail.draft": "mail drafts",
+    "app.write": "app changes", "app.remove": "app removals", "app.suggest": "app suggestions", "mcp.call": "tool calls",
+    "mcp.trusted": "tool calls", "mcp.signin": "connector sign-ins", "secret.read": "secrets read", "app.change": "changes by apps",
+    "app.spend": "app purchases", "app.install": "app installs", "app.link": "app links",
+}  # fmt: skip
 
 
 def _span_words(seconds: int) -> str:

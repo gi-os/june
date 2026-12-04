@@ -135,7 +135,9 @@ struct ChatView: View {
                                         queuedPosition: store.queuedPositions[message.id],
                                         queued: store.queuedInfo(for: message),
                                         failed: store.failedMessageIDs.contains(message.id),
+                                        cutOff: store.cutOffAnswers[message.id] != nil,
                                         onRetry: { store.retry(message.id) },
+                                        onRetryCutOff: { store.retryCutOff(message.id) },
                                         onOpenImage: { viewing = $0 })
                                 .id(message.id)
                         }
@@ -357,7 +359,10 @@ private struct MessageView: View {
     /// This message of yours waits its turn: where, and what to do about it.
     var queued: QueuedInfo?
     var failed = false
+    /// June's answer stopped short (the server stopped in the middle of it).
+    var cutOff = false
     var onRetry: () -> Void = {}
+    var onRetryCutOff: () -> Void = {}
     var onOpenImage: (ImageRef) -> Void = { _ in }
 
     /// A message the server knows by its own id (not one still being sent) can start a thread.
@@ -463,12 +468,37 @@ private struct MessageView: View {
                         .accessibilityHint("Cancels this message before June starts on it")
                         .accessibilityIdentifier("takeBack")
                 }
+                if let why = store.answerFailures[message.id] {
+                    if !message.text.isEmpty { Text(message.text).serif(19, relativeTo: .body).foregroundStyle(Color.ink) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("Could not answer.", systemImage: "exclamationmark.circle").font(.caption.weight(.semibold))
+                        if !why.isEmpty { Text(verbatim: why).font(.caption) }
+                    }
+                    .foregroundStyle(Color(hex: 0x8A3F24))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("June could not answer. \(why)")
+                    .accessibilityIdentifier("couldNotAnswer")
+                } else {
                 Text(message.text.isEmpty ? (queuedPosition.map(QueueText.line(position:)) ?? "…") : message.text)
                     .serif(19, relativeTo: .body)
                     .foregroundStyle(message.text.isEmpty && queuedPosition != nil ? Color.ink3 : Color.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(message.text.isEmpty && queuedPosition != nil
                                         ? QueueText.line(position: queuedPosition ?? 1) : "June: \(message.text)")
+                if cutOff {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                        Text("This answer was cut off.")
+                        Button("Try again", action: onRetryCutOff)
+                            .fontWeight(.semibold)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("retryCutOff")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color(hex: 0x8A3F24))
+                    .accessibilityIdentifier("cutOffNote")
+                }
+                }
                 imageGrid(alignment: .leading)
                 MessageExtras(message: message)
                 ForEach(message.memory, id: \.self) { ref in

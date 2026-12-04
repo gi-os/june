@@ -77,7 +77,10 @@ def devices_command(argv: list[str], tools: Tools) -> int:
             say("Say which one: june devices approve <id>. The ids are in june devices.")
             return 2
         try:
-            approved = devices.approve_here(args.device, "the terminal")
+            from .sentinel import Sentinel  # late: only a change to a device writes to the log
+
+            devices.note = Sentinel(folder, repair=False).admin  # the gate's log, as the server writes it
+            approved = devices.approve_here(args.device, "terminal")
         except ApiError as problem:
             say(problem.message)
             return 1
@@ -90,10 +93,13 @@ def devices_command(argv: list[str], tools: Tools) -> int:
         if not args.device:
             say("Say which one: june devices revoke <id>. The ids are in june devices.")
             return 2
+        from .sentinel import Sentinel  # late: only a removal writes to the log
+
+        devices.note = Sentinel(folder, repair=False).admin  # the gate's log, as the server writes it
         try:
-            removed = devices.revoke_id(args.device, by="the terminal")
+            removed = devices.revoke_id(args.device, by="terminal")
         except RemovalNotSaved:  # a full disk: nothing was written, so it is still paired
-            say(f"Could not remove {args.device}: the change could not be saved. It is still paired. Free some space and run this again.")
+            say(f"Could not remove {args.device}: the change could not be saved, so nothing was removed and it is still paired. Free some space and run this again.")
             return 1
         if removed is None:
             say(f"There is no paired device {args.device}. See june devices.")

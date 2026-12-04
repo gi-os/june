@@ -5,7 +5,7 @@ struct JobsView: View {
     @Environment(JobsStore.self) private var jobs
 
     var body: some View {
-        List {
+        SheetList {
             if jobs.jobs.isEmpty, !jobs.isLoading {
                 Text("No jobs yet. Ask June in chat to remind you of something, or to do it on a schedule.").foregroundStyle(Color.ink3)
             }
@@ -56,7 +56,7 @@ struct JobDetailView: View {
     private var job: Job? { jobs.jobs.first { $0.id == jobID } }
 
     var body: some View {
-        Form {
+        SheetForm {
             if let job {
                 Section {
                     LabeledContent("Runs", value: job.when)

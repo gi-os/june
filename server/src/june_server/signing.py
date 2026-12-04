@@ -393,12 +393,17 @@ def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
     devices.wait_on(device_id, added_id)  # before the request is kept, so a look in between never sees it unclaimed
 
     async def let_in() -> tuple[bool, str]:
-        if not devices.let_in(device_id, keys, _who(proposals.get(added_id).approved_by)):  # the keys you saw, or none: never ones added after
+        who = proposals.get(added_id).approved_by  # the device that said yes, for the gate's log
+        said_yes = {
+            "by": (who.name if who else "") or "", "actor": (who.device_id if who else "") or "",
+            "signed_with": (who.signed_with if who else "") or "",
+        }
+        if not devices.let_in(device_id, keys, **said_yes):  # the keys you saw, or none: never ones added after
             return False, "That device isn't paired any more, its keys changed, or its hour ran out. It has to pair again."
         return True, "The device can be used now."
 
     def turn_away() -> None:
-        devices.revoke_id(device_id, because="denied")  # only on your no; if its keys changed before it ran, it stays, to be asked again
+        devices.revoke_id(device_id, because="denied", by="a no on its card")  # only on your no; if its keys changed before it ran, it stays, to be asked again
 
     return proposals.add(
         proposal, action=let_in, on_deny=turn_away,
@@ -408,17 +413,11 @@ def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
     )
 
 
-def _who(approved) -> str:
-    """Who approved, for the gate's log: the device and the key it signed with (or the device alone, for an unsigned approval)."""
-    if approved is None or not approved.name:
-        return ""
-    return f"{approved.name} ({approved.signed_with} key)" if approved.signed_with != "none" else approved.name
-
-
 def device_event(sentinel, event: str, record: dict, by: str = "") -> None:
     """A line in the gate's log for a device that waits: it paired and waits (``waiting``), the owner approved it
     (``approved``, by which device and key, or at the terminal), turned it down (``denied``) or its hour ran out
     (``expired``). Only plain facts and the device's id: never the name as sent. Never raises."""
+    by = "the terminal" if by == "terminal" else by  # the other log lines name it ``terminal``; the owner reads it in words
     web = record.get("client") == "web"
     what = f"{'browser' if web else 'app'}, {record.get('scope') or 'app'}, reached June by {record.get('reached') or 'an unknown way'}"
     words = {
