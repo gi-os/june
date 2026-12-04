@@ -153,6 +153,7 @@ struct NewTaskSheet: View {
             }
             .navigationTitle("New task")
             .navigationBarTitleDisplayMode(.inline)
+            .sheetGround()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() }.frame(minHeight: 44) }
                 ToolbarItem(placement: .topBarTrailing) {

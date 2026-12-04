@@ -25,6 +25,7 @@ struct JobsView: View {
         }
         .navigationTitle("Jobs")
         .navigationBarTitleDisplayMode(.inline)
+        .sheetGround()
         .task { await jobs.load() }
         .refreshable { await jobs.load() }
     }
@@ -105,6 +106,7 @@ struct JobDetailView: View {
         }
         .navigationTitle(job?.title ?? "Job")
         .navigationBarTitleDisplayMode(.inline)
+        .sheetGround()
         .task { if let job { await jobs.loadRuns(job) } }
         // A run that was started is followed until it is over (cancelled when this screen goes).
         .task(id: job?.running) { if job?.running == true { await jobs.followRun(id: jobID) } }

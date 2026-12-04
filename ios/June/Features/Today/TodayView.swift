@@ -88,12 +88,13 @@ struct TodayView: View {
                 .shadow(color: Color(hex: 0x0A0E16, opacity: 0.35), radius: 6, y: 1)
                 .accessibilityAddTraits(.isHeader)
             if let today = store.today {
-                Text("\(DayKey.long(live.date.isEmpty ? today.date : live.date)) · \(live.summary.isEmpty ? today.summary : live.summary)")
+                SegmentedLine(LineText.parts("\(DayKey.long(live.date.isEmpty ? today.date : live.date)) · \(live.summary.isEmpty ? today.summary : live.summary)",
+                                             keepNumbersWithNouns: true))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Color.cream)
                     .shadow(color: Color(hex: 0x0A0E16, opacity: 0.5), radius: 3, y: 1)
                     .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Color(hex: 0x121620, opacity: 0.5), in: Capsule())
+                    .background(Color(hex: 0x121620, opacity: 0.5), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .padding(.leading, -8)
             } else if let error = store.errorMessage {
                 Text(error).font(.subheadline.weight(.medium)).foregroundStyle(Color.cream)

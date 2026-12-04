@@ -58,6 +58,7 @@ struct AutonomyView: View {
         }
         .navigationTitle("On her own")
         .navigationBarTitleDisplayMode(.inline)
+        .sheetGround()
         .task { await gate.loadAutonomy() }
         .refreshable { await gate.loadAutonomy() }
     }
@@ -65,13 +66,18 @@ struct AutonomyView: View {
 
 private struct AutonomyRow: View {
     @Environment(GateStore.self) private var gate
+    @Environment(\.dynamicTypeSize) private var typeSize
     let group: AutonomyGroup
 
     var body: some View {
-        // A Dynamic Type size that doesn't fit the label and menu side by side puts them on two lines.
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline) { labels; Spacer(minLength: 12); picker }
-            VStack(alignment: .leading, spacing: 6) { labels; picker }
+        // The menu stays on the right for every row and a long description wraps beside it. Only at the large text sizes,
+        // where there is no room beside it, are they on two lines.
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) { labels; picker }
+            } else {
+                HStack(alignment: .firstTextBaseline) { labels; Spacer(minLength: 12); picker.fixedSize() }
+            }
         }
         .frame(minHeight: 44)
         .accessibilityElement(children: .contain)
@@ -85,6 +91,7 @@ private struct AutonomyRow: View {
                 Text(detail).font(.footnote).foregroundStyle(Color.ink3)
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var picker: some View {

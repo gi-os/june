@@ -19,6 +19,7 @@ struct DevicesView: View {
         }
         .navigationTitle("Devices")
         .navigationBarTitleDisplayMode(.inline)
+        .sheetGround()
         .task { await gate.loadDevices() }
         .refreshable { await gate.loadDevices() }
         .confirmationDialog(asking.map { "Unpair \(DeviceText.name($0))?" } ?? "", isPresented: Binding(

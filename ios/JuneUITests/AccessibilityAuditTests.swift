@@ -387,7 +387,7 @@ final class AccessibilityAuditTests: XCTestCase {
     @MainActor
     func testBudgetApp() throws {
         let app = launch(["-JuneTab", "map", "-JuneApp", "app_budget"])
-        let last = app.buttons["Clear Expenses"].firstMatch
+        let last = app.buttons["Clear expenses"].firstMatch
         XCTAssertTrue(app.descendants(matching: .any)["stat-Spent"].waitForExistence(timeout: 15))
         expandSheet(app)
         ignoresHiddenScreen = true

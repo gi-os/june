@@ -37,6 +37,7 @@ struct ThreadsListView: View {
             }
             .navigationTitle("Threads")
             .navigationBarTitleDisplayMode(.inline)
+            .sheetGround()
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { await threads.load() }
         }

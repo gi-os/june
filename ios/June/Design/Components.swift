@@ -199,3 +199,29 @@ extension View {
         modifier(HalfSheetDetents())
     }
 }
+
+/// A line of short parts joined by " · ". It never breaks inside a part, and never leaves a dot at the end or the start of a
+/// line: when the parts do not fit on one line, each gets its own line and the dots go. Give it the font and the color.
+struct SegmentedLine: View {
+    let parts: [String]
+
+    init(_ parts: [String]) { self.parts = parts }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(parts.joined(separator: " · ")).fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(parts.enumerated()), id: \.offset) { Text($0.element) }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension View {
+    /// The ground of a sheet's list or form: paper, as on every other page, with the rows white on it, whatever the system
+    /// draws behind a list (its grey, or the glass of the sheet).
+    func sheetGround() -> some View {
+        scrollContentBackground(.hidden).background(Color.paper.ignoresSafeArea())
+    }
+}

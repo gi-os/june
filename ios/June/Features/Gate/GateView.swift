@@ -27,6 +27,7 @@ struct GateView: View {
         }
         .navigationTitle("June's gate")
         .navigationBarTitleDisplayMode(.inline)
+        .sheetGround()
         .task { await gate.load() }
         .refreshable { await gate.load() }
     }

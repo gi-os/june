@@ -33,6 +33,7 @@ struct PinnedView: View {
         }
         .navigationTitle("Profile and instructions")
         .navigationBarTitleDisplayMode(.inline)
+        .sheetGround()
         .task {
             await pinned.load()
             fill()

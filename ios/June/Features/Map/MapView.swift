@@ -130,30 +130,34 @@ struct MapView: View {
         searchRoute = SearchRoute(query: q)
     }
 
+    private var summaryLine: String {
+        shownMode == .map
+            ? PlacesText.summary(places.places.count, tooFar: placesTooFar)
+            : store.boardsLoaded && boards.isEmpty ? "Nothing on the map yet. Boards and places appear as June learns your life."
+            : "Everything · \(CountText.count(boards.count, "board")) · \(CountText.count(boards.reduce(0) { $0 + $1.count }, "page"))"
+    }
+
     private var header: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
                 Text("Map").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
-                Text(shownMode == .map
-                     ? PlacesText.summary(places.places.count, tooFar: placesTooFar)
-                     : store.boardsLoaded && boards.isEmpty ? "Nothing on the map yet. Boards and places appear as June learns your life."
-                     : "Everything · \(CountText.count(boards.count, "board")) · \(CountText.count(boards.reduce(0) { $0 + $1.count }, "page"))")
-                    .font(.footnote).foregroundStyle(Color.ink3)
-                if places.available != true, let message = places.errorMessage {
-                    HStack(spacing: 8) {
-                        Text(message).font(.footnote).foregroundStyle(Color.ink3)
-                        Button("Try again") { Task { await places.load() } }.font(.footnote)
+                Spacer()
+                if places.hasMap {
+                    Picker("View", selection: Binding(get: { shownMode }, set: { places.choose($0) })) {
+                        ForEach(MapMode.allCases) { Text($0.rawValue).tag($0) }
                     }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 170)
+                    .padding(.top, 4)
                 }
             }
-            Spacer()
-            if places.hasMap {
-                Picker("View", selection: Binding(get: { shownMode }, set: { places.choose($0) })) {
-                    ForEach(MapMode.allCases) { Text($0.rawValue).tag($0) }
+            // Under the switch rather than beside it, so the line has the whole width and breaks only between its parts.
+            SegmentedLine(LineText.parts(summaryLine)).font(.footnote).foregroundStyle(Color.ink3)
+            if places.available != true, let message = places.errorMessage {
+                HStack(spacing: 8) {
+                    Text(message).font(.footnote).foregroundStyle(Color.ink3)
+                    Button("Try again") { Task { await places.load() } }.font(.footnote)
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 170)
-                .padding(.top, 4)
             }
         }
         .padding(.horizontal, 20)
