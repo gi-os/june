@@ -25,6 +25,7 @@ from . import clock
 from .activity import RECAP_AT
 from .importer import PLACED
 from .places import MOST_PLACES, observe
+from .redact_text import redact_all
 from .voice import check
 from .notes_service import meeting_id
 from .models import (
@@ -301,7 +302,8 @@ class Life:
             pebble="sage",
             title=sentence,
             actions=[Action(id="act_activity", label="See", kind="link", target="june://activity")],
-            sources=[SourceRef(kind="activity", id=item["id"], title=item["title"][:80], at=dt.datetime.fromisoformat(item["at"])) for item in done[:5]],
+            # A source is text handed on (a thread opened from the card carries it), so it is masked like every such text.
+            sources=[SourceRef(kind="activity", id=item["id"], title=redact_all(item["title"])[:80], at=dt.datetime.fromisoformat(item["at"])) for item in done[:5]],
         )
 
     def waiting_card(self, proposal: Proposal) -> Card:

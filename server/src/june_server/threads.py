@@ -51,6 +51,7 @@ from .brain import SCHEDULED, SOURCE_CATEGORY, ModelError
 from .errors import ApiError, not_found
 from .models import Card, ImageRef, Message, Proposal, Queue, QueueItem, Steer, Thread, ThreadFrom, ThreadLink, dump, iso
 from .privacy import Route
+from .redact_text import redact_all
 from .memory.personal import stays_personal
 
 if TYPE_CHECKING:
@@ -398,7 +399,7 @@ class Chat:
         if record is None:
             return []
         if not withheld:
-            return list(record.seed)
+            return [_masked(message) for message in record.seed] if record.card else list(record.seed)  # a card's, also one saved before
         if record.card:
             card = record.seed[0] if record.seed else None
             return [
@@ -516,16 +517,17 @@ class Chat:
 
     @staticmethod
     def _card_message(card: Card) -> Message:
-        """The card, as June has it in view: what she showed on Today, said by her."""
+        """The card, as June has it in view: what she showed on Today, said by her. Masked (``_masked``), since it goes to
+        the model with the owner's next message."""
         lines = [f"(The Today card they're asking about. {card.tag}: {card.title})"]
         if card.body:
             lines.append(card.body)
         if card.sources:
             lines.append("From: " + "; ".join(source.title for source in card.sources[:8]))
-        return Message(
+        return _masked(Message(
             id=f"card_{card.id}", role="june", text="\n".join(lines), created_at=card.created_at,
             memory=[], tools=[], skills=[], model="",
-        )
+        ))
 
     def _link_card(self, card_id: str, thread_id: str) -> None:
         """Tell the app the card now has a thread (a live card is sent again on Today's stream)."""
@@ -997,6 +999,12 @@ def _short(text: str, most: int) -> str:
 
 
 PLAIN_TITLE = "About: a message"
+
+
+def _masked(message: Message) -> Message:
+    """A card's seed as it is kept and handed to the model: masked line by line with the rules every text handed on uses
+    (``redact_all``)."""
+    return message.model_copy(update={"text": "\n".join(redact_all(line) for line in message.text.split("\n"))})
 
 
 def _title(text: str) -> str:
