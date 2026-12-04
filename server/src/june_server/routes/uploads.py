@@ -7,6 +7,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..deps import OUT
 from ..models import ImageRef
+from ..streams import ClientGone, DeviceGone, body
 from ..uploads import CONTENT_TYPES, MAX_BYTES, invalid
 
 router = APIRouter(tags=["Images"])
@@ -21,7 +22,7 @@ _TOO_BIG = "Images can be up to 15 MB"
     openapi_extra={"requestBody": {"required": True, "content": _IMAGE_BODY}},
     **OUT,
 )
-async def upload(request: Request) -> ImageRef:
+async def upload(request: Request) -> ImageRef | Response:
     declared = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if declared not in CONTENT_TYPES:
         raise invalid("Send the image bytes with Content-Type image/jpeg, image/png or image/heic")
@@ -29,10 +30,16 @@ async def upload(request: Request) -> ImageRef:
     if length.isdigit() and int(length) > MAX_BYTES:
         raise invalid(_TOO_BIG)
     received = bytearray()
-    async for chunk in request.stream():
-        received += chunk
-        if len(received) > MAX_BYTES:
-            raise invalid(_TOO_BIG)
+    try:
+        async for chunk in body(request):
+            received += chunk
+            if len(received) > MAX_BYTES:
+                raise invalid(_TOO_BIG)
+    except DeviceGone:  # the phone was removed while it sent: nothing is kept, and What June Did says so
+        request.app.state.june.activity.record("removed", "An upload from a removed device was dropped")
+        raise
+    except ClientGone:
+        return Response(status_code=499)
     if not received:
         raise invalid("The upload is empty")
     # Reading the image takes a moment; keep it off the event loop.

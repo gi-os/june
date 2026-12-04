@@ -21,7 +21,7 @@ from ..brain import tidy
 from ..importer import clean, clean_fact
 from ..memory.pagefile import KINDS
 from ..memory.personal import PLAIN_EVENT, RULE, left_out, plain_title, stays_personal
-from .redact import redact
+from .redact import redact, redact_all
 
 MOST_FACTS = 6
 # From someone the owner has never written to, a thread leaves at most this many facts waiting for the owner.
@@ -107,8 +107,8 @@ def transcript(title: str, source: str, lines: list[dict], owner: str, known: di
 
 
 def scrub(text: str) -> str:
-    """Words for the model without codes, sign-in links or long numbers (cards, accounts)."""
-    return _LONG_NUMBER.sub("[number]", redact(text))
+    """Words for the model without codes, sign-in links or long numbers (cards, accounts): the same redactor as a chat read."""
+    return _LONG_NUMBER.sub("[number]", redact_all(text))
 
 
 def _clean_of_secrets(text: str) -> bool:
