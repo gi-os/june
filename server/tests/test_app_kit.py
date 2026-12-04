@@ -103,7 +103,9 @@ def test_install_hands_the_package_to_the_running_june_as_an_outside_app(tmp_pat
 
 def test_without_a_workroom_nothing_runs_here_unless_asked(tmp_path):
     kit.run(["new", str(tmp_path / "tip-jar")], say=lambda line: None)
-    code, text = said_by(["check", str(tmp_path / "tip-jar")])
+    code, text = said_by(["check", str(tmp_path / "tip-jar")])  # not a problem with the package: see test_app_install_answer.py
+    assert code == 0 and text.splitlines()[0].startswith("No workroom on this machine") and "--run-here" in text.splitlines()[0]
+    code, text = said_by(["run", str(tmp_path / "tip-jar"), "view"])  # asked to run it: that is an error
     assert code == 1 and "Not run: there is no workroom here. Pass --run-here" in text
     code, text = said_by(["check", str(tmp_path / "tip-jar"), "--run-here"])
     assert code == 0 and "Not fenced" in text
