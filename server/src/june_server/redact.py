@@ -321,7 +321,7 @@ _PASSWORD = re.compile(
 # manager", "password from the app") is left alone; anything else after the word is masked, and so is any token with a digit or a
 # symbol in it: a question can't be told apart by shape alone, and this would rather mask too much than too little.
 _A_MASK = re.compile(r"\[[a-z -]{3,30} removed\]")  # a mask already there: its own word "password" is not a password
-_PASSWORD_BARE = re.compile(rf"(?i)(?<!\[)\b(?:password|passwd|pwd|passphrase)s?\b[ \t]+([^\s\"'`<>]{{3,}})")
+_PASSWORD_BARE = re.compile(rf"(?i)(?<![\[(])\b(?:password|passwd|pwd|passphrase)s?\b[ \t]+([^\s\"'`<>]{{3,}})")
 _ABOUT_PASSWORDS = frozenset(
     """
     a about above across after again against all also always am an and any are as at back based be because been before being both box but by

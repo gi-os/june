@@ -165,7 +165,8 @@ def test_plan_counts_and_prints_no_words_and_apply_rewrites_after_a_copy(tmp_pat
     assert not nothing_private(history(store))
     done: list[str] = []
     assert sourcelabels.run(["--data-dir", str(data), "apply", "--yes"], say=done.append) == 0
-    assert nothing_private(history(store)) and sourcelabels.plan(store.root) == {"commits": 0, "labels": 0, "now": 0}
+    after = sourcelabels.plan(store.root)
+    assert nothing_private(history(store)) and (after["commits"], after["labels"], after["now"]) == (0, 0, 0)
     copies = list((data / "mine").glob("wiki.copy-*"))
     assert len(copies) == 1
     assert not nothing_private(history(WikiStore(copies[0])))  # the copy has the old history: the owner decides when it goes
