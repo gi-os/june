@@ -294,9 +294,9 @@ class JuneServer:
     def pair(self, name: str = "iPhone", *, signs: bool = True, scope: str | None = None, code: str | None = None, let_in: bool = True):
         """Pair a device: open the window, send the code (and, for a phone that signs, its two keys), keep the token.
 
-        Once a phone that signs is paired, a new device of any kind waits for its owner's OK and opens nothing until it
-        has it (contract: Waiting for approval, a ``device.add`` card on the phones that sign). ``let_in`` has a phone that
-        is already paired approve it, as the owner would; pass ``False`` to see the device while it waits."""
+        Once a phone that signs is paired, a new app device waits to be let in (contract 0.10: a ``device.add`` card
+        on the phones that sign). ``let_in`` has the first phone approve it, as the owner would; pass ``False`` to see
+        the device while it waits."""
         from .client import Device, Phone
 
         phone = Phone() if signs else None
@@ -308,27 +308,16 @@ class JuneServer:
         answer = httpx.post(f"{self.base}/v1/pair", json=body, timeout=30.0)
         assert answer.status_code == 200, answer.text
         device = Device(self, answer.json(), phone, name)
-        if let_in and device.paired.get("waiting"):
-            self.let_in(device)
+        if let_in and scope in (None, "app") and device.paired.get("proposal_id"):
+            answer = None
+            for earlier in self.phones:  # the first may have been unpaired since: the next one lets it in
+                answer = earlier.approve(device.paired["proposal_id"])
+                if answer.status_code == 200:
+                    break
+            assert answer is not None and answer.status_code == 200, answer.text if answer is not None else "no phone here can let it in"
         if phone is not None and scope in (None, "app"):
             self.phones.append(device)
         return device
-
-    def let_in(self, device) -> None:
-        """The owner's OK for a device that waits: a phone that is paired and signs finds the request in its list of devices
-        (the device itself is given none), approves it with its key, and waits for the approval to run."""
-        answer = None
-        for earlier in self.phones:  # the first may have been unpaired since: the next one lets it in
-            listed = earlier.get("/devices")
-            asked = next((item.get("proposal_id") for item in (listed.json() if listed.status_code == 200 else []) if item["id"] == device.id), None)
-            if not asked:
-                continue
-            answer = earlier.approve(asked)
-            if answer.status_code == 200:
-                done = earlier.finished(asked)
-                assert done["status"] == "done", done
-                return
-        raise AssertionError(answer.text if answer is not None else "no phone here can let it in")
 
     def pairing_terminal(self) -> PairingTerminal:
         """``june pair`` running in a terminal: it shows the code and waits for a phone."""
