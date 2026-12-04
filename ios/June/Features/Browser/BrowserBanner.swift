@@ -15,6 +15,44 @@ struct BrowserHandoff: Equatable, Sendable {
     var note: String?
 }
 
+extension BrowserHelp {
+    /// What June asks, worded from why and where: "shop.example is checking for a person". The site is the server's, so
+    /// it goes through `BrowserBanner.asciiHost` like every site on the screen: one that is not ASCII is left out.
+    var request: String {
+        let site = BrowserBanner.asciiHost(self.site)
+        return switch reason {
+        case .personCheck: site.map { "\($0) is checking for a person" } ?? "A page is checking for a person"
+        case .oneTimeCode: site.map { "\($0) wants a code" } ?? "A page wants a code"
+        case .signIn: site.map { "Finish signing in to \($0)" } ?? "Finish signing in"
+        case .payment: site.map { "Pay on \($0)" } ?? "Pay on this page"
+        case .other: site.map { "June needs you on \($0)" } ?? "June needs you in the browser"
+        }
+    }
+}
+
+/// Whose page it is, as the server says it (new in 0.13): the registered domain, and under it the full host. An older
+/// server says neither, and the host is read from the page's address.
+struct BrowserPlace: Equatable, Sendable {
+    var site: String?
+    var host: String
+
+    /// The first line: the registered domain, or the host when the server didn't say it.
+    var headline: String { site ?? host }
+    /// The second line: the full host, when it says more than the first.
+    var detail: String? {
+        guard let site, site != host else { return nil }
+        return host
+    }
+
+    /// From what the server said about the page, or else from the page's own address. Nil when there is no page. What
+    /// the server said goes through `BrowserBanner.asciiHost`: a name that is not ASCII is not shown, and the host of
+    /// the address (which is in ASCII) takes its place.
+    static func make(site: String?, host: String?, url: String) -> BrowserPlace? {
+        guard let host = BrowserBanner.asciiHost(host) ?? BrowserBanner.host(of: url) else { return nil }
+        return BrowserPlace(site: BrowserBanner.asciiHost(site), host: host)
+    }
+}
+
 /// What the banner above the page says and offers. Plain values, so every state can be tested without a screen.
 struct BrowserBanner: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
@@ -33,9 +71,46 @@ struct BrowserBanner: Equatable, Sendable {
     var takesBackIn: Int?
     /// True when June asked for you, so the button says what it does for her.
     var asked: Bool
-    /// Whose page it is: the host of the address the browser is on now. It is shown the whole time you have the
-    /// browser, because a page that looks like a check is the easiest way to get you to type into it.
-    var site: String? = nil
+    /// Whose page it is, where the browser is now. It is shown the whole time you have the browser, because a page that
+    /// looks like a check is the easiest way to get you to type into it.
+    var place: BrowserPlace? = nil
+    /// What the server said about the request (new in 0.13), while she waits for you and while you have the browser.
+    var help: BrowserHelp? = nil
+
+    /// The words that say what she needs: the request, worded from why and where, when the server said it; her note
+    /// when it didn't (an older server).
+    var message: String? {
+        if let help { return help.request }
+        guard let note, !note.isEmpty else { return nil }
+        return note
+    }
+
+    /// Her own words as well, when they say more than the request does.
+    var detail: String? {
+        guard let help, let note, !note.isEmpty, note != help.request else { return nil }
+        return note
+    }
+
+    /// A line of warning where one is due: a password or a card field is on a page that is checking for a person.
+    var caution: String? {
+        guard kind != .carryingOn else { return nil }
+        return Self.caution(for: help)
+    }
+
+    static func caution(for help: BrowserHelp?) -> String? {
+        guard let help, help.reason == .personCheck, let warning = help.warning else { return nil }
+        switch warning {
+        case .passwordField: return "A person check never needs your password."
+        case .cardField: return "A person check never needs your card."
+        case .other: return "A person check never needs a password or a card."
+        }
+    }
+
+    /// "The check looks done": the server sees the check is gone, so the browser can go back to her at once.
+    var doneLine: String? {
+        guard kind != .carryingOn, let help, help.done == true else { return nil }
+        return help.reason == .personCheck ? "The check looks done" : "Looks done"
+    }
 
     /// How long "June is carrying on" stays after you hand the browser back.
     static let carryingOnFor: TimeInterval = 6
@@ -89,23 +164,25 @@ struct BrowserBanner: Equatable, Sendable {
     /// - `handoff`: what she asked, while it lasts: from her asking until she has the browser again.
     /// - `handedBackAt`: when you gave it back, for the line that says she goes on.
     /// - `lastInput`: your last tap, scroll or key while you have it, which the server's idle time counts from.
-    /// - `site`: the host of the page the browser is on.
-    static func make(state: BrowserState, handoff: BrowserHandoff?, handedBackAt: Date?, lastInput: Date?, now: Date,
-                     site: String? = nil, idleLimit: TimeInterval = BrowserIdle.limit,
+    /// - `place`: whose page the browser is on now.
+    /// - `help`: what the server said June asked (why, and of which site), from a server that says it.
+    static func make(state: BrowserState, handoff: BrowserHandoff?, help: BrowserHelp? = nil, handedBackAt: Date?,
+                     lastInput: Date?, now: Date, place: BrowserPlace? = nil, idleLimit: TimeInterval = BrowserIdle.limit,
                      warning: TimeInterval = BrowserIdle.warning) -> BrowserBanner? {
         if let handedBackAt, now.timeIntervalSince(handedBackAt) < carryingOnFor {
             return BrowserBanner(kind: .carryingOn, note: nil, takesBackIn: nil, asked: false)
         }
         switch state {
         case .needsYou:
-            return BrowserBanner(kind: .needsYou, note: handoff?.note, takesBackIn: nil, asked: true, site: site)
+            return BrowserBanner(kind: .needsYou, note: handoff?.note, takesBackIn: nil, asked: true, place: place, help: help)
         case .yours:
             var left: Int?
             if let lastInput {
                 let idle = now.timeIntervalSince(lastInput)
                 if idle >= idleLimit - warning { left = max(0, Int((idleLimit - idle).rounded(.up))) }
             }
-            return BrowserBanner(kind: .yours, note: handoff?.note, takesBackIn: left, asked: handoff != nil, site: site)
+            return BrowserBanner(kind: .yours, note: handoff?.note, takesBackIn: left, asked: handoff != nil || help != nil,
+                                 place: place, help: help)
         case .idle, .working:
             return nil
         }

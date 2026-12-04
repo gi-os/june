@@ -4,7 +4,8 @@ import UIKit
 /// server: June stopped on it, you tick the box, and the button gives the browser back. Input moves the state.
 extension MockJuneAPI {
     func browser() async throws -> BrowserStatus {
-        BrowserStatus(state: .needsYou, url: MockBrowserLive.checkURL, title: "Checkout", note: MockBrowserLive.checkNote)
+        BrowserStatus(state: .needsYou, url: MockBrowserLive.checkURL, title: "Checkout", site: "example.com",
+                      host: "example.com", note: MockBrowserLive.checkNote, help: MockBrowserLive.checkHelp)
     }
 
     func browserLive() throws -> any BrowserLive { MockBrowserLive() }
@@ -19,11 +20,15 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     /// Whether the box on the person check is ticked.
     private var verified = false
     private var lastInput = Date.distantPast
+    /// What June asked, from her asking until the browser is hers again (the server's `help`).
+    private var help: BrowserHelp? = MockBrowserLive.checkHelp
     private var continuation: Continuation?
     private var ticker: Task<Void, Never>?
 
     static let size = CGSize(width: 1280, height: 800)
     static let checkNote = "Solve the check on example.com"
+    /// What a server that knows person checks says along with the note.
+    static let checkHelp = BrowserHelp(reason: .personCheck, site: "example.com", host: "example.com")
     static let checkURL = "https://example.com/checkout"
     /// The box of the person check, in page pixels. It is small on purpose: on a phone, ticking it takes a zoom.
     static let checkBox = CGRect(x: 384, y: 392, width: 56, height: 56)
@@ -41,7 +46,7 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     func messages() -> AsyncThrowingStream<BrowserDown, Error> {
         AsyncThrowingStream { continuation in
             lock.withLock { self.continuation = continuation }
-            continuation.yield(.state(.needsYou, note: Self.checkNote))
+            continuation.yield(.state(.needsYou, note: Self.checkNote, help: Self.checkHelp))
             push(page: 0)
             // While June works, the page changes now and then. With no input from you for the idle time, she may go on.
             let ticker = Task { [weak self] in
@@ -61,20 +66,26 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
             lock.withLock { verified = false }
             set(.working, note: nil)
         case .back:
+            // Back off the page with the password field, and the warning goes with it.
+            lock.withLock { help?.warning = nil }
             took()
             push(page: max(0, lock.withLock { page } - 1))
         case .go:
+            // The page it goes to has a password field: a person check has no use for one, so the server warns.
+            lock.withLock { help?.warning = .passwordField }
             took()
             push(page: 2)
         case .tap(let x, let y):
-            took()
+            // Ticking the box clears the check: the server then says it looks done.
             let ticked = lock.withLock { () -> Bool in
                 guard page == 0, !verified, Self.checkRow.contains(CGPoint(x: x, y: y)) else { return false }
                 verified = true
+                help?.done = true
                 return true
             }
             // With the box ticked, the button takes you on to the next page.
             let goesOn = lock.withLock { page == 0 && verified && !ticked && Self.continueButton.contains(CGPoint(x: x, y: y)) }
+            took()
             if ticked { push(page: 0) } else if goesOn { push(page: 1) }
         default:
             took()
@@ -103,11 +114,13 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     }
 
     private func set(_ new: BrowserState, note: String?) {
-        let c = lock.withLock { () -> Continuation? in
+        let (c, asked) = lock.withLock { () -> (Continuation?, BrowserHelp?) in
             state = new
-            return continuation
+            // The request ends when the browser is hers again.
+            if new == .idle || new == .working { help = nil }
+            return (continuation, help)
         }
-        c?.yield(.state(new, note: note))
+        c?.yield(.state(new, note: note, help: asked))
     }
 
     private func push(page index: Int) {
@@ -118,7 +131,7 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
         let info = Self.pages[index]
         // A page that has been checked says so in its title, which is how a test sees where a tap landed.
         let title = index == 0 && ticked ? "\(info.title), verified" : info.title
-        c?.yield(.page(url: info.url, title: title))
+        c?.yield(.page(url: info.url, title: title, site: "example.com", host: "example.com"))
         let jpeg = index == 0 ? Self.renderCheck(verified: ticked) : Self.render(title: info.title, url: info.url, tint: info.tint)
         if let jpeg {
             c?.yield(.frame(image: jpeg, width: Int(Self.size.width), height: Int(Self.size.height)))
