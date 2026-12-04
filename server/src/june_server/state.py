@@ -115,7 +115,7 @@ from .app_suggestions import AppSuggestions
 from .app_tools import use_app_tool
 from .apps import Apps, SandboxRunner, sample_root
 from .sample_apps import money_data as sample_money, sample_apps
-from .agent_tools import AgentTools
+from .agent_tools import MOST_DRAFT, AgentTools
 from . import capabilities
 from .hustle import Watch
 from .brain_watch import BrainWatch
@@ -738,11 +738,20 @@ class State:
         autonomy = self.gate.sentinel.autonomy
         return autonomy is None or autonomy.send_mail
 
-    async def save_to_mail(self, draft_id: str, turn: dict | None = None, *, owner: bool = False, undo: bool = False) -> tuple[Draft, str]:
+    async def save_to_mail(
+        self, draft_id: str, turn: dict | None = None, *, owner: bool = False, undo: bool = False, approver=None,
+        cards: list[Proposal] | None = None,
+    ) -> tuple[Draft, str]:
         """Put an email draft in the owner's own Drafts folder, or (``undo``) take its copy out. Returns the draft and
         a word for the model or the log. Through the gate as ``mail.draft``: the owner's own tap is enough
-        (``owner``), and June on her own follows the Save drafts group and the taint rule. Raises ``ApiError``: 422 for
-        anything but an email, 409 when the gate holds it, 503 when the mailbox can't be reached."""
+        (``owner``), and June on her own follows the Save drafts group and the taint rule. A save the gate holds is
+        offered to the owner on a card (added to ``cards``, for the reply to show), or asked in a Desk task
+        (``approver``): nothing is filed until they say yes.
+
+        Every save and every removal is said in What June Did from here, where it is done (``_filed``, ``_taken_out``),
+        with the Undo that keeps the folder and the app in step. Raises ``ApiError``: 422 for anything but an email,
+        409 when the gate holds it, or when the copy was changed in their mail app and so was left there (the owner is
+        told), 503 when the mailbox can't be reached."""
         draft = self.drafts.get(draft_id)
         if draft.kind != "email":
             raise ApiError(422, "invalid_request", "Only an email can go in your Drafts folder")
@@ -761,25 +770,90 @@ class State:
         async def tap(decision) -> str | None:
             return "tap"  # the owner pressed Save: that is the approval
 
-
         try:
             acted = await self.gate.act("mail.draft", target, "undo" if undo else "", turn, hand, ask=tap if owner else None, says=[target, draft.subject or "", draft.text])
         except MailError as problem:
             raise ApiError(503, "unavailable", str(problem)) from None
         if acted.waiting:
-            return draft, "That needs their OK first, so it waits: tell them what you'd save, and do it when they ask."
+            return await self._offer_save(draft, hand, acted, target, turn if turn is not None else {}, approver, cards, replaced=copy is not None)
         if not acted.ran:
             code = "paused" if acted.decision.rule == "paused" else "conflict"
             raise ApiError(409, code, acted.why_not or "Saving drafts isn't allowed right now")
         if undo:
-            said = {
-                "removed": "Taken out of the Drafts folder.",
-                "gone": "It was already gone from the Drafts folder.",
-                "changed": "You changed it in your mail app, so June left it there. It's yours now.",
-            }.get(acted.value, "Taken out of the Drafts folder.")
-            return self.drafts.unsaved(draft_id), said
-        saved = self.drafts.saved(draft_id, dataclasses.asdict(acted.value))
-        return saved, "Saved in their Drafts folder, not sent."
+            return self._taken_out(draft, acted.value, owner)
+        return self._filed(draft, acted.value, by_owner=owner, replaced=copy is not None), "Saved in their Drafts folder, not sent."
+
+    @staticmethod
+    def _say(write, *args, **fields) -> None:
+        """Say something in What June Did. The log is a bonus: it never fails what was asked."""
+        try:
+            write(*args, **fields)
+        except Exception as problem:  # noqa: BLE001
+            log.warning("Couldn't say what June did (%s)", type(problem).__name__)
+
+    def _filed(self, draft: Draft, copy: Copy, *, by_owner: bool, replaced: bool, key: str | None = None) -> Draft:
+        """A copy of this draft is in the owner's Drafts folder. The draft keeps where it is, and What June Did says so,
+        with the Undo that takes the copy out again (and that is only offered while this is the copy that is there)."""
+        saved = self.drafts.saved(draft.id, dataclasses.asdict(copy))
+        self.drafts.settle_save(draft.id)  # saved, so a card that asked to is not needed
+        self._say(self.changes.draft_saved, saved, copy, by_owner=by_owner, replaced=replaced, key=key)
+        return saved
+
+    def _taken_out(self, draft: Draft, how: str, owner: bool) -> tuple[Draft, str]:
+        """The copy was taken out of the Drafts folder (``removed``), was gone already (``gone``), or was left there
+        because they changed it in their mail app (``changed``). The draft stops pointing at it in each case. A copy
+        that was left says so to the owner, as an error with the words: an answer that reads as done would have them
+        think it was removed."""
+        said = {
+            "removed": "Taken out of the Drafts folder.",
+            "gone": "It was already gone from the Drafts folder.",
+            "changed": "You changed it in your mail app, so June left it there. It's yours now.",
+        }.get(how, "Taken out of the Drafts folder.")
+        unsaved = self.drafts.unsaved(draft.id)
+        if how == "removed":
+            self._say(self.changes.draft_unsaved, draft)
+        if how == "changed" and owner:
+            raise ApiError(409, "conflict", said)
+        return unsaved, said
+
+    async def _offer_save(
+        self, draft: Draft, hand, acted, target: str, turn: dict, approver, cards: list[Proposal] | None, *, replaced: bool,
+    ) -> tuple[Draft, str]:
+        """June's own save, held by the gate (the Save drafts group says ask, or the turn read outside text). The owner is
+        offered it on a card in the chat (added to ``cards``), or asked in a Desk task. Nothing is filed until they say yes,
+        and what they say yes to is what is filed: an edit of the draft, a save by hand or taking the draft away withdraws the
+        card (``Drafts.offer_save``)."""
+        card_id = f"prop_keep_{secrets.token_hex(6)}"
+        to = draft.to or []  # what the card shows
+
+        def done(copy: Copy) -> tuple[bool, str]:
+            self._filed(self.drafts.get(draft.id), copy, by_owner=True, replaced=replaced, key=f"proposal:{card_id}")
+            return True, "Saved in your Drafts folder. Not sent."
+
+        details = [
+            ProposalDetail(id="to", label="To", value=", ".join(to) or "No one yet", editable=False),
+            ProposalDetail(id="subject", label="Subject", value=draft.subject or "No subject", editable=False),
+            ProposalDetail(id="text", label="Draft", value=draft.text, editable=False),
+        ]
+        said, _, _, card = await self._keep_after_ok(
+            acted, hand, target, "Save a draft in your Drafts folder", details, approver, turn, done,
+            kind="other", no="They said no. Don't save it.", skipped="skipped saving a draft", outcome="Saved", summary=f"A draft to {target or 'no one yet'}"[:200],
+            most=MOST_DRAFT + 400, proposal_id=card_id,
+        )
+        if card is None:  # asked in a Desk task, or too long to show: ``said`` is how that went
+            return draft, said
+        self.drafts.offer_save(draft.id, card.id)
+        if cards is not None:
+            cards.append(card)
+        source = turn.get("tainted")
+        held = (
+            f"{self._WAITS.get(source, 'You read something from outside in this turn')}, so saving"
+            if acted.decision.rule == "taint" and isinstance(source, str) else "Saving"
+        )
+        return draft, (
+            f"{held} it in their Drafts folder needs their OK first. A card with the draft is waiting for them in this chat. "
+            "Tell them in a few words that the draft is ready and the card saves it."
+        )
 
     # --- Reminders on the phone (contract 0.9) ---
 
@@ -1690,9 +1764,11 @@ class State:
                     return self._held(acted, turn)
                 said, line = acted.value
                 made = turn.pop("draft_id", None) if turn is not None else None  # taken out, so a later call can't reuse it
+                card = None
                 if name == "draft" and args.get("save_to_mail") and made:
-                    said += " " + await self._save_for_model(made, turn)
-                return said, line, None, None
+                    note, card = await self._save_for_model(made, turn, approver)
+                    said += " " + note
+                return said, line, None, card  # the card, when the save needs their OK, shows in the chat
             if self.packages.owns(name):
                 return await self._app_tool(name, args, approver, turn)
             if self.mcp.owns(name):
@@ -1712,13 +1788,15 @@ class State:
             return f"Not saved: {problem}", None, None, None
         return f"There's no tool called {name}.", None, None, None
 
-    async def _save_for_model(self, draft_id: str, turn: dict) -> str:
-        """June asked for her draft to go in the owner's Drafts folder: what to tell the model about how that went."""
+    async def _save_for_model(self, draft_id: str, turn: dict, approver=None) -> tuple[str, Proposal | None]:
+        """June asked for her draft to go in the owner's Drafts folder: what to tell the model about how that went, and
+        the card when the save needs their OK."""
+        cards: list[Proposal] = []
         try:
-            _, said = await self.save_to_mail(draft_id, turn)
+            _, said = await self.save_to_mail(draft_id, turn, approver=approver, cards=cards)
         except ApiError as problem:
-            return f"It was not saved in their Drafts folder: {problem.message}"
-        return said
+            return f"It was not saved in their Drafts folder: {problem.message}", None
+        return said, cards[0] if cards else None
 
     # What the model is told when the gate holds a write back because the turn read outside text.
     _WAITS = {
@@ -1742,6 +1820,7 @@ class State:
     async def _keep_after_ok(
         self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done, *,
         kind: str = "other", no: str = "They said no. Don't keep it.", skipped: str | None = None, outcome: str | None = None, summary: str | None = None, most: int | None = None,
+        proposal_id: str | None = None,
     ):
         """A note, a skill or a file the gate wants their OK for: an approval in a Desk task, a card in chat, showing
         all of it. ``done(value)`` says how it went once written: (ok, what to say)."""
@@ -1763,7 +1842,7 @@ class State:
                 return self._not_done(str(stop))
             return said, ToolLine(summary=title[:70]) if ok else None, None, None
         proposal = Proposal(
-            id=f"prop_keep_{secrets.token_hex(6)}",
+            id=proposal_id or f"prop_keep_{secrets.token_hex(6)}",  # given up front when ``done`` needs it (a key for What June Did)
             kind=kind,
             title=title,
             summary=(summary or why + " waits for your OK.")[:200],
