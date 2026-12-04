@@ -63,7 +63,7 @@ What answers on the public address (`server.public_url`), and what should:
 | Path | Who needs it | Today | Recommended |
 |---|---|---|---|
 | `/mcp`, `/oauth/*`, `/.well-known/oauth-*` | Claude's cloud (cannot reach a private network) | Public. Token or phone approval | Public |
-| `/v1/pair`, `/pair` | The phone, once, at home | Public if the tunnel forwards everything | **Closed except during a pairing window**, and only from the home network or Tailscale |
+| `/v1/pair`, `/pair` | The phone, once, at home | Public if the tunnel forwards everything | **Closed except during a pairing window**, and only over https, over Tailscale or from this machine |
 | `/v1/*` (the app), `/v1/call` | The phone | Public if the tunnel forwards everything | **Private** (Tailscale), or public only behind Cloudflare Access with a service token |
 | `/docs`, `/redoc`, `/openapi.json` | A developer | Off whenever `public_url` is set; otherwise on unless `docs = false` | Off whenever `public_url` is set |
 | `/healthz` | The container | Public, says only `ok` | Fine |

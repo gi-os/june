@@ -10,12 +10,14 @@ from fastapi.testclient import TestClient
 
 import contract
 from conftest import PAIR_CODE
-from helpers import empty, fails, ok
+from helpers import TAILSCALE_FIRST, TAILSCALE_LAST, TAILSCALE_PAST, empty, fails, ok
+from phone import Phone
 from june_server.app import create_app
 from june_server import devices
 from june_server.cli import main
 from june_server.devices import Devices, DevicesFileError
 from june_server.errors import ApiError
+from june_server.pair_page import plain_http_only
 
 PROTECTED = [
     "/v1/status",
@@ -69,6 +71,67 @@ def test_pairing_gives_a_token_that_works(anon):
     ok(response, contract.STATUS)
 
 
+def reach(app, address="127.0.0.1", scheme="http"):
+    """The same server, reached from ``address`` over http or https."""
+    return TestClient(app, base_url=f"{scheme}://testserver", client=(address, 50000))
+
+
+LOCAL = ("127.0.0.1", 50000)
+PAIRS = {"code": PAIR_CODE, "device_name": "iPhone"}
+NEEDS_PRIVATE = "Pairing needs Tailscale, https or this machine"
+
+
+# A public address (the server tells a home network or a WireGuard tunnel from it by nothing), the first one past Tailscale's
+# IPv4 block, and IPv6 ones: next to Tailscale's range and public.
+@pytest.mark.parametrize("address", ["203.0.113.7", TAILSCALE_PAST, "fd7a:115c:a1e1::1", "2001:db8::1"])
+def test_pairing_over_plain_http_from_the_network_is_refused(settings, address):
+    """A pairing code read off the network must not be a paired device (contract, Basics: pairing needs Tailscale,
+    https or this machine). Same error as the approval check."""
+    app = create_app(settings)
+    refused = fails(reach(app, address).post("/v1/pair", json=PAIRS), 403, "forbidden")
+    assert refused["error"]["message"] == NEEDS_PRIVATE
+    assert app.state.devices.records() == []
+
+
+@pytest.mark.parametrize(
+    ("address", "scheme"),
+    [("127.0.0.1", "http"), ("::1", "http"), (TAILSCALE_FIRST, "http"), (TAILSCALE_LAST, "http"), ("fd7a:115c:a1e0::1", "http"), ("203.0.113.7", "https")],
+)
+def test_pairing_over_this_machine_tailscale_or_https_works(settings, address, scheme):
+    app = create_app(settings)
+    paired = ok(reach(app, address, scheme).post("/v1/pair", json=PAIRS), contract.PAIR)
+    assert paired["token"] and paired["can_approve"] is True
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["203.0.113.7", TAILSCALE_FIRST, TAILSCALE_LAST, TAILSCALE_PAST, "127.0.0.1", "::1", "fd7a:115c:a1e0::1", "fd7a:115c:a1e1::1", "2001:db8::1"],
+)
+def test_setup_and_the_doctor_say_a_phone_cannot_pair_exactly_when_the_server_refuses(settings, address):
+    """The words in `june setup` and `june doctor` come from the same rule as the route: if they say a phone at this
+    address can't pair over plain http, the server answers it 403, and the other way round."""
+    refused = reach(create_app(settings), address).post("/v1/pair", json=PAIRS).status_code == 403
+    name = f"[{address}]" if ":" in address else address
+    assert plain_http_only(f"http://{name}:8787", "0.0.0.0") is refused
+
+
+def test_a_refused_pairing_spends_no_guess_and_tells_nothing_about_the_code(settings):
+    """The place is checked before the code: a wrong code gets the same 403 as the right one, and none of them
+    counts as a wrong guess, so the same address can still pair over https afterwards."""
+    app = create_app(settings)
+    outside = reach(app, "203.0.113.7")
+    for code in (PAIR_CODE, "000000", "999999") * 4:  # more than the five wrong codes that pause an address
+        fails(outside.post("/v1/pair", json={**PAIRS, "code": code}), 403, "forbidden")
+    ok(reach(app, "203.0.113.7", "https").post("/v1/pair", json=PAIRS), contract.PAIR)
+
+
+def test_a_second_device_with_keys_needs_a_private_link_too(settings):
+    """Keys, a second device and a re-pair all go through ``POST /pair``: one check covers them."""
+    app = create_app(settings)
+    fails(reach(app, "203.0.113.7").post("/v1/pair", json={**PAIRS, "keys": Phone().keys()}), 403, "forbidden")
+    assert app.state.devices.records() == []
+
+
 def test_a_wrong_code_is_refused(anon):
     fails(anon.post("/v1/pair", json={"code": "000000", "device_name": "iPhone"}), 401, "invalid_code")
 
@@ -79,14 +142,14 @@ def test_pairing_needs_both_fields(anon):
 
 
 def test_a_paired_device_survives_a_restart(settings):
-    with TestClient(create_app(settings)) as first:
+    with TestClient(create_app(settings), client=LOCAL) as first:
         token = first.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
-    with TestClient(create_app(settings)) as second:
+    with TestClient(create_app(settings), client=LOCAL) as second:
         ok(second.get("/v1/status", headers={"Authorization": f"Bearer {token}"}), contract.STATUS)
 
 
 def test_the_token_itself_is_not_stored(settings):
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings), client=LOCAL) as client:
         token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
     saved = (settings.server.data_dir / "devices.json").read_text()
     assert token not in saved
@@ -105,7 +168,7 @@ def closed_server(settings):
 
 
 def test_pairing_is_closed_by_default(settings):
-    with TestClient(closed_server(settings)) as client:
+    with TestClient(closed_server(settings), client=LOCAL) as client:
         response = client.post("/v1/pair", json=pair_body("123456"))
         fails(response, 401, "invalid_code")
         assert "june pair" in response.json()["error"]["message"]
@@ -113,7 +176,7 @@ def test_pairing_is_closed_by_default(settings):
 
 
 def test_an_open_window_lets_one_phone_pair_with_its_code(settings):
-    with TestClient(closed_server(settings)) as client:
+    with TestClient(closed_server(settings), client=LOCAL) as client:
         window = devices.open_window(settings.server.data_dir)  # what `june pair` does, with no server involved
         assert len(window.code) == 6 and window.code.isdigit()
         body = ok(client.post("/v1/pair", json=pair_body(window.code)), contract.PAIR)
@@ -157,7 +220,7 @@ def test_closing_the_window_removes_the_code(tmp_path):
 
 def test_the_server_learns_about_a_window_without_a_restart(settings):
     app = closed_server(settings)
-    with TestClient(app) as client:
+    with TestClient(app, client=LOCAL) as client:
         fails(client.post("/v1/pair", json=pair_body("000000")), 401, "invalid_code")
         window = devices.open_window(settings.server.data_dir)
         ok(client.post("/v1/pair", json=pair_body(window.code)), contract.PAIR)
@@ -165,7 +228,7 @@ def test_the_server_learns_about_a_window_without_a_restart(settings):
 
 def test_the_code_is_never_logged(settings, caplog):
     caplog.set_level(logging.DEBUG)
-    with TestClient(closed_server(settings)) as client:
+    with TestClient(closed_server(settings), client=LOCAL) as client:
         window = devices.open_window(settings.server.data_dir)
         wrong = "000000" if window.code != "000000" else "111111"
         for _ in range(devices.MAX_WRONG_PER_ADDRESS - 1):
@@ -250,7 +313,7 @@ def test_many_wrong_codes_from_many_addresses_close_the_window(tmp_path):
 
 
 def test_the_http_route_counts_wrong_codes_per_address(settings):
-    with TestClient(closed_server(settings)) as client:
+    with TestClient(closed_server(settings), client=LOCAL) as client:
         window = devices.open_window(settings.server.data_dir)
         wrong = "000000" if window.code != "000000" else "111111"
         for _ in range(5):
@@ -348,7 +411,7 @@ def test_last_seen_is_written_at_most_every_few_minutes(tmp_path):
 
 
 def test_revoking_by_id_needs_no_server_and_the_token_stops_working(settings):
-    with TestClient(closed_server(settings)) as client:
+    with TestClient(closed_server(settings), client=LOCAL) as client:
         token = client.post("/v1/pair", json=pair_body(registry_code(settings.server.data_dir))).json()["token"]
         headers = {"Authorization": f"Bearer {token}"}
         ok(client.get("/v1/today", headers=headers), contract.TODAY)

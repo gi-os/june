@@ -74,7 +74,7 @@ def test_tasks(client):
 def test_sample_tasks_cover_every_status(settings):
     # With real pauses the "working" task is still working when we look.
     slow = dataclasses.replace(settings, sample_delay=30)
-    with TestClient(create_app(slow)) as client:
+    with TestClient(create_app(slow), client=("127.0.0.1", 50000)) as client:
         token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPad"}).json()["token"]
         body = ok(client.get("/v1/tasks", headers={"Authorization": f"Bearer {token}"}), [contract.TASK])
     assert {task["status"] for task in body} == {"working", "needs_you", "done", "failed"}

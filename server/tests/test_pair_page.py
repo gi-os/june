@@ -62,7 +62,7 @@ def test_no_link_without_an_address_a_phone_can_use():
         ("http://127.0.0.1:8787", "0.0.0.0", False, False),
     ],
 )
-def test_plain_http_only_is_a_phone_that_reads_but_cannot_approve(public_url, host, container, plain):
+def test_plain_http_only_is_a_phone_that_cannot_pair_or_approve(public_url, host, container, plain):
     assert plain_http_only(public_url, host, container) is plain
 
 
@@ -76,7 +76,7 @@ def test_plain_http_only_is_a_phone_that_reads_but_cannot_approve(public_url, ho
     ],
 )
 def test_the_doctor_and_setup_agree_with_the_server_about_plain_http(address):
-    """They say a phone can't approve exactly when the server refuses an approval from its address over http."""
+    """They say a phone can't pair or approve exactly when the server refuses a request from its address over http."""
     request = SimpleNamespace(url=SimpleNamespace(scheme="http"), client=SimpleNamespace(host=address))
     refused = not came_privately(request)
     name = f"[{address}]" if ":" in address else address
@@ -117,7 +117,7 @@ def test_the_docs_can_be_turned_off(settings):
     from june_server.config import ServerSettings
 
     closed = dataclasses.replace(settings, server=ServerSettings(data_dir=settings.server.data_dir, docs=False))
-    with TestClient(create_app(closed)) as client:
+    with TestClient(create_app(closed), client=("127.0.0.1", 50000)) as client:
         for path in ("/docs", "/redoc", "/openapi.json"):
             assert client.get(path).status_code == 404, path
         assert client.get("/healthz").status_code == 200

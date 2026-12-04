@@ -110,13 +110,13 @@ def test_uploads_survive_a_restart_and_stay_in_the_data_folder(settings):
         client.headers["Authorization"] = f"Bearer {token}"
 
     data = picture()
-    with TestClient(create_app(settings)) as first:
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as first:
         pair(first)
         ref = upload(first, data).json()
         fetch(first, ref["id"], "thumb")
     kept = sorted(path.name for path in (settings.server.data_dir / "uploads").iterdir())
     assert kept == [f"{ref['id']}.jpg", f"{ref['id']}.json", f"{ref['id']}.thumb.jpg"]
-    with TestClient(create_app(settings)) as second:
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as second:
         pair(second)
         assert fetch(second, ref["id"])[0].content == data
         assert fetch(second, ref["id"], "thumb")[2] == (480, 320)

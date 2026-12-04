@@ -31,7 +31,7 @@ On the always-on Mac or Linux machine, in Terminal:
 curl -fsSL https://raw.githubusercontent.com/gi-os/june/main/server/deploy/install.sh | sh
 ```
 
-It installs June, then `june setup` asks a few questions (where to keep data, which model June uses, how the phone reaches it) and ends with the phone paired. How the phone reaches June matters: over Tailscale or https it can approve things, but on home Wi-Fi alone it can read June and can't approve anything. It needs either an Anthropic API key or a model server on your network, and no GPU. [docs/setup.md](docs/setup.md) explains each step, and how to update and uninstall. `june doctor` checks that everything works.
+It installs June, then `june setup` asks a few questions (where to keep data, which model June uses, how the phone reaches it) and ends with the phone paired. How the phone reaches June matters: over Tailscale or https it can pair and approve, but on home Wi-Fi alone (plain http) it can't do either, and only this machine can use June. It needs either an Anthropic API key or a model server on your network, and no GPU. [docs/setup.md](docs/setup.md) explains each step, and how to update and uninstall. `june doctor` checks that everything works.
 
 ## Install the app on your iPhone
 
@@ -49,7 +49,7 @@ ios/install.sh
 
 It builds a signed Release build, installs it and opens it. The first time, the iPhone may ask you to trust the developer: Settings > General > VPN & Device Management.
 
-June opens with sample data. To use your own server, open Settings in the app, enter the server's address (its Tailscale name, or its address on home Wi-Fi) and the pairing code that `june pair` shows. On home Wi-Fi the phone can read June but can't approve anything.
+June opens with sample data. To use your own server, open Settings in the app, enter the server's address (its Tailscale name or another https address) and the pairing code that `june pair` shows. A phone can't pair over plain http, so an address on home Wi-Fi alone does not work.
 
 If `june pair` shows a pairing link, open it on the iPhone instead (or paste it into the server field in Settings) and tap Pair. Behind `tailscale serve` the link is an https Tailscale address, so nothing needs typing.
 
