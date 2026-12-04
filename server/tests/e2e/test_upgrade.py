@@ -55,7 +55,7 @@ def test_a_folder_made_by_0_6_0_opens_under_this_code_and_nothing_is_lost(old_co
     server.start()
 
     status = ok(phone.get("/status"), contract.STATUS)  # the same token still works
-    assert status["version"] != "0.6.0" and status["contract"] == "0.12"
+    assert status["version"] != "0.6.0" and status["contract"] == "0.13"
     assert phone.messages() == messages  # the conversation
     assert phone.get("/wiki/pages").json() == pages  # the memory
     assert phone.get("/devices").json() == devices and devices[0]["signs"] is True  # the phone, with its keys
