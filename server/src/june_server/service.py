@@ -193,7 +193,7 @@ class LaunchAgent(Service):
         return result.returncode == 0 and "state = running" in result.stdout
 
     def log_command(self) -> list[str]:
-        return ["tail", "-n", "50", "-f", str(self.log_file())]
+        return ["tail", "-n", "50", "-F", str(self.log_file())]  # -F: by name, so it goes on when the log is moved aside
 
 
 class SystemdUser(Service):

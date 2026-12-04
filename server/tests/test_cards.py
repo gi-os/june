@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -93,7 +94,8 @@ def test_an_approved_purchase_gets_its_own_card_capped_at_its_total_and_closed_a
     done = approve(client, proposal)
     assert done["status"] == "done", done
     assert done["result"] == "Placed the order on lamps.example with a one-time card ending 1111. Look for the confirmation."
-    assert issuer.made == [(Decimal("42.50"), "June: lamps.example")]
+    assert [limit for limit, _ in issuer.made] == [Decimal("42.50")]
+    assert re.fullmatch(r"June: lamps\.example #[0-9a-f]{8}", issuer.made[0][1])  # the shop, and a mark for finding the card again
     assert [origin for _, origin in fake.cards_filled] == ["https://lamps.example"] and fake.clicked == ["e2"]
     assert fake.cards_filled[0][0]["name"] == "Sam Shopper"  # the owner's name, for a checkout that asks
     card = june.cards.all()[0]

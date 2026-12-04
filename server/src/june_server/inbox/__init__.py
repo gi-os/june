@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 from .. import clock
+from ..activity import MAIL_ORDERS
 from ..brain import ModelError
 from ..importer import clean
 from ..memory.held import HeldFacts, held_path
@@ -55,6 +56,7 @@ STEP = dt.timedelta(days=30)  # how far back one step of the history goes
 ASK_SECONDS = 60  # between tries after the model could not be reached
 LOOK_SECONDS = 25  # most a chat tool waits on a mail server or the Messages database to read a thread again
 LOOK_SOCKET = 10.0  # most one call waits for the mail server in such a read: under LOOK_SECONDS, so it ends by itself
+CHECK_SOCKET = 10.0  # most one call waits for the mail server when the sign-in page checks an account: a server that says nothing (a mistyped name) fails in seconds
 LOOK_AT_ONCE = 2  # threads read again at one time: a server that hangs can't pile up more
 LOOK_AT = 12  # messages of a mail thread read again: the newest
 LOOK_BACK = dt.timedelta(days=14)  # how far back from its last text a chat is read again
@@ -109,9 +111,16 @@ class Inbox:
 
     @property
     def store(self) -> InboxStore:
-        if self._store is None:
-            self._store = InboxStore(self.folder / "inbox.sqlite")
-        return self._store
+        store = self._store
+        if store is None:
+            # Made once, under the lock: the request thread behind /setup and the thread that reads a new account both
+            # ask at once, and two stores on one file make the second one's CREATE TABLE fail. ``stop`` swaps it under
+            # the same lock, so a store is never made while another is being closed.
+            with self._guard:
+                if self._store is None:
+                    self._store = InboxStore(self.folder / "inbox.sqlite")
+                store = self._store
+        return store
 
     def router(self):
         return make_router(self)
@@ -219,7 +228,8 @@ class Inbox:
     # --- adding a mail account ---
 
     def _check(self, account: Account) -> None:
-        sign_in(account, self.connect_mail).close()
+        connect = partial(tls_connection, timeout=CHECK_SOCKET) if self.connect_mail is tls_connection else self.connect_mail
+        sign_in(account, connect, CHECK_SOCKET).close()
 
     async def check_and_add(self, account: Account, token: str) -> str:
         """Sign in once to be sure it works, then keep the account. Returns the link to add another with.
@@ -586,7 +596,8 @@ class Inbox:
                     facts = self.held.allowed(thread.key, self._facts(thread, verdict, owner))  # not what the owner removed
                     if thread.source == "mail" and self.store.first_time(thread.key):
                         # Someone the owner never wrote to: nothing goes into the wiki until the owner keeps it.
-                        self.held.hold(thread.key, facts[: learn.MOST_FIRST_TIME_FACTS])
+                        senders = [(clean(name, 60), address) for name, address in self.store.senders(thread.key)]
+                        self.held.hold(thread.key, facts[: learn.MOST_FIRST_TIME_FACTS], senders)  # who wrote it is kept with each
                         facts = []
                     else:
                         self.held.hold(thread.key, [])
@@ -598,6 +609,23 @@ class Inbox:
                     self.store.mark_unread(thread.key, thread.version)
                 else:
                     self.store.mark_learned(thread.key, thread.version, verdict.card_data())
+                    if verdict.instructs and thread.source == "mail":
+                        self._tell_about_orders(thread)
+
+    def _tell_about_orders(self, thread: Thread) -> None:
+        """A mail tried to give June orders (the model that read it says so). Nothing it asked was done, and nothing is changed
+        about that: June has no tool while she reads. The owner is told, once for each thread: What June Did gets an entry,
+        so the evening recap has its line, and Today a card (``cards.py``). Both say who sent it by address and use none of
+        the mail's words."""
+        address = self.store.last_sender_address(thread.key)
+        try:
+            self.state.activity.record(
+                "other", "A mail tried to give June orders",
+                detail=f"From {address}. June ignored it." if card_builder.SAFE_ADDRESS.match(address) else "June ignored it.",
+                on_her_own=True, noun=MAIL_ORDERS, key=f"mail_orders:{thread.key}",
+            )
+        except Exception as problem:  # the log is a bonus: it never fails the reading
+            log.warning("Couldn't say that a mail tried to give orders (%s)", type(problem).__name__)
 
     @staticmethod
     def _facts(thread: Thread, verdict: learn.Verdict, owner: str) -> list[tuple]:

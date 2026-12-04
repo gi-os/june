@@ -423,5 +423,6 @@ def test_undo_of_a_copy_the_owner_edited_says_so_and_lets_go_of_it(server, phone
     draft_id = an_email(server)
     phone.post(f"/v1/drafts/{draft_id}/save")
     mailbox(server).edited.update(mailbox(server).inside)
-    undone = ok(phone.delete(f"/v1/drafts/{draft_id}/save"), contract.DRAFT)
-    assert "saved" not in undone and len(mailbox(server).inside) == 1  # June left their version where it is
+    said = fails(phone.delete(f"/v1/drafts/{draft_id}/save"), 409, "conflict")  # an answer that reads as done would have them think it was removed
+    assert "You changed it in your mail app, so June left it there" in said["error"]["message"]
+    assert "saved" not in phone.get(f"/v1/drafts/{draft_id}").json() and len(mailbox(server).inside) == 1  # June left their version where it is

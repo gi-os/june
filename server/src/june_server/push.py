@@ -49,6 +49,7 @@ from . import clock, gate as hands
 from .config import PrivateFileError, Settings, private_text, under_data_dir
 from .errors import ApiError
 from .models import Body, Model
+from .saving import Saver
 
 log = logging.getLogger("june.push")
 
@@ -201,6 +202,7 @@ class PushStore:
         self._path = folder / "push.json"
         self._ledger_path = folder / "push_sent.json"
         self._lock = threading.RLock()
+        self.saver = Saver(folder)  # saving.py: the server gives every store the same one. Only a settings change uses it
         self._devices: dict[str, dict] = {}
         self._settings = NotificationSettings()
         self._ledger: dict[str, dict] = {}
@@ -231,9 +233,13 @@ class PushStore:
         except (OSError, ValueError, TypeError, AttributeError):
             log.warning("push_sent.json can't be read, so it starts empty")
 
+    def _text(self, settings: NotificationSettings | None = None) -> str:
+        saved = {"devices": self._devices, "settings": (settings or self._settings).model_dump(mode="json", by_alias=True)}
+        return json.dumps(saved, indent=2)
+
     def _save(self) -> None:
-        saved = {"devices": self._devices, "settings": self._settings.model_dump(mode="json", by_alias=True)}
-        _write_private(self._path, json.dumps(saved, indent=2))
+        _write_private(self._path, self._text())
+        self.saver.cancel(self._path)  # a settings change that was waiting to be written is older than this file
 
     def _save_ledger(self) -> None:
         _write_private(self._ledger_path, json.dumps(self._ledger))
@@ -293,9 +299,27 @@ class PushStore:
                     setattr(changed.kinds, name, value)
             if "quiet" in patch.model_fields_set:
                 changed.quiet = patch.quiet
-            self._settings = changed
-            self._save()
+            if changed == self._settings:
+                return changed.model_copy(deep=True)
+            if self._loosens(self._settings, changed):
+                # More pushes, or more words in them: written first, and not made if it can't be (saving.py).
+                self.saver.write(self._path, self._text(changed), takes=False)
+                self._settings = changed
+            else:
+                # Fewer pushes or fewer words: in effect first, and kept if it can't be saved yet, so a restart doesn't undo it.
+                self._settings = changed
+                self.saver.write(self._path, self._text(), takes=True)
             return changed.model_copy(deep=True)
+
+    @staticmethod
+    def _loosens(old: NotificationSettings, new: NotificationSettings) -> bool:
+        """Whether ``new`` sends more than ``old``: pushes turned on, a kind turned on, words in a push, or other quiet hours."""
+        return bool(
+            (new.on and not old.on)
+            or (old.private and not new.private)
+            or any(getattr(new.kinds, name) and not getattr(old.kinds, name) for name in KINDS)
+            or new.quiet != old.quiet
+        )
 
     # --- one push per card ---
 

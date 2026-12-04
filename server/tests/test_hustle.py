@@ -425,6 +425,31 @@ def test_an_answer_with_nothing_looked_up_is_asked_for_again_once(home, fake_mod
     assert "555" not in reply["text"] and "don't have" in reply["text"]
 
 
+def deltas(events):
+    return "".join(data["text"] for name, data in events if name == "delta")
+
+
+def test_the_first_answer_that_is_sent_back_never_reaches_the_stream(home, fake_model):
+    fake_model.replies += [
+        "the landlord's number is 555 0100, call after nine.",
+        looked_up(query="landlord"),
+        "don't have the landlord's number in your notes, I looked. where would it be?",
+    ]
+    events = send(home, text="what's my landlord's number?", agent="local")
+    streamed = deltas(events)
+    assert "555" not in streamed and "don't have" in streamed  # the owner never watches a wrong answer typed
+    assert "555" not in done(events)["text"]
+
+
+def test_an_answer_that_is_not_sent_back_still_streams_as_it_is_written(home, fake_model):
+    fake_model.replies += ["the router restarts at 4 every night.", "the router restarts at 4 every night, I'm sure."]
+    events = send(home, text="when does the router restart?", agent="local")
+    assert "router restarts" in deltas(events)  # the second answer is the one sent on, once the asking again is over
+    fake_model.replies += ["doing well, thanks for asking."]
+    plain = send(home, text="how are you?", agent="local")
+    assert deltas(plain) == "doing well, thanks for asking."
+
+
 def test_it_asks_only_once(home, fake_model):
     fake_model.replies += ["the router restarts at 4 every night.", "the router restarts at 4 every night, I'm sure."]
     reply = done(send(home, text="when does the router restart?", agent="local"))
@@ -747,3 +772,16 @@ def test_a_card_opened_by_a_read_keeps_the_turn_at_home(home, fake_model, fake_c
     reply = done(send(home, text="which branches are there?", agent="auto"))
     assert reply["where"] == "local" and fake_claude.calls == []
     assert len(reply["proposals"]) == 1  # one card, not a second one from Claude
+
+
+def test_what_i_can_do_says_when_the_log_cannot_be_written(home):
+    state = june(home)
+    sentinel = state.gate.sentinel
+    sentinel.check_now("file.write", "a.txt")  # the log has a line
+    sentinel.audit_path.chmod(0o400)
+    try:
+        sentinel.check_now("file.write", "b.txt")  # the refused write is what shows it
+        text = capabilities.summary(state, {"brain": state.local_brain}, [])
+        assert "- stopped: June can't write her log, so she does nothing but read until it is fixed" in text
+    finally:
+        sentinel.audit_path.chmod(0o600)
