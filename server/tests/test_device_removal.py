@@ -451,6 +451,9 @@ def test_the_savers_retry_does_not_put_back_a_phone_the_terminal_removed_meanwhi
         else:
             assert client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"}).status_code == 503
         assert path in devices.saver.pending  # something waits to be written
+        made = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Late phone"}, headers=NO_TOKEN)
+        assert made.status_code == 503  # a pairing that fails too must leave what waits as it was
+        assert path in devices.saver.pending and path in devices.saver.again
         from_the_terminal(client, other_id, other_token)  # a process with room removes another phone, from the file
     assert devices.saver.retry() == 0  # room is back: the saver hands the write to the registry, which builds it from the file now
     ids = lambda: {d["id"] for d in client.get("/v1/devices").json()}  # noqa: E731

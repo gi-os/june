@@ -132,6 +132,10 @@ class Saver:
     """The one way a change that matters is written. One per server, handed to each store (``store.saver = saver``);
     a store without one has a plain one that only turns a failed write into ``NotSaved``.
 
+    A file that a second process can change too (devices.json, with ``june devices revoke``) must pass ``again`` to ``write``:
+    what waits is then the store's own way of writing it from the file as it is when there is room, never an old copy of the
+    text, which would go over what the other process wrote since.
+
     ``writer(path, text, mode)`` writes a file, and ``free(folder)`` says how much room there is: a test gives them its own."""
 
     def __init__(
@@ -224,9 +228,7 @@ class Saver:
                 if problem is not None:
                     failed = self._failed(path, text, mode, takes, problem)
                     if takes and again is not None:
-                        self.again[path] = again
-                    else:
-                        self.again.pop(path, None)
+                        self.again[path] = again  # a failed write that gives power (``takes=False``) leaves what waits as it was
                 else:
                     self.pending.pop(path, None)  # the reserve made room, and this is the newest text of the file
                     self.again.pop(path, None)
