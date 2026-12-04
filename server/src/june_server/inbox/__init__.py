@@ -110,9 +110,16 @@ class Inbox:
 
     @property
     def store(self) -> InboxStore:
-        if self._store is None:
-            self._store = InboxStore(self.folder / "inbox.sqlite")
-        return self._store
+        store = self._store
+        if store is None:
+            # Made once, under the lock: the request thread behind /setup and the thread that reads a new account both
+            # ask at once, and two stores on one file make the second one's CREATE TABLE fail. ``stop`` swaps it under
+            # the same lock, so a store is never made while another is being closed.
+            with self._guard:
+                if self._store is None:
+                    self._store = InboxStore(self.folder / "inbox.sqlite")
+                store = self._store
+        return store
 
     def router(self):
         return make_router(self)
@@ -588,7 +595,8 @@ class Inbox:
                     facts = self.held.allowed(thread.key, self._facts(thread, verdict, owner))  # not what the owner removed
                     if thread.source == "mail" and self.store.first_time(thread.key):
                         # Someone the owner never wrote to: nothing goes into the wiki until the owner keeps it.
-                        self.held.hold(thread.key, facts[: learn.MOST_FIRST_TIME_FACTS])
+                        senders = [(clean(name, 60), address) for name, address in self.store.senders(thread.key)]
+                        self.held.hold(thread.key, facts[: learn.MOST_FIRST_TIME_FACTS], senders)  # who wrote it is kept with each
                         facts = []
                     else:
                         self.held.hold(thread.key, [])

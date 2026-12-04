@@ -1,4 +1,5 @@
-"""The review list: facts from outside that read like an order to June wait for you.
+"""The review list: facts from outside wait for you when they read like an order to June, or when they come from someone
+you have never written to (``held.py``, which keeps who sent the mail).
 
 A fact that came from someone else's words (``origin`` outside, or a fact from before June kept track) and
 reads like an instruction to June (do this, send that, ignore the rules, an address to open or post to) is
@@ -131,10 +132,34 @@ def _why(item: Waiting) -> str:
     return "first-time sender" if item.pending else _origin_words(item.fact)
 
 
+def _from(item: Waiting) -> str:
+    """Who sent the mail a waiting fact came from, as the mail said it: the address, and the name that came with it. The page a
+    fact is meant for is the model's choice, so a fact can sit under the name of someone you know although it came from an
+    address you have never seen. Nothing for a fact held before the sender was kept."""
+    shown = []
+    for sender in ((item.pending or {}).get("senders") or [])[:3]:
+        if not isinstance(sender, dict):
+            continue
+        name, address = printable(str(sender.get("name") or "")).strip(), printable(str(sender.get("address") or "")).strip()
+        if address:
+            shown.append(f"{name} <{address}>" if name and name != address else address)
+    return f", from {', '.join(shown)}" if shown else ""
+
+
 def _line(item: Waiting) -> str:
     fact = item.fact
     where = f", {fact.source.kind}: {printable(fact.source.title)}" if fact.source else ""
-    return f"{fact.id}  {printable(item.page)}  {fact.date.isoformat()} ({_why(item)}{where})\n    {printable(fact.text)}"
+    return f"{fact.id}  {printable(item.page)}  {fact.date.isoformat()} ({_why(item)}{where}{_from(item)})\n    {printable(fact.text)}"
+
+
+def _heading(items: list[Waiting]) -> str:
+    """What the list holds, said as it is: facts from people you have never written to, and facts that read like an order."""
+    new = sum(1 for item in items if item.pending)
+    orders = len(items) - new
+    if len(items) == 1:
+        return f"1 fact from outside is waiting for you, so June doesn't use it yet: {'it is from someone you never wrote to' if new else 'it reads like an order to June'}.\n"
+    parts = ([f"{new} from people you never wrote to"] if new else []) + ([f"{orders} that read like an order to June"] if orders else [])
+    return f"{len(items)} facts from outside are waiting for you, so June doesn't use them yet: {' and '.join(parts)}.\n"
 
 
 def _open(args):
@@ -161,7 +186,7 @@ def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[
     words may find its page until then, and recall shows only what the page holds)."""
     parser = argparse.ArgumentParser(
         prog="june memory",
-        description="Facts from outside that read like an order to June wait here until you keep or remove them.",
+        description="Facts from outside wait here until you keep or remove them: facts from people you have never written to, and facts that read like an order to June.",
     )
     parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it)")
     parser.add_argument("--data-dir", type=Path, help="the server's data folder, if it is not where the settings say")
@@ -184,8 +209,7 @@ def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[
     if not items:
         say("Nothing to review.")
         return 0
-    one = len(items) == 1
-    say(f"{len(items)} fact{'' if one else 's'} from outside {'reads' if one else 'read'} like an order to June, so June doesn't use {'it' if one else 'them'}:\n")
+    say(_heading(items))
     if ask is None and not sys.stdin.isatty():
         for item in items:
             say(_line(item))
