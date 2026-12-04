@@ -148,6 +148,10 @@ final class AppStore {
     private(set) var boardsLoaded = false
     /// Your messages that didn't get a reply. Chat shows "Not sent" and Try again under them.
     var failedMessageIDs: Set<String> = []
+    /// Answers that stopped short: the stream ended with no `done` and no error (a server that was stopped in the middle
+    /// of the answer). By the answer's id, with the question that made it. Chat says so under the half answer.
+    private(set) var cutOffAnswers: [String: CutOffAnswer] = [:]
+    struct CutOffAnswer: Equatable { var question: String; var images: [ImageRef] }
     /// How many sends are in flight. More than one only when the server lets messages wait (`chatQueueing`).
     private(set) var sendingCount = 0
     var isSending: Bool { sendingCount > 0 }
@@ -926,6 +930,17 @@ final class AppStore {
         _ = start(text, images: images, api: api)
     }
 
+    /// Asks the question of a cut-off answer again. The half answer and the question above it go, and the question is
+    /// sent as new.
+    func retryCutOff(_ answerID: String) {
+        guard !isSending || chatQueueing, let api, let cut = cutOffAnswers[answerID],
+              let i = messages.firstIndex(where: { $0.id == answerID }) else { return }
+        messages.remove(at: i)
+        cutOffAnswers[answerID] = nil
+        if let q = messages[..<min(i, messages.count)].lastIndex(where: { $0.role == .you && $0.text == cut.question }) { messages.remove(at: q) }
+        _ = start(cut.question, images: cut.images, api: api)
+    }
+
     private func send(_ trimmed: String, images: [ImageRef], agent: SendMessageRequest.Agent, api: any JuneAPI, after before: Handoff?, handoff: Handoff) async {
         defer { sendingCount -= 1; handoff.finish() }
         let mine = "local_\(UUID().uuidString)"
@@ -957,6 +972,7 @@ final class AppStore {
         let stream = api.sendMessage(text: trimmed, agent: agent, images: uploaded.map(\.id))
         let result = await consume(stream, pending: pending, mine: mine, handoff: handoff)
         failed = result.failed
+        if let cut = result.cutOffID { cutOffAnswers[cut] = CutOffAnswer(question: trimmed, images: uploaded) }
         if cancelledPending.remove(pending) != nil {
             // Taken back before June started on it: neither sent nor failed, and nothing is left on screen.
             messages.removeAll { $0.id == pending || $0.id == mine }
@@ -967,9 +983,10 @@ final class AppStore {
 
     /// Reads a reply's events into its placeholder. Answers true when it failed. The first event means the server has the
     /// message, so the next one may go.
-    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?) {
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?, cutOffID: String?) {
         var failed = false
         var queuedID: String?
+        var sawDone = false
         func update(_ change: (inout Message) -> Void) {
             guard let i = messages.firstIndex(where: { $0.id == pending }) else { return }
             change(&messages[i])
@@ -994,6 +1011,7 @@ final class AppStore {
                 case .proposal(let proposal): update { $0.proposals = ($0.proposals ?? []) + [proposal] }
                 case .consent(let consent): consentAuthMessage = nil; pendingConsent = consent
                 case .done(let final):
+                    sawDone = true
                     if let i = messages.firstIndex(where: { $0.id == pending }) { messages[i] = final }
                 case .error(_, let message):
                     errorMessage = message
@@ -1007,15 +1025,18 @@ final class AppStore {
         handoff?.finish()
         queuedPositions[pending] = nil
         queuedIDs[pending] = nil
+        var cutOffID: String?
         if let i = messages.firstIndex(where: { $0.id == pending }) {
             if messages[i].text.isEmpty {
                 messages.remove(at: i)
                 failed = true
             } else {
                 messages[i].id = "local_\(UUID().uuidString)"
+                // Words came but the stream ended with no `done` and no error: the server stopped in the middle of it.
+                if !sawDone, !failed, !Task.isCancelled { cutOffID = messages[i].id }
             }
         }
-        return (failed, queuedID)
+        return (failed, queuedID, cutOffID)
     }
 
     // MARK: How a waiting message shows
