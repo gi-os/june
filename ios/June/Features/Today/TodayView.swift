@@ -135,6 +135,9 @@ struct TodayCardView: View {
     @Environment(ActionsStore.self) private var actions
     @Environment(ThreadsStore.self) private var threads
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var tagDotSize = 8.0
+    @ScaledMetric(relativeTo: .caption) private var badgeInsetX = 8.0
+    @ScaledMetric(relativeTo: .caption) private var badgeInsetY = 3.0
     let card: Card
     var openMoney: () -> Void = {}
     @State private var viewing: ImageRef?
@@ -147,10 +150,9 @@ struct TodayCardView: View {
         let rating = store.rating(for: card.id)
         PaperCard {
             VStack(alignment: .leading, spacing: 0) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { tag; Spacer(minLength: 8); badge }
-                    VStack(alignment: .leading, spacing: 6) { tag; badge }
-                }
+                // One row at every size: the tag and the badge wrap inside their own space as the text grows,
+                // so they stay where they are (a switch to two rows would move them).
+                HStack(spacing: 8) { tag; Spacer(minLength: 8); badge }
 
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -238,8 +240,8 @@ struct TodayCardView: View {
 
     private var tag: some View {
         HStack(spacing: 7) {
-            Circle().fill(card.pebble.tagDot).frame(width: 8, height: 8).accessibilityHidden(true)
-            Text(card.tag).font(.caption.weight(.semibold))
+            Circle().fill(card.pebble.tagDot).frame(width: tagDotSize, height: tagDotSize).accessibilityHidden(true)
+            Text(card.tag).font(.caption.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(card.pebble.tagText)
     }
@@ -247,7 +249,9 @@ struct TodayCardView: View {
     @ViewBuilder private var badge: some View {
         if let badge = proposalBadge {
             Text(badge).font(.caption.weight(.semibold))
-                .padding(.horizontal, 8).padding(.vertical, 3)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, badgeInsetX).padding(.vertical, badgeInsetY)
                 .background(Color.ochre.opacity(0.3), in: Capsule())
                 .foregroundStyle(Color.ochreText)
         }
