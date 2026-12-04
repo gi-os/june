@@ -1,5 +1,6 @@
 """Meetings, and the read-only money view."""
 
+import contextlib
 import datetime as dt
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -10,6 +11,7 @@ from ..errors import ApiError, not_found
 from ..meetings import MAX_RECORDING_BYTES, RECORDING_TYPE
 from ..models import Meeting, MoneyOverview, NewMeeting, Transcript, Upload, UploadDone, UploadStart
 from ..state import State
+from ..streams import ClientGone, DeviceGone, body
 
 router = APIRouter(tags=["Meetings and money"])
 
@@ -27,6 +29,11 @@ async def meeting(meeting_id: str, state: State = Depends(get_state)) -> Meeting
     if state.services.knows(meeting_id):
         return await state.services.get(meeting_id)  # notes are read from the service, not kept
     return state.meetings.get(meeting_id)
+
+
+def _dropped(state: State) -> None:
+    """What June Did says an upload from a removed device was dropped, and nothing else about it."""
+    state.activity.record("removed", "An upload from a removed device was dropped")
 
 
 def mine(state: State, meeting_id: str):
@@ -69,7 +76,15 @@ async def put_part(meeting_id: str, upload_id: str, number: int, request: Reques
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != PART_TYPE:
         raise ApiError(422, "invalid_request", f"Send each part with Content-Type {PART_TYPE}")
     length = request.headers.get("content-length", "")
-    return await meetings.put_part(meeting_id, upload_id, number, request.stream(), int(length) if length.isdigit() else None)
+    try:
+        return await meetings.put_part(meeting_id, upload_id, number, body(request), int(length) if length.isdigit() else None)
+    except DeviceGone:  # the phone was removed while it sent: the whole upload, parts it already sent too, is taken back
+        with contextlib.suppress(ApiError):
+            meetings.cancel_upload(meeting_id, upload_id)
+        _dropped(state)
+        raise
+    except ClientGone:  # the phone hung up: nothing to answer, nothing kept
+        return Response(status_code=499)
 
 
 @router.post("/meetings/{meeting_id}/uploads/{upload_id}/done", status_code=202, response_class=Response)
@@ -104,18 +119,24 @@ async def recording(meeting_id: str, request: Request, state: State = Depends(ge
     if declared != RECORDING_TYPE:
         raise ApiError(422, "invalid_request", f"Send the recording with Content-Type {RECORDING_TYPE}")
     length = request.headers.get("content-length", "")
-    if state.meetings.knows(meeting_id):
-        await state.meetings.receive_recording(meeting_id, request.stream(), int(length) if length.isdigit() else None)
-        return Response(status_code=202)
-    too_big = ApiError(422, "invalid_request", "Recordings can be up to 500 MB")
-    if length.isdigit() and int(length) > MAX_RECORDING_BYTES:
-        raise too_big
-    received = 0
-    async for chunk in request.stream():
-        # The skeleton counts the audio and lets it go: nothing is stored.
-        received += len(chunk)
-        if received > MAX_RECORDING_BYTES:
+    try:
+        if state.meetings.knows(meeting_id):
+            await state.meetings.receive_recording(meeting_id, body(request), int(length) if length.isdigit() else None)
+            return Response(status_code=202)
+        too_big = ApiError(422, "invalid_request", "Recordings can be up to 500 MB")
+        if length.isdigit() and int(length) > MAX_RECORDING_BYTES:
             raise too_big
+        received = 0
+        async for chunk in body(request):
+            # The skeleton counts the audio and lets it go: nothing is stored.
+            received += len(chunk)
+            if received > MAX_RECORDING_BYTES:
+                raise too_big
+    except DeviceGone:  # receive_recording has already taken back its scratch file and the upload it began
+        _dropped(state)
+        raise
+    except ClientGone:
+        return Response(status_code=499)
     if not received:
         raise ApiError(422, "invalid_request", "The recording is empty")
     state.meetings.recorded(meeting_id)
