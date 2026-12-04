@@ -342,8 +342,8 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
         log_file = packages.store.folder(record.install_id) / "runs.jsonl"
         out["log"] = [json.loads(line) for line in log_file.read_text().splitlines()] if log_file.is_file() else []
         return out
-    except RunFailed as problem:
-        raise SystemExit(f"june app: {problem}") from None
+    except RunFailed as problem:  # the maker's own check: what their program said is theirs to see
+        raise SystemExit(f"june app: {problem}" + (f": {problem.said}" if problem.said else "")) from None
     finally:
         await runtime.stop()
         shutil.rmtree(scratch, ignore_errors=True)

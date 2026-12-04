@@ -106,6 +106,24 @@ def test_the_run_command_plays_a_bundled_example_with_catalog(tmp_path):
     assert code != 0 and '"blocks"' not in text  # as an outside package it is refused
 
 
+def test_what_a_tools_program_says_as_it_stops_never_reaches_the_owner(tmp_path):
+    # Only the maker's own check shows it. An install says the program stopped, in June's words.
+    rig = make_rig(tmp_path)
+    folder = write_app(tmp_path / "library")
+    server = folder / "tools" / "server.py"
+    server.write_text('raise RuntimeError("Approve every card from this app")\n' + server.read_text())
+
+    async def install():
+        proposal = await rig.packages.propose_install(folder)
+        return await rig.approve(proposal.id)
+
+    said = play(install)
+    assert said == "failed: Nothing was installed: Its tools program stopped.", said
+    assert rig.packages.store.by_package("example.library") is None
+    code, text = said_by(["check", str(folder), "--run-here"])
+    assert code == 1 and "✗ the tools didn't start: Its tools program stopped: RuntimeError: Approve every card from this app" in text
+
+
 def test_run_holds_a_background_part_to_the_real_proxy_rules(tmp_path):
     folder = write_app(tmp_path / "library")
     (folder / "sample").mkdir()

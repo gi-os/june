@@ -85,7 +85,14 @@ class Limits:
 
 
 class RunFailed(Exception):
-    """A run or a call that didn't work. The message is short and plain, and never holds what the app printed."""
+    """A run or a call that didn't work. The message is short and plain, and never holds what the app printed.
+
+    ``said`` is what a tools program said about why it stopped (its launcher's last words, or the error it answered
+    with). Only the kit's own check shows it, to the app's maker on their machine: never the owner, never the model."""
+
+    def __init__(self, message: str = "", said: str = "") -> None:
+        super().__init__(message)
+        self.said = said
 
 
 def _mcp_error(problem: BaseException) -> BaseException | None:
@@ -100,16 +107,17 @@ def _mcp_error(problem: BaseException) -> BaseException | None:
     return problem if isinstance(problem, MCPError) else None
 
 
-def _stopped(started: list, problem: BaseException) -> str:
-    """What to say when a tools program's stream ended or answered with an error: its own last words, when its
-    launcher said them (``TOOLS_LAUNCH``), instead of the MCP library's "Connection closed"."""
+def _stopped(started: list, problem: BaseException) -> RunFailed:
+    """The failure when a tools program's stream ended or answered with an error, in place of the MCP library's
+    "Connection closed". What the program said (its launcher's last words, ``TOOLS_LAUNCH``, or its error) goes in
+    ``said``, never in the message."""
     words = next((spawned.last_words for spawned in started if getattr(spawned, "last_words", "")), "")
     if words:
-        return f"Its tools program stopped: {words}"
+        return RunFailed("Its tools program stopped", said=words)
     said = " ".join(str(problem).split())[:200]
     if said == "Connection closed":
-        return "Its tools program stopped before it answered"
-    return f"Its tools program answered with an error: {said}"
+        return RunFailed("Its tools program stopped before it answered")
+    return RunFailed("Its tools program answered with an error", said=said)
 
 
 def pin(tool) -> str:
@@ -372,7 +380,7 @@ class AppRuntime:
             except Exception as problem:
                 if (ended := _mcp_error(problem)) is None:
                     raise
-                raise RunFailed(_stopped(started, ended)) from problem
+                raise _stopped(started, ended) from problem
             finally:
                 self._stop_later(label)
 
@@ -396,7 +404,7 @@ class AppRuntime:
             except Exception as problem:
                 if (ended := _mcp_error(problem)) is None:
                     raise
-                raise RunFailed(_stopped(program, ended)) from problem
+                raise _stopped(program, ended) from problem
             finally:
                 self.policy.end(lease)
                 self._stop_later(label)
