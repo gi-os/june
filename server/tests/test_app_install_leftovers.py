@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
+
 from app_rig import make_rig, play, write_app
 from june_server import clock
+from june_server.errors import ApiError
 
 
 def pending(rig) -> list[str]:
@@ -35,6 +38,17 @@ def test_a_card_that_runs_out_loses_its_staged_copy(tmp_path, monkeypatch):
     assert said.startswith("done"), said
     assert pending(rig) == []
 
+
+def test_a_card_that_runs_out_shows_no_files_once_its_copy_goes(tmp_path):
+    rig = make_rig(tmp_path)
+    card = play(lambda: rig.packages.propose_install(write_app(tmp_path / "library")))
+    assert rig.packages.files(card.id)  # the card's files, while it waits
+    rig.proposals.get(card.id).expires_at = clock.now() - dt.timedelta(seconds=1)
+    assert rig.packages.tidy_staged() == [card.id]
+    for read in (lambda: rig.packages.files(card.id), lambda: rig.packages.file(card.id, "view.py")):
+        with pytest.raises(ApiError) as ended:
+            read()
+        assert ended.value.status == 404
 
 def test_an_app_folder_that_never_became_an_app_is_removed_at_start(tmp_path):
     rig = make_rig(tmp_path)
