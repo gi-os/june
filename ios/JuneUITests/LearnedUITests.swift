@@ -10,7 +10,7 @@ final class LearnedUITests: XCTestCase {
     @MainActor
     func testWritingStyleCanBeHiddenAndFixed() {
         let app = XCUIApplication()
-        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneTab", "learned"]
+        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneWelcomed", "YES", "-JuneTab", "learned"]
         app.launch()
 
         let score = app.staticTexts["nightDraftEditScore"]
