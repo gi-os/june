@@ -36,6 +36,22 @@ final class AutonomyWithoutGateUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["On her own"].waitForExistence(timeout: 10), "Autonomy didn't open")
     }
 
+    /// A group's menu button. SwiftUI can show it as a button or a pop-up button, with its name as the label or only on
+    /// the row, so look at all of them, and put the screen's tree in the failure if none is found.
+    @MainActor
+    private func picker(_ app: XCUIApplication, _ id: String, _ label: String) -> XCUIElement {
+        let candidates = [app.buttons[label].firstMatch, app.popUpButtons[label].firstMatch,
+                          element(app, "autonomy-\(id)").buttons.firstMatch,
+                          element(app, "autonomy-\(id)").popUpButtons.firstMatch]
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if let found = candidates.first(where: { $0.exists }) { return found }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTFail("No picker for \(label). The screen: \(String(app.debugDescription.prefix(6000)))")
+        return candidates[0]
+    }
+
     @MainActor
     func testSettingsOpensAutonomyWithNoGate() {
         let app = launch()
@@ -51,8 +67,7 @@ final class AutonomyWithoutGateUITests: XCTestCase {
     func testAStricterChoiceAppliesAndALooserOneAsksForASignature() {
         let app = launch()
         openAutonomy(app)
-        let memory = app.buttons["Remember things"].firstMatch
-        XCTAssertTrue(memory.waitForExistence(timeout: 10), "No picker for Remember things")
+        let memory = picker(app, "memory", "Remember things")
         XCTAssertEqual(memory.value as? String, "Just do it")
         // Stricter: at once, no sheet.
         memory.tap()
@@ -63,8 +78,7 @@ final class AutonomyWithoutGateUITests: XCTestCase {
         XCTAssertFalse(element(app, "proposal.decision").exists, "A stricter choice asked for a signature")
 
         // Looser: comes back as a proposal to sign.
-        let calendar = app.buttons["Calendar"].firstMatch
-        XCTAssertTrue(calendar.exists, "No picker for Calendar")
+        let calendar = picker(app, "calendar", "Calendar")
         XCTAssertEqual(calendar.value as? String, "Ask me")
         calendar.tap()
         app.buttons["Just do it"].firstMatch.tap()
