@@ -847,6 +847,11 @@ APP_SUMMARY = {
     "proposal_id": Opt(prefixed("prop_")), "updated_at": iso_time,
     "parts": Opt(APP_PARTS), "publisher": Opt(text), "version": Opt(text), "from": Opt(APP_FROM),
 }
+def sha256_hex(value, path):
+    assert isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value), f"{path}: not a SHA-256 in hex: {value!r}"
+
+
+PACKAGE_FILE = {"path": text, "size": integer, "sha256": sha256_hex, "text": boolean, "change": Opt(OneOf("added", "changed", "removed"))}  # 0.11
 APP_VIEW = {
     "id": prefixed("app_"), "title": text, "pebble": PEBBLE, "status": APP_STATUS, "updated_at": iso_time, "blocks": blocks,
     "problem": Opt(text), "why": Opt(text), "proposal_id": Opt(prefixed("prop_")), "about": Opt(APP_ABOUT),

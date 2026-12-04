@@ -87,6 +87,11 @@ App rooms get their own, which reads inside https:
   aside when the card is made; approving it checks that copy's digest, installs it, lists and pins the tools'
   descriptions (a tool the manifest lists that the program doesn't fails the install), and runs the view once. What
   June Did: "Installed Library", with Undo.
+- **The card's files.** While an install or update card waits, `GET /proposals/{id}/files` lists the files of the copy
+  it pins and `GET /proposals/{id}/files/{path}` returns one. Only a path on that list is read, only a text file is
+  served (as plain text that a browser won't run), and bytes that no longer match the listed SHA-256 are `409`. An
+  update's list marks each file `added`, `changed` (its bytes or its mode) or `removed`, and `?old=true` returns the
+  installed version's text. Once the card ends, its copy is gone and so are its files (`404`).
 - **Updates.** A catalog app whose new version reaches no further (the same kinds, hosts, queries, accounts, scopes,
   tool classes, requests, runs, links and skill text) updates on its own, keeping the old version for roll back.
   A tool whose description changed in such an update is held until the owner approves it. Anything that reaches
