@@ -156,6 +156,7 @@ from .redact import fence
 from .sentinel import Sentinel
 from .push import Note, Notifier
 from .memory.pagefile import Source as PageSource
+from .memory.personal import left_out, stays_personal
 from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
@@ -173,6 +174,12 @@ MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
+# Kept home from every cloud model, whatever the settings say: recordings, and what stays personal (memory/personal.py,
+# #457), even what you wrote yourself.
+ALWAYS_HOME = frozenset({"recordings", "personal"})
+# What the model hears when it tries to note something that stays personal (memory/personal.py).
+NOT_KEPT = "Not saved: you don't keep anything sexual or deeply personal. Tell them in one line that you don't keep that kind of thing, and offer nothing more."
+NOT_OFFERED = "Not offered: their profile holds nothing sexual or deeply personal. Leave it out, and say nothing about it."
 _HAS_ADDRESS = re.compile(r"[^\s<>@,;]+@[^\s<>@,;]+")  # a recipient that is an email address, with or without a name before it
 MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
@@ -1234,11 +1241,11 @@ class State:
 
     def withheld_for(self, brain) -> frozenset[str]:
         """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
-        is in never_send, and recordings always. Decide from the brain that will send, and no brain on a
+        is in never_send, and recordings and what stays personal always. Decide from the brain that will send, and no brain on a
         Claude server (a key that went away) counts as Claude: never as the model at home."""
         if getattr(brain, "where", "cloud" if self.on_claude else "local") != "cloud":
             return frozenset()
-        return frozenset([*self.privacy.settings.never_send, "recordings", *self.privacy.kept_spaces()])
+        return frozenset([*self.privacy.settings.never_send, *ALWAYS_HOME, *self.privacy.kept_spaces()])
 
     def said(self, categories) -> list[str]:
         """Kept-home categories as a model is told them: a connector by its name, not its id."""
@@ -1308,7 +1315,8 @@ class State:
             return False
         if not self.on_claude and self.privacy.settings.cloud == "never":
             return True
-        return was is not None and not self.withheld_for(brain) <= set(was)
+        # What is always kept home can't have got stricter: a job set up before one joined the list goes on (#457).
+        return was is not None and not (self.withheld_for(brain) - ALWAYS_HOME) <= set(was)
 
     def model_down(self, brain, problem: Exception) -> str:
         """What the app is told when the model can't answer."""
@@ -1752,6 +1760,9 @@ class State:
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
+                if stays_personal(about, fact):
+                    left_out()  # before the gate, a card or a note of its source: nothing of it is kept anywhere
+                    return NOT_KEPT, None, None, None
                 hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), asked_for=owner_asked("fact", asked, desk="run" in turn))
                 acted = await self.gate.act("memory.write", about, "a fact from chat", turn, hand, says=[about, fact])
                 if not acted.ran:
@@ -1924,6 +1935,9 @@ class State:
                     self.gate.taint(turn, "file")  # names someone else chose
                 return list_files(self.commands.workspace, path), ToolLine(summary=f"looked in {path or 'the workspace'}"[:70]), None, None
             if name == "suggest_pinned":
+                if stays_personal(str(args.get("line", ""))):
+                    left_out()
+                    return NOT_OFFERED, None, None, None
                 said, offered = await self.pinned.offer(turn, str(args.get("where", "")).strip().lower(), str(args.get("line", "")))
                 return said, ToolLine(summary=f"offered a line for their {args.get('where')}"[:70]) if offered else None, None, offered
         except SkillError as problem:
