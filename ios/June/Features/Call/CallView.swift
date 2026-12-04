@@ -121,7 +121,7 @@ struct CallView: View {
     }
 
     private var privacyText: String {
-        PrivacyText.callLabel(atHome: store.staysAtHome, inTheCloud: store.runsInTheCloud,
+        PrivacyText.callLabel(atHome: store.brainAtHome, inTheCloud: store.runsInTheCloud,
                               claudeAgent: store.agent == .claude ? (store.activeAgent?.name ?? "agent") : nil)
     }
 

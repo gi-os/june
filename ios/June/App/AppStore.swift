@@ -175,9 +175,24 @@ final class AppStore {
     var runsInTheCloud: Bool { brain?.where == .cloud }
     /// True once `/status` answered for this server. Until then June can't say where she runs.
     var statusLoaded = false
-    /// True only when the app knows June answers with a model at home. Unknown counts as not at home, so a promise of
-    /// privacy is never made before the server has said so.
-    var staysAtHome: Bool { (statusLoaded || brain != nil) && brain?.where != .cloud }
+    /// The models `/status` lists, with where each runs and whether it is ready.
+    var statusModels: [ServerStatus.Model] = []
+    /// True once `GET /agents` answered for this server.
+    var agentsLoaded = false
+    /// A cloud model the server can use now: as its brain, in its model list, or as an agent that is ready.
+    var cloudModelAvailable: Bool {
+        brain?.where == .cloud
+            || statusModels.contains { $0.where == .cloud && $0.ready }
+            || agents.contains { $0.where == .cloud && $0.ready }
+    }
+    /// True only when the server has said it has no cloud model at all: not as its brain, and not as an agent that is
+    /// ready. A server on a model at home with Claude ready as an agent can still send things to Claude (a task, or an
+    /// "ask" answer), so it does not count. Unknown counts as not at home, so a promise of privacy is never made before
+    /// the server has said so.
+    /// True when the server has said its own model runs at home. Cloud agents may still be ready; the Settings note and
+    /// the Call label say what this model does, and name the cloud agents themselves.
+    var brainAtHome: Bool { (statusLoaded || brain != nil) && brain?.where != .cloud }
+    var staysAtHome: Bool { (statusLoaded || brain != nil) && agentsLoaded && !cloudModelAvailable }
     /// From `GET /agents`. The Chat chip and the Call screen take their labels from the one in use.
     var agents: [Agent] = []
     /// The board the Map draws in full. Nil means the first board.
@@ -519,7 +534,7 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; brain = nil; statusLoaded = false; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; steerError = nil; queuedIDs = [:]; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; brain = nil; statusLoaded = false; statusModels = []; agentsLoaded = false; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; steerError = nil; queuedIDs = [:]; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         chatLoaded = false; boardsLoaded = false
         unsentPhotos = [:]
@@ -535,6 +550,7 @@ final class AppStore {
         guard current() else { return }
         brain = loadedStatus?.brain
         statusLoaded = loadedStatus != nil
+        statusModels = loadedStatus?.models ?? []
         let loadedSetup = try? await api.setup()   // older servers have no /setup; that is fine
         guard current() else { return }
         setup = loadedSetup
@@ -546,7 +562,7 @@ final class AppStore {
         } catch { if current() { fail(error) } }
         do { let v = try await api.map().boards; guard current() else { return }; boards = v; boardsLoaded = true } catch { if current() { fail(error) } }
         do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
-        do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
+        do { let v = try await api.agents(); guard current() else { return }; agents = v; agentsLoaded = true } catch { if current() { fail(error) } }
         guard current() else { return }
         await loadDay(todayKey)
     }

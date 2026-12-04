@@ -185,7 +185,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacy")
                 } footer: {
-                    Text(PrivacyText.settingsNote(atHome: store.staysAtHome, inTheCloud: store.runsInTheCloud))
+                    Text(PrivacyText.settingsNote(atHome: store.brainAtHome, inTheCloud: store.runsInTheCloud))
                 }
 
                 if let work = privacy.privacy?.spaces?.first(where: { $0.id == "work" }) {

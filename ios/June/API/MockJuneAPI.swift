@@ -102,6 +102,9 @@ private final class MockWikiStore: @unchecked Sendable {
 struct MockJuneAPI: JuneAPI {
     static let todayKey = "2026-11-30"
     var history: [Message]? = nil
+    /// The sample server has no cloud model: no Claude in its model list, and no Claude agent. By default it has one,
+    /// as a server with a model at home and Claude ready as an agent does. `-JuneHomeOnly YES` turns it on for UI tests.
+    var homeOnly = LaunchFlags.bool("JuneHomeOnly")
     var draftState: MockState = .shared
     /// Connecting a connector opens a sign-in page and waits for it, as a real server does. Off in sample mode, where a
     /// connector is connected at once; tests of the sign-in turn it on.
@@ -138,8 +141,8 @@ struct MockJuneAPI: JuneAPI {
                      machines: [.init(role: .gpu, online: true, detail: "GPU box, model ready"),
                                 .init(role: .server, online: true, detail: "Home server, up 12 days"),
                                 .init(role: .mac, online: false, detail: "Mac mini, offline")],
-                     models: [.init(id: "local-model", where: .local, ready: true),
-                              .init(id: "Claude", where: .cloud, ready: true)])
+                     models: [.init(id: "local-model", where: .local, ready: true)]
+                            + (homeOnly ? [] : [.init(id: "Claude", where: .cloud, ready: true)]))
     }
 
     // MARK: Images
@@ -502,8 +505,8 @@ struct MockJuneAPI: JuneAPI {
     // MARK: Desk
 
     func agents() async throws -> [Agent] {
-        [Agent(id: "agent_local", name: "June", model: "local-model", where: .local, ready: true),
-         Agent(id: "agent_claude", name: "Claude", model: "Claude", where: .cloud, ready: true)]
+        [Agent(id: "agent_local", name: "June", model: "local-model", where: .local, ready: true)]
+            + (homeOnly ? [] : [Agent(id: "agent_claude", name: "Claude", model: "Claude", where: .cloud, ready: true)])
     }
 
     func tasks() async throws -> [DeskTask] { MockTaskStore.shared.all() }
