@@ -107,7 +107,8 @@ def _devices_command(argv: list[str], tools: Tools) -> int:
             return 2
         from .sentinel import Sentinel  # late: only a removal writes to the log
 
-        devices.note = Sentinel(folder, repair=False).admin  # the gate's log, as the server writes it
+        gate = Sentinel(folder, repair=False)
+        devices.note = gate.admin  # the gate's log, as the server writes it
         try:
             removed = devices.revoke_id(args.device, by="terminal", once=True)
         except RemovalNotSaved:  # a full disk: nothing was written, so it is still paired
@@ -117,6 +118,9 @@ def _devices_command(argv: list[str], tools: Tools) -> int:
             say(f"There is no paired device {args.device}. See june devices.")
             return 1
         say(f"Removed {removed.get('device_name') or 'the device'} ({args.device}). It can't use June any more.")
+        if gate.waiting_lines():  # this command ends, so nothing will write the line later
+            gate.leave()
+            say("The log could not be written, so this removal is not in it.")
         return 0
     found = devices.listing()
     if not found:
