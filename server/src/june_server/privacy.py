@@ -142,13 +142,19 @@ class PrivacyStore:
         """The saved settings, each read by itself: an entry that can't be read never changes another one, and it falls to
         the stricter value. A cloud rule falls to ``never``, a "don't ask again" is dropped, a never-send list keeps what it
         holds and the careful defaults with it, nothing counts as added by an update, and meetings stay home with their
-        card (issue 763)."""
+        card (issue 763). A file that is there but can't be read as a whole is the careful defaults with the cloud rule at
+        ``never``: the owner may have chosen it, and a file that exists is not a new setup."""
         try:
             saved = json.loads(self._path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return  # nothing kept yet: a new setup's defaults
         except (OSError, ValueError):
-            return  # nothing kept yet, or unreadable as a whole: the careful defaults stay
+            saved = None
         if not isinstance(saved, dict):
-            return  # not settings at all: the careful defaults stay
+            self._home_cloud = "never"
+            if not self.on_claude:
+                self.settings.cloud = "never"
+            return
         card = saved.get("meetings_card")
         if isinstance(card, str) and card in MEETINGS_CARD:
             self.meetings_card = card

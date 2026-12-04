@@ -76,6 +76,20 @@ def test_on_a_claude_server_a_cloud_rule_that_cant_be_read_is_kept_as_never_for_
     assert json.loads((tmp_path / "privacy.json").read_text())["cloud"] == "never"  # the day it has a model at home again
 
 
+@pytest.mark.parametrize("text", ['{"cloud": "allowed", "never_send": [', '["mail", "photos"]', ""], ids=["broken", "list", "empty"])
+@pytest.mark.parametrize("on_claude", [False, True], ids=["home", "claude"])
+def test_a_file_that_cant_be_read_as_a_whole_is_the_careful_defaults_with_cloud_never(tmp_path, text, on_claude):
+    (tmp_path / "privacy.json").write_text(text)
+    store = PrivacyStore(30, on_claude=on_claude, path=tmp_path / "privacy.json")
+    assert store.settings.cloud == ("allowed" if on_claude else "never") and store.settings.never_send == list(DEFAULT_NEVER_SEND)
+    store.keep_home("calendar")  # a change, so the file is written again
+    assert json.loads((tmp_path / "privacy.json").read_text())["cloud"] == "never"
+
+
+def test_with_no_file_yet_a_new_setup_asks(tmp_path):
+    assert PrivacyStore(30, path=tmp_path / "privacy.json").settings.cloud == "ask"
+
+
 # --- "don't ask again" ---------------------------------------------------------------------------------------------
 
 
