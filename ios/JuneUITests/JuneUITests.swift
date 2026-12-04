@@ -246,7 +246,7 @@ final class JuneUITests: XCTestCase {
         let deny = app.buttons["Deny"]
         XCTAssertTrue(deny.waitForExistence(timeout: 10), "The card didn't open")
         deny.tap()
-        XCTAssertTrue(app.staticTexts["You said no."].waitForExistence(timeout: 10), "Denying didn't stick")
+        XCTAssertTrue(app.staticTexts["Denied"].waitForExistence(timeout: 10), "Denying didn't stick")
         app.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["June: OK, I won't."].waitForExistence(timeout: 20), "June's one line didn't show")
         noErrors(app)
@@ -258,7 +258,7 @@ final class JuneUITests: XCTestCase {
         let deny = app.buttons["Deny"]
         XCTAssertTrue(deny.waitForExistence(timeout: 15), "The proposal didn't open")
         deny.tap()
-        XCTAssertTrue(app.staticTexts["You said no."].waitForExistence(timeout: 10), "Denying didn't stick")
+        XCTAssertTrue(app.staticTexts["Denied"].waitForExistence(timeout: 10), "Denying didn't stick")
         noErrors(app)
     }
 }
