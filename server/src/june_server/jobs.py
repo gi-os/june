@@ -715,9 +715,13 @@ class Jobs:
                 continue
             for proposal in self.state.proposals.waiting_for_task(task_id):  # a command's OK, or a browser step's (a purchase)
                 self.state.proposals.expire(proposal.id)
+            was = run.get("told")
+            run["told"] = True  # a stop you asked for is not news: the task ending as failed puts no card on Today
             if self.state.tasks.cancel(task_id, why + ". A step already running may still finish."):
                 run["summary"] = "Stopped with its job"
                 run["result"] = "failed"
+            elif was is None:
+                run.pop("told", None)
 
     def _end_grants(self, item: Item, why: str) -> None:
         grants = getattr(self.state, "grants", None)
