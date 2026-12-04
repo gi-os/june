@@ -112,14 +112,16 @@ struct PrivacyTextTests {
     @MainActor @Test func theSampleServerHasAHomeModelAndClaudeReadyUnlessAskedOtherwise() async throws {
         var api = MockJuneAPI()
         api.homeOnly = false
-        let status = try await api.status()
-        #expect(status.models.contains { $0.where == .cloud && $0.ready })
-        #expect(try await api.agents().contains { $0.where == .cloud && $0.ready })
+        let mixedStatus = try await api.status()
+        let mixedAgents = try await api.agents()
+        #expect(mixedStatus.models.contains { $0.where == .cloud && $0.ready })
+        #expect(mixedAgents.contains { $0.where == .cloud && $0.ready })
+        #expect(MockJuneAPI.cloudBrainDemo || mixedStatus.brain?.where == .local)
         api.homeOnly = true
-        #expect(!(try await api.status()).models.contains { $0.where == .cloud })
-        #expect(!(try await api.agents()).contains { $0.where == .cloud })
-        api.homeOnly = false
-        #expect(MockJuneAPI.cloudBrainDemo || (try await api.status()).brain?.where == .local)
+        let homeStatus = try await api.status()
+        let homeAgents = try await api.agents()
+        #expect(!homeStatus.models.contains { $0.where == .cloud })
+        #expect(!homeAgents.contains { $0.where == .cloud })
     }
 
     /// The whole path: a sample server with a home brain and a ready Claude agent shows the careful line, one with no
