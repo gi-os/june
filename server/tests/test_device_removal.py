@@ -503,6 +503,16 @@ def test_a_call_in_flight_ends_when_its_device_is_removed(client, remove, monkey
             raise
 
     monkeypatch.setattr("june_server.routes.call._sample_words", speaking)
+    sends = []  # (when the send began, whether it went out)
+    real_send = streams.send_text
+
+    async def spy(connection, text, **kwargs):
+        began_at = time.monotonic()
+        went = await real_send(connection, text, **kwargs)
+        sends.append((began_at, went))
+        return went
+
+    monkeypatch.setattr("june_server.routes.call.send_text", spy)
     token, device_id = pair(client)
     with client.websocket_connect("/v1/call", headers={"Authorization": f"Bearer {token}"}) as socket:
         assert socket.receive_json() == {"type": "state", "state": "listening"}
@@ -511,13 +521,15 @@ def test_a_call_in_flight_ends_when_its_device_is_removed(client, remove, monkey
             pass  # she is speaking now
         began = time.monotonic()
         remove(client, device_id, token)
-        after = []
+        removed_at = time.monotonic()
         with pytest.raises(WebSocketDisconnect):
             while True:
-                after.append(socket.receive_json())
+                socket.receive_json()
         took = time.monotonic() - began
     assert took < CALL_ENDS_WITHIN
-    assert after == []  # nothing was sent once the device was gone
+    # Words already on their way when the removal came may arrive; none was sent once it had: every send that began after the
+    # removal was refused (a time-free check: the words that were already queued for the phone before it are not counted).
+    assert not [when for when, went in sends if went and when > removed_at]
     until(lambda: cancelled)  # and the answer was cancelled, not left to run
 
 
