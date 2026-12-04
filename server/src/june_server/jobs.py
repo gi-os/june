@@ -356,8 +356,9 @@ class Jobs:
                 from_="job", title=f"{item.title[:70]} {what}", body=summary or None,
                 evidence=[stream.evidence("task", "job-run:" + run["id"], item.title[:70], text, outside=False)],
                 job_id=jid, kind_key=f"job:{jid}", subject=f"{jid}:{what}:{clock.now().date()}",
-                # Open goes to the job, which is only there while it is on the schedule: a one-time job that has run has no screen.
-                actions=[Action(id="act_job", label="Open", kind="link", target=f"june://jobs/{jid}")] if item in self.schedule.items else [],
+                # Open goes to the job, which is only there while it is on the schedule: a one-time job that has run has no screen
+                # (the scheduler takes it off as it is due, so a one-time job's card never has an Open that would lead nowhere).
+                actions=[Action(id="act_job", label="Open", kind="link", target=f"june://jobs/{jid}")] if item in self.schedule.items and (item.repeat or result == "paused") else [],
                 check_text=f"{item.title[:70]} {what}\n{summary}",
             )
         except Exception:  # a card must never stop a job
@@ -715,9 +716,13 @@ class Jobs:
                 continue
             for proposal in self.state.proposals.waiting_for_task(task_id):  # a command's OK, or a browser step's (a purchase)
                 self.state.proposals.expire(proposal.id)
+            was = run.get("told")
+            run["told"] = True  # a stop you asked for is not news: the task ending as failed puts no card on Today
             if self.state.tasks.cancel(task_id, why + ". A step already running may still finish."):
                 run["summary"] = "Stopped with its job"
                 run["result"] = "failed"
+            elif was is None:
+                run.pop("told", None)
 
     def _end_grants(self, item: Item, why: str) -> None:
         grants = getattr(self.state, "grants", None)

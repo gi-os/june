@@ -13,9 +13,10 @@ import contextlib
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 
-from starlette.requests import HTTPConnection
+from starlette.requests import ClientDisconnect, HTTPConnection
 
 from .deps_token import still_here
+from .errors import ApiError
 
 TOKEN_CHECK = 10.0  # seconds between checks that a device behind an open stream is still paired
 
@@ -140,3 +141,33 @@ async def watch(
             held.release()
 
     return asyncio.create_task(run())
+
+
+# --- what a device sends: a body read piece by piece ---
+
+
+class DeviceGone(ApiError):
+    """The device sending a body was removed while it sent: reading stops and what was received is dropped."""
+
+    def __init__(self) -> None:
+        super().__init__(401, "unauthorized", "Missing or unknown device token")
+
+
+class ClientGone(Exception):
+    """The phone closed the connection in the middle of a body. Nothing to answer; what was received is dropped."""
+
+
+async def body(request: HTTPConnection) -> AsyncIterator[bytes]:
+    """The request's body, a piece at a time, for as long as the device sending it is still paired. Before each piece the
+    device is looked at again (the same question as every send above): once it is gone, nothing more is read and the route's
+    own clean-up removes the scratch file and any record made for it. A phone that drops the connection raises
+    ``ClientGone``, which the app answers quietly."""
+    try:
+        async for chunk in request.stream():  # type: ignore[attr-defined]
+            if not still_here(request):
+                raise DeviceGone()
+            yield chunk
+        if not still_here(request):  # removed as the last piece came in: nothing is kept of it
+            raise DeviceGone()
+    except ClientDisconnect:
+        raise ClientGone() from None
