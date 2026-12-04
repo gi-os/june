@@ -6,6 +6,10 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 - **Today, a day and the Map are lighter on the server when a lot is imported.** Each imported file is read once for all that a screen shows, the Map's places are worked out once until something changes, and Today's stream no longer holds up other requests while it works out its first batch.
 
+### Security
+
+- **A wrong value in the config stops the server instead of changing what it does.** Every on/off switch (`[privacy] mail`, `messages`, `work_accounts`, `[checkins] enabled`, `[worker] enabled`, `[server] docs` and the rest) takes only `true` or `false`, without quotes: a quoted `"false"` used to count as on. Numbers must be whole numbers in range, text must be text. The server says which section and key and what it accepts, in one line and with no traceback; `june doctor` and `june-server check` say the same without starting it. A file with a byte-order mark is refused with a line that says so. A misspelled key or section, which was ignored in silence, now stops the server where a typo would leave something on (`[privacy]`, `[zones]`, `[actions]`, `[outlook]`, `[push]`, `[checkins]`, `[worker]`, `[server]`, and any section name that is nearly a real one), and is a warning that names it and the closest real name everywhere else.
+
 ## 0.7.0 (2026-12-03)
 
 Server 0.7.0, API contract 0.12.
