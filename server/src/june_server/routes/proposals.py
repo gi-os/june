@@ -30,7 +30,7 @@ def came_privately(request: Request) -> bool:
     """True if nobody on the network in between could have read or forged this request:
     it used https, came from this machine, or came over Tailscale. The home Wi-Fi listener (the server's own key, which
     the phone pins) counts from which listener took it, never from a header."""
-    if request.scope.get(HOME):
+    if (getattr(request, "scope", None) or {}).get(HOME):  # a stand-in request in a test may have no scope
         return True
     if request.url.scheme in ("https", "wss"):
         return True
