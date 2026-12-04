@@ -322,6 +322,12 @@ def clean_target(value: Any) -> str:
     return clean_text(text, MOST_TARGET)
 
 
+def _no_room(problem: BaseException) -> bool:
+    """Whether a log write failed for lack of room on the disk (or in the account's share of it)."""
+    cause = problem.__cause__ if isinstance(problem, AuditError) else problem
+    return isinstance(cause, OSError) and cause.errno in SPACE
+
+
 def _why(problem: BaseException) -> str:
     """Why a file couldn't be used, in a few plain words ("Permission denied"), never with its path."""
     cause = problem.__cause__ if isinstance(problem, AuditError) and problem.__cause__ is not None else problem
@@ -361,6 +367,7 @@ class Sentinel:
         now: Callable[[], Any] = clock.now,
         monotonic: Callable[[], float] = time.monotonic,
         repair: bool = True,
+        write_bytes: Callable[[int, Any], int] = os.write,
     ) -> None:
         self.data_dir = Path(data_dir)
         self._repair = repair
@@ -388,7 +395,7 @@ class Sentinel:
         self._log_trouble = ""  # why the last write to the log failed, until one works (``log_problem``)
         self._half = 0  # bytes of a half line the log ends in, as last seen: cut off before anything is added (``_mend``)
         self._owed: list[int] = []  # half lines already cut off whose line in the log, saying so, is not written yet (a full disk)
-        self._write_bytes = os.write  # a test stands in for the disk with its own
+        self._write_bytes = write_bytes  # a test stands in for the disk with its own
         self._waiting: deque[dict[str, Any]] = deque()  # lines that could not be written yet: written, in order, when there is room
         self._lost = [0, "", ""]  # lines dropped from the waiting ones (too many), and the time of the first and of the last
         self.repairs: list[tuple[int, int]] = []  # each half line cut off the log: the number of the line that says so, and its bytes
@@ -1142,8 +1149,15 @@ class Sentinel:
                 self.data_dir.mkdir(parents=True, exist_ok=True)
                 self._head, self._half = self._read_head()
                 if self._half and self._repair:
-                    with self._locked() as fd:  # a server that starts cuts a half line off now; a command that only looks leaves it
-                        self._mend(fd)
+                    try:
+                        with self._locked() as fd:  # a server that starts cuts a half line off now; a command that only looks leaves it
+                            self._mend(fd)
+                    except AuditError as problem:
+                        if not _no_room(problem):
+                            raise
+                        # Cut, but the line saying so can't be written yet (the disk is still full): it is owed, and goes before the next
+                        # line. The log is not "unable to open" for that: it would never be written, and nothing would say it was cut.
+                        log.warning("the audit log's half line was cut off; the line saying so is owed (%s)", _why(problem))
             except (OSError, AuditError) as problem:
                 self._audit_error = str(problem)
                 self._audit_why = _why(problem)
@@ -1291,20 +1305,20 @@ class Sentinel:
             self._waiting.popleft()
 
     def waiting_lines(self) -> int:
-        """How many lines are waiting to be written (a gap that is not yet in the log counts as one)."""
+        """How many lines are waiting to be written (a gap, or a cut half line, that is not yet in the log counts as one)."""
         with self._lock:
-            return len(self._waiting) + (1 if self._lost[0] else 0)
+            return len(self._waiting) + (1 if self._lost[0] else 0) + len(self._owed)
 
     def flush_waiting(self) -> int:
         """Try to write the lines that are waiting. The server calls it on a timer, and once more when it stops. How many are
         still waiting."""
         with self._lock:
-            if self._waiting or self._lost[0]:
+            if self._waiting or self._lost[0] or self._owed:
                 try:
                     self._append({"ev": "admin", "kind": "log_back", "detail": "the log can be written again", "by": "June"})
                 except AuditError:
                     pass  # ``_append`` kept why
-            return len(self._waiting) + (1 if self._lost[0] else 0)
+            return len(self._waiting) + (1 if self._lost[0] else 0) + len(self._owed)
 
     def _log_gone(self) -> bool:
         """Whether the log had lines when this server last looked and the file is not there now: someone deleted or moved it.

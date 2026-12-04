@@ -205,11 +205,29 @@ def test_a_half_line_cut_off_on_a_full_disk_still_gets_its_line_saying_so_before
     full.room = 0
     terminal._write_bytes = full
     terminal.admin("device_removed", "dev_1", "Removed Old phone", by="Phone terminal")  # the cut works on a full disk; the line can't be written
-    assert audit(tmp_path).read_bytes().count(b"\n") == 1 and terminal.waiting_lines() == 1  # no half line, and the removal waits
+    assert audit(tmp_path).read_bytes().count(b"\n") == 1  # no half line is left
+    assert terminal.waiting_lines() == 2  # the line saying it was cut is owed, and so is the removal
     full.room = None
     assert terminal.flush_waiting() == 0
     assert [entry["kind"] for entry in lines(audit(tmp_path))] == ["command.run", "audit_repaired", "device_removed", "log_back"]
     assert verify_file(audit(tmp_path)).ok and terminal.repairs == [(2, len(HALF))]
+
+
+def test_a_half_line_cut_off_at_start_on_a_full_disk_is_owed_and_the_log_still_opens(tmp_path, clock):
+    first = make(tmp_path, clock)
+    first.check_now("command.run", "one")
+    with open(audit(tmp_path), "ab") as handle:
+        handle.write(HALF)
+    full = Disk()
+    full.room = 0
+    started = make(tmp_path, clock, write_bytes=full)  # the disk is still full when the server starts
+    assert audit(tmp_path).read_bytes().count(b"\n") == 1  # the half line is cut off
+    assert started.log_problem() == "" and started.waiting_lines() == 1  # the log is not "unable to open": the line saying so is owed
+    full.room = None
+    started._write_bytes = os.write
+    assert started.flush_waiting() == 0
+    assert [entry["kind"] for entry in lines(audit(tmp_path))] == ["command.run", "audit_repaired", "log_back"]
+    assert verify_file(audit(tmp_path)).ok and started.repairs == [(2, len(HALF))]
 
 
 def test_a_server_that_starts_on_half_a_line_cuts_it_off_and_keeps_it_apart(tmp_path, clock):
