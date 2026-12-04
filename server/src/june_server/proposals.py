@@ -325,7 +325,7 @@ class Proposals:
     def spent_today(self) -> Decimal:
         """What today's approvals add up to."""
         today = clock.today()
-        return sum((amount for day, amount, _ in self._approved if day == today), Decimal(0))
+        return sum((amount for day, amount, _ in tuple(self._approved) if day == today), Decimal(0))  # a snapshot: a give-back may come meanwhile
 
     def spending(self, proposal_id: str) -> None:
         """An approved purchase has come to the step that can move money (the order button, or the real card going into

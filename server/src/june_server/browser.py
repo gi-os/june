@@ -61,6 +61,8 @@ RISKY = re.compile(
     re.IGNORECASE,
 )
 
+ALL_TEXT_MOST = 200_000  # the most of a page's text that is read at once, for a total or an order confirmation
+
 # Run in the page. What a control is called: its label, never what's typed in it (and a
 # password field never gives anything away). Whether it sends a form, and whether it's a search.
 _DESCRIBE = """
@@ -83,7 +85,7 @@ el => {
   const link = !!href && !href.startsWith('#') && !/^javascript:/i.test(href) && !el.hasAttribute('onclick');
   const toggle = ['tab', 'checkbox', 'radio', 'switch'].includes(el.getAttribute('role') || '') ||
     el.hasAttribute('aria-expanded') || tag === 'summary' || (tag === 'input' && ['checkbox', 'radio'].includes(type));
-  const sendsTo = (submits && form) ? (el.getAttribute('formaction') ? el.formAction : form.action) || '' : '';
+  const sendsTo = (submits && form) ? (el.getAttribute('formaction') ? el.formAction : form.action) || '' : (field && form ? form.action || '' : '');
   return {name, submits, search, password: type === 'password', field, link, toggle, href: link ? el.href : '', sends_to: String(sendsTo)};
 }
 """
@@ -508,6 +510,8 @@ class PlaywrightBackend(Backend):
         if not self._model_can_read(page):
             return ""
         result = await page.evaluate("() => document.body ? document.body.innerText : ''")
+        if len(result) > ALL_TEXT_MOST:  # a page can be any size: the start and the end of it are what a total sits in
+            result = result[: ALL_TEXT_MOST // 2] + "\n" + result[-ALL_TEXT_MOST // 2 :]
         return result if self._model_can_read(page) else ""
 
     def _ref(self, ref: str):
@@ -878,7 +882,7 @@ def shows_total(text: str, amount: str, currency: str = "") -> bool:
 
 _AMOUNT = re.compile(
     r"(?<![\w.,])(?:(?P<pre>USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|MXN|NZD|SEK|NOK|DKK|KRW|SGD|HKD|BRL|ZAR|PLN)\s?)?(?P<symbol>[$€£¥₹₩])?\s?"
-    r"(?P<number>\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{2})?|\d{1,3}(?:[\u00a0\u202f ]\d{3})+[.,]\d{2}|\d+(?:[.,]\d{2})?)(?:\s?(?:(?P<post>USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|MXN|NZD|SEK|NOK|DKK|KRW|SGD|HKD|BRL|ZAR|PLN)\b|(?P<psym>[$€£¥₹₩])))?(?![\d])"
+    r"(?P<number>\d{1,3}(?:[.,]\d{3}){1,4}(?:[.,]\d{2})?|\d{1,3}(?:[\u00a0\u202f ]\d{3}){1,4}[.,]\d{2}|\d+(?:[.,]\d{2})?)(?:\s?(?:(?P<post>USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|MXN|NZD|SEK|NOK|DKK|KRW|SGD|HKD|BRL|ZAR|PLN)\b|(?P<psym>[$€£¥₹₩])))?(?![\d])"
 )
 _MONEY_WORDS = re.compile(r"\b(total|due|charges?|charged)\b", re.IGNORECASE)
 CHECKOUT = re.compile(
@@ -902,8 +906,8 @@ def _plain(number: str) -> str | None:
     return None
 
 
-_RUNS_ON = re.compile(r"[.,]\d|[A-Za-z]|[   '’]\d{3}(?!\d)")
-_RUNS_BEFORE = re.compile(r"\d[   '’.,]$")
+_RUNS_ON = re.compile(r"[.,]\d|[A-Za-z]|[\u00a0\u202f '\u2019]\d{3}(?!\d)")
+_RUNS_BEFORE = re.compile(r"\d[\u00a0\u202f '\u2019.,]$")
 _FOREIGN_DOLLAR = re.compile(r"[A-Za-z][$€£¥₹₩]\s?$")
 
 

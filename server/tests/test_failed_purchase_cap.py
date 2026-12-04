@@ -4,8 +4,9 @@ An approved purchase's cost counts toward today's cap from the moment it is appr
 fit). That count used to stay when the purchase failed, even when nothing was paid ("The total on the page isn't ... so
 nothing was paid"), and the same purchase was then refused by the cap. Now the cost goes back out when the purchase
 ended before the order step began, and stays counted from that step on, whatever happens next: a restart in the
-middle, a click that threw, a shop that declined afterwards. Only the purchase code can say it ended early, so a
-failure nobody marked stays counted.
+middle, a click that threw, a shop that declined afterwards. A way to spend says ``spending`` right before its step (the
+click, the real card going in, the one-time card opening): a browser purchase that ends without having said so moved no
+money and gives its cost back, and a bare action that says nothing stays counted.
 """
 
 from __future__ import annotations
@@ -119,13 +120,13 @@ def test_only_the_cost_of_that_purchase_goes_back(tmp_path, pinned_day):
             assert proposals.not_spent("prop_b") is True
             return False, "Nothing was paid."
 
-        proposals.add(purchase("prop_a"), action=paid)
-        proposals.add(purchase("prop_b"), action=stopped)  # the same amount on the same day
+        proposals.add(purchase("prop_a", "6.50"), action=paid)
+        proposals.add(purchase("prop_b", "7.25"), action=stopped)  # another amount on the same day
         proposals.decide("prop_a", "approve", 1)
         proposals.decide("prop_b", "approve", 1)
         await settle(proposals, "prop_a")
         await settle(proposals, "prop_b")
-        assert proposals.spent_today() == Decimal("6.50")  # the one that was paid
+        assert proposals.spent_today() == Decimal("6.50")  # the one that was paid, and not the other one
         await proposals.stop()
 
     asyncio.run(run())
@@ -148,6 +149,29 @@ def test_a_cost_goes_back_only_once_and_only_from_a_purchase_that_is_running(tmp
         proposals.decide("prop_b", "deny", 1)
         assert proposals.not_spent("prop_b") is False
         assert proposals.spent_today() == Decimal("6.50")
+        await proposals.stop()
+
+    asyncio.run(run())
+
+
+def test_a_cost_goes_back_once_even_if_it_is_asked_for_twice_while_the_purchase_runs(tmp_path, pinned_day):
+    async def run():
+        proposals = keeper(tmp_path)
+
+        async def stopped():
+            assert proposals.not_spent("prop_a") is True
+            assert proposals.not_spent("prop_a") is False  # already out
+            return False, "Nothing was paid."
+
+        async def paid():
+            return True, "Placed the order."
+
+        proposals.add(purchase("prop_a"), action=stopped)
+        proposals.add(purchase("prop_b", "3.10"), action=paid)
+        proposals.decide("prop_b", "approve", 1)  # another approved purchase, not running yet when the first one ends
+        proposals.decide("prop_a", "approve", 1)
+        await settle(proposals, "prop_a")
+        assert proposals.spent_today() == Decimal("3.10")  # the other purchase stays, and nothing went back twice
         await proposals.stop()
 
     asyncio.run(run())
@@ -279,11 +303,34 @@ def stops_when_the_total_moves_as_the_card_goes_in(shop):
     shop.fake.fill_card = fill_and_raise_the_total
 
 
+def stops_when_the_card_service_fails_as_the_card_opens(shop):
+    fill = shop.fake.fill_card
+
+    async def fill_then_break_the_service(card, origin):
+        done = await fill(card, origin)
+        shop.issuer.fail = "Test issuer said no (500)."  # the next call to the service is the card opening
+        return done
+
+    shop.fake.fill_card = fill_then_break_the_service
+
+
+def stops_when_the_gate_refuses_at_its_last_look(shop):
+    fill = shop.fake.fill_card
+
+    async def fill_then_pause(card, origin):
+        done = await fill(card, origin)
+        Sentinel(shop.june.settings.server.data_dir).pause("a test", by="terminal")  # from a terminal, as the owner would
+        return done
+
+    shop.fake.fill_card = fill_then_pause
+
+
 @pytest.mark.parametrize(
     "stop",
     [
         stops_on_the_page, stops_on_the_total, stops_at_a_form_that_sends_the_card_elsewhere, stops_at_no_card_fields,
         stops_when_the_card_service_says_no, stops_when_the_total_moves_as_the_card_goes_in,
+        stops_when_the_card_service_fails_as_the_card_opens, stops_when_the_gate_refuses_at_its_last_look,
     ],
 )
 def test_every_stop_before_the_order_step_gives_the_cost_back(shop, stop):
@@ -354,6 +401,24 @@ def test_a_saved_card_purchase_stays_counted_once_the_real_card_is_in_the_page(p
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     result, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="20.00", currency="USD")
     assert proposal is None and "spending cap of 60" in result  # 42.50 and 20.00 are past 60
+
+
+def test_a_click_that_spends_gives_its_cost_back_when_the_gate_refuses_it_before_the_click(browsing):
+    client, june, fake = browsing
+    fake.card_field = True
+    with_caps(june)
+    tool(client, june, "browser_open", url="https://shop.example")
+    _, _, _, proposal = tool(client, june, "browser_click", ref="e2", amount="42.50", currency="USD")
+    real = fake.marked_print
+
+    async def marked_then_pause(pin):
+        Sentinel(june.settings.server.data_dir).pause("a test", by="terminal")  # after the OK, before the gate's last look
+        return await real(pin)
+
+    fake.marked_print = marked_then_pause
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and fake.clicked == []  # the gate stopped it before the click
+    assert june.proposals.spent_today() == 0  # and nothing moved, so nothing counts
 
 
 def test_a_click_that_spends_gives_its_cost_back_when_the_page_changed_and_keeps_it_when_the_click_threw(browsing):
