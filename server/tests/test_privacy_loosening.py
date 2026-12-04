@@ -17,6 +17,7 @@ from helpers import fails
 from phone import Phone
 from june_server.autonomy import AutonomyPatch, AutonomyView, MoneyLimits, MoneyPatch
 from june_server.models import Privacy, Space
+from june_server.privacy_service import PrivacyService
 from test_signed_approvals import Device, finished, pair, server  # noqa: F401 (fixture)
 
 URL = "/v1/settings/privacy"
@@ -280,3 +281,25 @@ def test_each_change_is_a_line_in_the_gates_log_with_its_device(server):
     assert [(entry["by"], entry["device"], entry["target"], entry["detail"]) for entry in privacy_lines(server)][-1] == (
         "iPhone", phone.id, "cloud", "approved: never to allowed"
     )
+
+
+# --- one service for the server ---------------------------------------------------------------------------------------
+
+
+def test_the_server_makes_its_one_service_when_it_starts_and_no_request_makes_one(server, monkeypatch):
+    """Two first requests at the same moment must not each make a service: each would hold a waiting request of its own, and a
+    later stricter choice would end only one of them."""
+    made: list[PrivacyService] = []
+    real = PrivacyService.__init__
+
+    def counting(self, *args, **more):
+        made.append(self)
+        real(self, *args, **more)
+
+    monkeypatch.setattr(PrivacyService, "__init__", counting)
+    phone = pair(server, "iPhone", Phone())
+    assert privacy(phone)["cloud"] in ("never", "ask", "allowed")
+    assert patch(phone, {"cloud": "never"}).status_code == 200
+    assert patch(phone, {"cloud": "allowed"}).json()["proposal"]["title"] == TITLE
+    assert made == []
+    assert isinstance(server.app.state.june.privacy_service, PrivacyService)

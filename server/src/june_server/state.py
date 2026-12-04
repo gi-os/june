@@ -69,6 +69,7 @@ from .meetings import Meetings
 from .notes_service import MeetingServices
 from .onboarding import Onboarding
 from .privacy import CATEGORY_WORDS, PrivacyStore
+from .privacy_service import PrivacyService
 from .pinned import Pinned
 from .proposals import DRAFT_CARD, Drafts, Proposals
 from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
@@ -486,6 +487,9 @@ class State:
         )
         self.privacy.connector_named = self.connectors.named_in  # a connector in never_send is "touched" by a message that names it
         self.privacy.label_of = lambda category: CATEGORY_WORDS.get(category) or (self.connectors.title(category) if category in self.connectors else category)
+        # The server's one service for changing them: it keeps the request a looser change waits on, so it is made here, once, and
+        # never by a request (two first requests at the same moment would each make one).
+        self.privacy_service = PrivacyService(self.privacy, self.proposals, self.gate.sentinel)
         self.outlook.keep_home = self.privacy.keep_home  # a new Outlook sign-in is kept home before anything is read
         # The owner's profile and instructions (pinned.py): after SOUL.md in every prompt, a cloud model only when it touches nothing kept home.
         self.pinned = Pinned(settings.server.data_dir, gate=self.gate, proposals=self.proposals)

@@ -9,17 +9,14 @@ from ..deps import OUT, get_state
 from ..models import ConsentBody, Privacy, PrivacyPatch
 from ..privacy_service import PrivacyService
 from ..state import State
-from .proposals import approver, sentinel_of
+from .proposals import approver
 
 router = APIRouter(tags=["Privacy"])
 
 
-def service(request: Request, state: State = Depends(get_state)) -> PrivacyService:
-    """One service for the server, made the first time it is asked for (it keeps the request a looser change waits on)."""
-    found = getattr(request.app.state, "privacy_service", None)
-    if found is None:
-        found = request.app.state.privacy_service = PrivacyService(state.privacy, state.proposals, sentinel_of(request, state))
-    return found
+def service(state: State = Depends(get_state)) -> PrivacyService:
+    """The server's one service (made with the state): it keeps the request a looser change waits on."""
+    return state.privacy_service
 
 
 def caller(request: Request) -> dict[str, str]:
