@@ -9,11 +9,24 @@ final class DeskTaskUITests: XCTestCase {
 
     @MainActor
     func testTheSampleTaskShowsEachLineOnce() {
+        checkTheSampleTask(opening: ["-JuneTab", "desk"], thenTap: nil)
+    }
+
+    /// The way a person gets there: start on Today, then pick Desk. Every tab keeps its own right page alive, so this
+    /// is where a task was read by two pages at once.
+    @MainActor
+    func testTheSampleTaskShowsEachLineOnceAfterPickingDesk() {
+        checkTheSampleTask(opening: ["-JuneTab", "today"], thenTap: "Desk")
+    }
+
+    @MainActor
+    private func checkTheSampleTask(opening: [String], thenTap tab: String?) {
         let app = XCUIApplication()
         app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneWelcomed", "YES",
-                               "-JuneTab", "desk", "-JuneWide", "YES", "-serverURL", ""]
+                               "-JuneWide", "YES", "-serverURL", ""] + opening
         app.launch()
         XCTAssertTrue(app.buttons["Days"].firstMatch.waitForExistence(timeout: 15), "No tabs")
+        if let tab { app.buttons[tab].firstMatch.tap() }
 
         let row = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Sort the camera roll'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15), "No sample task on Desk")
