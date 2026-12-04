@@ -516,8 +516,8 @@ class Research:
             acted = await self.gate.act(
                 KIND, AGENT, asked.question, turn, hand, ask=ask or (None if composed else started_by_owner), says=asked.question, ask_anyway=composed,
             )
-        except JunePaused:
-            return fail("June was paused, so this stopped.")
+        except JunePaused as stop:
+            return fail(f"{stop}, so this stopped." if str(stop) else "June was paused, so this stopped.")  # her own trouble has words
         except Stopped as stop:
             return fail(str(stop))
         if not acted.ran:
@@ -554,7 +554,7 @@ class Research:
         draft = None
         for _ in range(state.budget.pages * 2 + 10):
             if self.gate.paused:
-                raise JunePaused
+                raise JunePaused(self.gate.sentinel.trouble())
             state.check()
             if state.out_of_time():
                 break
@@ -708,7 +708,7 @@ class Research:
             return Page(url, problem="The page took too long.")
         except hands.Refused as stop:
             if self.gate.paused:
-                raise JunePaused from None
+                raise JunePaused(self.gate.sentinel.trouble()) from None
             return Page(url, problem=f"It wasn't read: {stop}")
         except Exception as problem:  # one page that fails is one page; the run goes on
             return Page(url, problem=f"The page couldn't be read ({type(problem).__name__}).")

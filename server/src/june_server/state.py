@@ -122,7 +122,7 @@ from .brain_watch import BrainWatch
 from .checkins import Checkins
 from .stream import Stream
 from .claude import RAW, ClaudeBrain, prepared_image
-from .commands import Commands, list_files, read_file
+from .commands import Commands, list_files, read_file, stop_all as stop_commands
 from .budgets import FILE as BUDGETS_FILE
 from .budgets import Budgets, metered
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
@@ -563,6 +563,7 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        await asyncio.to_thread(stop_commands)  # a command runs in a session of its own: nothing else ends it with the server
         style_job, self._style_job = self._style_job, None
         if style_job is not None:
             style_job.cancel()
@@ -638,8 +639,11 @@ class State:
 
     def styled_draft(self, draft: Draft) -> Draft:
         note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
-        # Whether Send works for it now: an email only while sending mail is switched on (Autonomy).
-        return draft.model_copy(update={"style_note": note, "can_send": self._mail_on() if draft.kind == "email" else True})
+        # Whether Send works for it now: an email only while sending mail is switched on (Autonomy), and nothing at all on a
+        # server where no mail or text is delivered yet (``Drafts.sends``, false on a real server today). The app hides Send
+        # then, instead of offering one that asks for an approval and ends "Not sent".
+        works = self.drafts.sends and (self._mail_on() if draft.kind == "email" else True)
+        return draft.model_copy(update={"style_note": note, "can_send": works})
 
     def _mail_on(self) -> bool:
         """Whether sending mail is switched on. A server with no autonomy settings attached (a test's own Sentinel) has no switch."""
@@ -3566,8 +3570,9 @@ class State:
             (cloud turned off, or more kept home), it stops: what it holds was gathered under the old ones."""
             if self._tightened(brain, withheld):
                 raise PrivacyChanged
-            if self.gate.paused:
-                raise JunePaused
+            trouble = self.gate.sentinel.trouble()  # her own: a policy file she can't read, a log she can't write
+            if trouble or self.gate.paused:
+                raise JunePaused(trouble)  # no words for a pause the owner asked for
 
         draft = ""
         try:
@@ -3615,8 +3620,11 @@ class State:
             run.emit("message", dump(self._task_message(run, "your privacy settings changed, so this stopped", tools, brain.where)))
             run.emit("status", {"status": "failed"})
             return
-        except JunePaused:
-            run.emit("message", dump(self._task_message(run, "June is paused, so this stopped", tools, brain.where)))
+        except JunePaused as stop:
+            if why := str(stop):  # she stopped herself: the owner sees why, here and on Today, not "paused"
+                run.emit("step", {"summary": why})
+                self.brain_watch.look_at_gate()
+            run.emit("message", dump(self._task_message(run, f"{why}, so this stopped" if why else "June is paused, so this stopped", tools, brain.where)))
             run.emit("status", {"status": "failed"})
             return
         except ModelError as problem:

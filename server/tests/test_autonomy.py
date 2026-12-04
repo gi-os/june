@@ -338,6 +338,36 @@ def test_the_doctor_lists_what_the_file_says_that_the_settings_override(tmp_path
     assert any("docs/*" in note and "ignored" in note for note in notes)
 
 
+def doctor_lines(tmp_path):
+    from types import SimpleNamespace
+
+    from june_server.config import ServerSettings, Settings
+    from june_server.doctor import Doctor
+
+    return Doctor.autonomy(SimpleNamespace(settings=Settings(server=ServerSettings(data_dir=tmp_path))))
+
+
+def test_the_doctor_says_what_going_back_to_0_6_0_would_lose_on_a_server_that_kept_the_old_file(tmp_path):
+    (tmp_path / "sentinel.json").write_text(json.dumps({"profile": "strict", "daily_spending_cap": "80"}))
+    Autonomy.open(tmp_path, Sentinel(tmp_path))  # the first start moves the policy settings and keeps a copy
+    assert (tmp_path / "sentinel.json.before-autonomy").is_file()
+    rollback = [line for line in doctor_lines(tmp_path) if line.what == "Rollback"]
+    assert len(rollback) == 1 and rollback[0].state == "ok"
+    for words in ("0.6.0", "autonomy.json", "sentinel.json.before-autonomy", "not carried back", "deploy.md"):
+        assert words in rollback[0].text, words
+
+
+def test_the_doctor_has_no_rollback_line_on_a_server_that_never_moved_anything(tmp_path):
+    (tmp_path / "sentinel.json").write_text(json.dumps({"rules": [{"kind": "mcp.call", "target": "docs/*", "verdict": "allow"}]}))
+    assert not [line for line in doctor_lines(tmp_path) if line.what == "Rollback"]
+    assert not [line for line in doctor_lines(tmp_path / "nothing-here") if line.what == "Rollback"]
+
+
+def test_the_rollback_line_stays_when_the_policy_file_is_gone(tmp_path):
+    (tmp_path / "sentinel.json.before-autonomy").write_text("{}")
+    assert [line.what for line in doctor_lines(tmp_path)] == ["Rollback"]
+
+
 # --- the taint rule ---------------------------------------------------------------------------------------
 
 
