@@ -32,6 +32,18 @@ final class BrowserModel {
     private(set) var handBacks = 0
     /// True once something came through, so a later drop reads "Reconnecting" and not "Connecting".
     private var hasConnected = false
+    /// Where your finger is while it is pressed on the page, in page pixels. A press always ends with an `up`.
+    private(set) var pointerAt: CGPoint?
+    private var lastPointerMove: Date?
+    /// When the finger last moved while pressed (a repeat of the same place is not a move).
+    private var pointerMovedAt: Date?
+    private var keepAlive: Task<Void, Never>?
+    /// The server drops moves that come faster than about 30 a second (never a `down` or an `up`).
+    static let pointerGap: TimeInterval = 1.0 / 30
+    /// A finger that has not moved for this long is let go of: repeating a press every few seconds would keep the server's
+    /// own ten seconds and two minutes from ever running out, so a press whose end never came would be held for as long
+    /// as the view is open.
+    static let pointerStillLimit: TimeInterval = 60
 
     private var live: (any BrowserLive)?
     private var outbox: AsyncStream<BrowserUp>.Continuation?
@@ -42,15 +54,19 @@ final class BrowserModel {
     private let retryDelay: (Int) -> Duration
     private let idleLimit: TimeInterval
     private let now: () -> Date
+    /// The server lets go of a press after ten seconds without a pointer message: one held still says so this often.
+    private let keepAliveEvery: Duration
 
     /// `retryDelay` is how long to wait before the given try (1, 2, ...).
     init(retryDelay: @escaping (Int) -> Duration = { .seconds(min($0, 3)) },
          idleLimit: TimeInterval = BrowserIdle.limit,
          now: @escaping () -> Date = { .now },
+         keepAliveEvery: Duration = .seconds(4),
          make: @escaping () throws -> any BrowserLive) {
         self.retryDelay = retryDelay
         self.idleLimit = idleLimit
         self.now = now
+        self.keepAliveEvery = keepAliveEvery
         self.make = make
     }
 
@@ -67,6 +83,10 @@ final class BrowserModel {
     }
 
     var canHandBack: Bool { connected && (state == .yours || state == .needsYou) }
+
+    /// A press that stays down while it moves goes only where the server said it asked for help: a server that sends
+    /// no `help` is an older one, and a long press there is a plain tap.
+    var canDrag: Bool { connected && help != nil }
 
     /// Whose page it is while June waits for you or you have the browser: where the page is now, not where she asked.
     var place: BrowserPlace? {
@@ -98,6 +118,9 @@ final class BrowserModel {
         generation &+= 1
         run?.cancel()
         run = nil
+        // A press still down is let go of first (the server also lets go when the socket closes).
+        if let at = pointerAt { outbox?.yield(.pointer(.up, x: at.x, y: at.y)) }
+        endPointer()
         outbox?.finish()
         outbox = nil
         live?.close()
@@ -143,6 +166,7 @@ final class BrowserModel {
             live = nil
             self.outbox = nil
             connected = false
+            endPointer()   // the server let go when the socket closed
             if giveUp != nil { break }
             attempt += 1
             try? await Task.sleep(for: retryDelay(attempt))
@@ -169,6 +193,11 @@ final class BrowserModel {
             self.state = state
             self.note = note
             self.help = help
+            // The browser is no longer yours, or there is no request any more: the server has let go of any press (a hand
+            // back from another phone or the web client, June using the browser again, the wait ending). It is forgotten
+            // without a word, so the lift that follows sends nothing: an `up` is your input, and it would take the browser
+            // back from her.
+            if state != .yours || help == nil { endPointer() }
             switch state {
             case .needsYou:
                 // She stopped (again): what she asks now, and the "carrying on" line is over.
@@ -191,7 +220,29 @@ final class BrowserModel {
     /// Sends input to the page. Nothing is sent, and nothing changes here, while the socket is down.
     func send(_ message: BrowserUp) {
         guard connected, let outbox else { return }
+        if case .pointer(let phase, let x, let y) = message {
+            switch phase {
+            case .down:
+                pointerAt = CGPoint(x: x, y: y)
+                lastPointerMove = now()
+                pointerMovedAt = now()
+                startKeepAlive()
+            case .move:
+                guard let was = pointerAt else { return }
+                let here = CGPoint(x: x, y: y)
+                if here != was { pointerMovedAt = now() }
+                pointerAt = here
+                // Faster than the server takes is dropped; the `up` carries the last place anyway.
+                if let last = lastPointerMove, now().timeIntervalSince(last) < Self.pointerGap { return }
+                lastPointerMove = now()
+            case .up:
+                guard pointerAt != nil else { return }
+                endPointer()
+            }
+        }
         if message == .handBack {
+            // A press still down is let go of first, so the page is never left with a button held.
+            if let at = pointerAt { outbox.yield(.pointer(.up, x: at.x, y: at.y)); endPointer() }
             handBacks += 1
             handedBackAt = now()
             lastInput = nil
@@ -202,6 +253,40 @@ final class BrowserModel {
             if state != .yours { state = .yours; note = nil }
         }
         outbox.yield(message)
+    }
+}
+
+extension BrowserModel {
+    private func startKeepAlive() {
+        keepAlive?.cancel()
+        keepAlive = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: self?.keepAliveEvery ?? .seconds(4))
+                guard !Task.isCancelled, let self, let at = self.pointerAt else { return }
+                // A finger that has not moved for a minute is let go of (the press is still there for the server, which
+                // has been told every few seconds, so this `up` is a proper end).
+                if let moved = self.pointerMovedAt, self.now().timeIntervalSince(moved) >= BrowserModel.pointerStillLimit {
+                    self.releasePointer()
+                    return
+                }
+                self.send(.pointer(.move, x: at.x, y: at.y))
+            }
+        }
+    }
+
+    private func endPointer() {
+        pointerAt = nil
+        lastPointerMove = nil
+        pointerMovedAt = nil
+        keepAlive?.cancel()
+        keepAlive = nil
+    }
+
+    /// Lets go of a press where it last was, for a lift whose own place can't be worked out (the page has no size just
+    /// then): a press is never left down. Nothing goes when none is down.
+    func releasePointer() {
+        guard let at = pointerAt else { return }
+        send(.pointer(.up, x: at.x, y: at.y))
     }
 }
 
@@ -274,6 +359,9 @@ private struct BrowserContent: View {
     @State private var doneCount = 0
     /// How many times a warning has come up.
     @State private var cautionCount = 0
+    /// Where a finger is pressed on the page (in the page view's points), and how many presses there have been.
+    @State private var holdPoint: CGPoint?
+    @State private var holdCount = 0
     @State private var dragAccum = CGSize.zero
     /// Where the finger that is moving the page came down, as a pixel of the page.
     @State private var dragAnchor: CGPoint?
@@ -301,6 +389,7 @@ private struct BrowserContent: View {
         .sensoryFeedback(.success, trigger: model.handBacks)
         .onChange(of: model.handBacks) { AccessibilityNotification.Announcement("June is carrying on").post() }
         .sensoryFeedback(.warning, trigger: cautionCount)
+        .sensoryFeedback(.impact(weight: .medium), trigger: holdCount)
         .sensoryFeedback(.success, trigger: doneCount)
         .onChange(of: model.caution) { _, text in
             guard let text else { return }
@@ -469,18 +558,28 @@ private struct BrowserContent: View {
     private var page: some View {
         pageCanvas
             .gesture(tapGesture)
+            .gesture(holdGesture)
             .gesture(dragGesture)
             .gesture(pinchGesture)
             .modifier(PageAccessibility(title: model.title,
                                         zoomIn: { zoom(by: Self.zoomStep) },
                                         zoomOut: { zoom(by: Self.zoomOutStep) },
                                         fit: { viewport = BrowserViewport() }))
+            // A turn of the phone or a bigger text size builds the page again, and the finger's recognizer goes with the
+            // old one without a word: a press is let go of as the page goes.
+            .onDisappear { model.releasePointer(); holdPoint = nil }
     }
 
     private var pageCanvas: some View {
         ZStack {
             Color.gridPaper
             pageImage
+            if let holdPoint, model.pointerAt != nil {
+                // Where the press is, around the finger that covers it. Gone when the press is: the server let go of it, or
+                // the app did.
+                Circle().stroke(Color.clay, lineWidth: 3).frame(width: 60, height: 60)
+                    .position(holdPoint).allowsHitTesting(false).accessibilityHidden(true)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -505,6 +604,14 @@ private struct BrowserContent: View {
 
     private var tapGesture: PageTap {
         PageTap { point in tap(point) }
+    }
+
+    /// A finger held on the page presses there and drags, where the server takes it; else a long press is a tap.
+    private var holdGesture: PageHold {
+        PageHold(enabled: model.canDrag,
+                 onDown: { point in holdDown(point) },
+                 onMove: { point in holdMove(point) },
+                 onUp: { point in holdUp(point) })
     }
 
     private var dragGesture: PageDrag {
@@ -606,6 +713,36 @@ private struct BrowserContent: View {
         addressFocused = false   // a tap on the page leaves the address
         lastTap = p
         model.send(.tap(x: p.x.rounded(), y: p.y.rounded()))
+    }
+
+    /// A finger held on the page presses there, drags with it, and lets go where it lifts: a slider, a drag puzzle.
+    private func holdDown(_ point: CGPoint) {
+        // A press starts on the page itself, as a tap does: a finger resting on the paper beside the page presses nothing
+        // (no press, no ring, no tap you can feel). Only a move or the lift that follows may run off the page.
+        guard let p = viewport.framePoint(point, view: viewSize, frame: model.frameSize) else { return }
+        holdPoint = point
+        holdCount += 1
+        addressFocused = false
+        lastTap = p
+        model.send(.pointer(.down, x: p.x.rounded(), y: p.y.rounded()))
+    }
+
+    private func holdMove(_ point: CGPoint) {
+        // Nothing moves without a press: one that never started (beside the page), or that the server let go of.
+        guard model.pointerAt != nil,
+              let p = viewport.framePointClamped(point, view: viewSize, frame: model.frameSize) else { return }
+        holdPoint = point
+        model.send(.pointer(.move, x: p.x.rounded(), y: p.y.rounded()))
+    }
+
+    private func holdUp(_ point: CGPoint) {
+        holdPoint = nil
+        // A lift whose place can't be worked out still lets go, where the press last was.
+        guard let p = viewport.framePointClamped(point, view: viewSize, frame: model.frameSize) else {
+            model.releasePointer()
+            return
+        }
+        model.send(.pointer(.up, x: p.x.rounded(), y: p.y.rounded()))
     }
 
     /// The finger moves the zoomed page; what the page can't take scrolls the page itself.
@@ -740,6 +877,12 @@ private struct BrowserBannerView: View {
                     .font(.footnote).foregroundStyle(Color.ink2)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("browserNoteDetail")
+            }
+            if let hint = banner.dragHint {
+                Text(hint)
+                    .font(.footnote).foregroundStyle(Color.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("browserHint")
             }
             if let done = banner.doneLine {
                 Label(done, systemImage: "checkmark.circle.fill")

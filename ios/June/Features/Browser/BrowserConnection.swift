@@ -62,9 +62,16 @@ enum BrowserKey: String, Sendable, CaseIterable {
     case up = "ArrowUp", down = "ArrowDown", left = "ArrowLeft", right = "ArrowRight"
 }
 
+/// Where a press on the page is: just came down, moving, or let go (new in 0.13, for sliders and drag puzzles).
+enum BrowserPointerPhase: String, Sendable {
+    case down, move, up
+}
+
 /// Messages to the server. Positions are in frame pixels.
 enum BrowserUp: Sendable, Equatable {
     case tap(x: Double, y: Double)
+    /// A press on the page that stays down while it moves. Always ends with `up`.
+    case pointer(BrowserPointerPhase, x: Double, y: Double)
     case scroll(x: Double, y: Double, dx: Double, dy: Double)
     case text(String)
     case key(BrowserKey)
@@ -99,6 +106,7 @@ enum BrowserCodec {
         let object: [String: Any]
         switch up {
         case .tap(let x, let y): object = ["type": "tap", "x": x, "y": y]
+        case .pointer(let phase, let x, let y): object = ["type": "pointer", "phase": phase.rawValue, "x": x, "y": y]
         case .scroll(let x, let y, let dx, let dy): object = ["type": "scroll", "x": x, "y": y, "dx": dx, "dy": dy]
         case .text(let text): object = ["type": "text", "text": text]
         case .key(let key): object = ["type": "key", "key": key.rawValue]

@@ -35,6 +35,16 @@ struct BrowserViewport: Equatable, Sendable {
         return CGPoint(x: min(max(x, 0), frame.width - 1), y: min(max(y, 0), frame.height - 1))
     }
 
+    /// Like `framePoint`, but a point past the edge of the page counts as the edge: a drag that runs off the page is
+    /// still a drag, and lets go at the edge.
+    func framePointClamped(_ point: CGPoint, view: CGSize, frame: CGSize) -> CGPoint? {
+        let rect = pageRect(view: view, frame: frame)
+        guard rect.width > 0 else { return nil }
+        let inside = CGPoint(x: min(max(point.x, rect.minX), rect.maxX - 0.001),
+                             y: min(max(point.y, rect.minY), rect.maxY - 0.001))
+        return framePoint(inside, view: view, frame: frame)
+    }
+
     /// A move in view points as a distance in page pixels.
     func frameDistance(_ points: CGSize, view: CGSize, frame: CGSize) -> CGSize {
         let rect = pageRect(view: view, frame: frame)

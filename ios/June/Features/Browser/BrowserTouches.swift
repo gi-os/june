@@ -107,3 +107,37 @@ struct PagePinch: UIGestureRecognizerRepresentable {
         }
     }
 }
+
+/// One finger held still, then moved: it presses on the page and drags, for a slider or a drag puzzle. Off unless the
+/// server takes it (`enabled`): then a long press is a plain tap, as before.
+struct PageHold: UIGestureRecognizerRepresentable {
+    var enabled: Bool
+    var onDown: @MainActor (CGPoint) -> Void
+    var onMove: @MainActor (CGPoint) -> Void
+    /// Called with where the finger was when it lifted or the gesture was taken away, so a press always ends.
+    var onUp: @MainActor (CGPoint) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let hold = UILongPressGestureRecognizer()
+        hold.minimumPressDuration = 0.35
+        hold.numberOfTouchesRequired = 1
+        hold.allowableMovement = 10   // a finger that moves sooner is a scroll, not a press
+        hold.isEnabled = enabled
+        return hold
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        // Turned off while it is held, the recognizer is cancelled, and that ends the press too.
+        recognizer.isEnabled = enabled
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        let here = context.converter.localLocation
+        switch recognizer.state {
+        case .began: onDown(here)
+        case .changed: onMove(here)
+        case .ended, .cancelled, .failed: onUp(here)
+        default: break
+        }
+    }
+}
