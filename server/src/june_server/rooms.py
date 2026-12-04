@@ -732,6 +732,10 @@ async def _session_streams(spawned: Spawned):
                 text = line.decode("utf-8", "replace").strip()
                 if not text:
                     continue
+                if text.startswith('{"june_stopped"'):  # a launcher's word for why the program stopped: not a message
+                    with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+                        spawned.last_words = " ".join(str(json.loads(text)["june_stopped"]).split())[:300]
+                    continue
                 try:
                     message = SessionMessage(mcp_types.jsonrpc_message_adapter.validate_json(text, by_name=False))
                 except ValueError as problem:

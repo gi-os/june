@@ -9,7 +9,8 @@ package's digest. The full design is `docs/app-packages.md` in June's repository
 - `view.py`: the page. Reads one JSON object on standard input, prints one: `{"blocks": [...], "state": {...}}`.
 - `background.py`: runs on its schedule. Prints `{"notes": [...], "items": [...], "cache": {...}}`. It has no hands:
   it can't call tools, and it reaches its hosts with reads only.
-- `tools/server.py`: an MCP server over standard input and output. List each tool in `[[tools.tool]]`.
+- `tools/server.py`: an MCP server over standard input and output, written with the standard library: the workroom
+  has no MCP package. List each tool in `TOOLS` and in `[[tools.tool]]`.
 - `SKILL.md`: how June should use the app.
 - `sample/`: invented data for `june app run` and `june app check`: `data.json`, `state.json`, `cache.json`, and
   `http.jsonl` (one `{"host", "method", "path", "status", "body"}` per line) for what your hosts answer.
@@ -31,8 +32,8 @@ App code is Python 3.12, the standard library and what the workroom has.
 
 ## The loop
 
-1. `june app check <folder>`: the manifest, files, digest, secrets, addresses in the code, tool classes, and a run of
-   the view and background part on the samples.
+1. `june app check <folder>`: the manifest, files, digest, secrets, addresses in the code, tool classes, a run of
+   the view and background part on the samples, and a start of the tools program that lists its tools.
 2. `june app run <folder> view`, `background` or `tool NAME --args '{"…": "…"}'`: one part, with the real proxy rules.
 3. `june app install <folder>`: June makes the install card; the owner approves it on the phone.
 4. `june app logs <install id>`: each run and call.

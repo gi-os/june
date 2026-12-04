@@ -68,22 +68,68 @@ notes = [{"key": "example-1", "text": "An example is due 2026-12-04.", "priority
 print(json.dumps({"notes": notes, "items": items, "cache": cache}))
 '''
 
-TOOLS = '''"""Tools June may call, as an MCP server over standard input and output."""
+TOOLS = """\"\"\"Tools June may call: a small MCP server over standard input and output, with the standard library only.
 
-from mcp.server.mcpserver import MCPServer
+The workroom has Python and its standard library and nothing else, so this needs no package. Each line on standard
+input is one JSON-RPC message, and each answer is one line on standard output. To add a tool, write a function, put
+it in TOOLS with what its arguments look like (a JSON schema), and list it in app.toml's [[tools.tool]].
+\"\"\"
 
-server = MCPServer("NAME")
+import json
+import sys
 
 
-@server.tool()
 def say_hello(name: str) -> str:
-    """Say hello to someone by name."""
+    \"\"\"Say hello to someone by name.\"\"\"
     return f"Hello, {name}"
 
 
+TOOLS = {
+    "say_hello": (say_hello, {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}),
+}
+
+
+def answer(message: dict) -> dict | None:
+    \"\"\"The reply to one message, or None for a notification (it has no id).\"\"\"
+    if "id" not in message:
+        return None
+    method, params = message.get("method"), message.get("params") or {}
+    if method == "initialize":
+        result = {
+            "protocolVersion": params.get("protocolVersion", "2025-06-18"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "NAME", "version": "0.1.0"},
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": [
+            {"name": name, "description": (function.__doc__ or "").strip(), "inputSchema": schema}
+            for name, (function, schema) in TOOLS.items()
+        ]}
+    elif method == "tools/call" and params.get("name") in TOOLS:
+        function, _ = TOOLS[params["name"]]
+        try:
+            text, failed = str(function(**(params.get("arguments") or {}))), False
+        except Exception as problem:  # the tool failed: say so, and keep serving
+            text, failed = f"{type(problem).__name__}: {problem}", True
+        result = {"content": [{"type": "text", "text": text}], "isError": failed}
+    else:
+        return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": f"No such method or tool: {method}"}}
+    return {"jsonrpc": "2.0", "id": message["id"], "result": result}
+
+
+def main() -> None:
+    for line in sys.stdin:
+        if line.strip():
+            reply = answer(json.loads(line))
+            if reply is not None:
+                print(json.dumps(reply), flush=True)
+
+
 if __name__ == "__main__":
-    server.run("stdio")
-'''
+    main()
+"""
 
 
 def manifest_for(app_id: str, name: str, *, view: bool, tools: bool, background: bool) -> str:
@@ -268,6 +314,8 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
             if not runs:
                 raise SystemExit("june app: the background part didn't run to the end.")
             out = {"runs": runs}
+        elif part == "tools":  # start the tools program and list its tools, as an install does first
+            out = {"tools": sorted(t.name for t in await runtime.list_tools(record, m))}
         elif part == "tool":
             listed = {t.name: t for t in await runtime.list_tools(record, m)}
             if tool not in listed:
@@ -279,7 +327,7 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
             sent, failed = await gate.do(decision, hands.app_call(runtime, record, m, record.accounts[0].id if record.accounts else "", spec, arguments or {}))
             out = {"result": sent, "failed": failed}
         else:
-            raise SystemExit(f"june app: {part} isn't a part (view, background or tool NAME)")
+            raise SystemExit(f"june app: {part} isn't a part (view, background, tools or tool NAME)")
         out["requests"] = [list(seen) for seen in site.seen]
         log_file = packages.store.folder(record.install_id) / "runs.jsonl"
         out["log"] = [json.loads(line) for line in log_file.read_text().splitlines()] if log_file.is_file() else []
@@ -331,6 +379,14 @@ def check(folder: Path, *, catalog: bool = False, run: bool = True, here: bool =
                     problems.append(f"the {part} asked {method} {host}{path} and got {status}")
             except SystemExit as stopped:
                 problems.append(f"the {part} didn't run on the samples: {str(stopped.code).removeprefix('june app: ')}")
+        if m.tools_run:  # an install starts the tools program and lists its tools first: so does the check
+            try:
+                listed = asyncio.run(dry_run(folder, "tools", say=say, catalog=catalog, here=here))["tools"]
+                say(f"✓ tools started and listed {', '.join(listed) or 'none'}")
+                if missing := [tool.name for tool in m.tools if tool.name not in listed]:
+                    problems.append(f"its tools program doesn't have {', '.join(missing)}, which app.toml lists")
+            except SystemExit as stopped:
+                problems.append(f"the tools didn't start: {str(stopped.code).removeprefix('june app: ')}")
     for problem in problems:
         say(f"✗ {problem}")
     say("")
@@ -425,7 +481,7 @@ def run(argv: list[str], say: Callable[[str], None] = print) -> int:
     checked.add_argument("--run-here", action="store_true", help="with no workroom, run it as a plain program here (only code you trust)")
     ran = commands.add_parser("run", help="run one part on the samples")
     ran.add_argument("folder", type=Path)
-    ran.add_argument("part", nargs="?", default="view", choices=("view", "background", "tool"))
+    ran.add_argument("part", nargs="?", default="view", choices=("view", "background", "tools", "tool"))
     ran.add_argument("tool", nargs="?", default="")
     ran.add_argument("--args", default="{}", help="the tool's arguments, as JSON")
     ran.add_argument("--action", default=None)
