@@ -59,6 +59,17 @@ FOCUS_DEPTH = 6  # frames inside frames the server follows the focus into
 REASONS = ("person_check", "one_time_code", "sign_in", "payment", "other")
 PERSON_CHECK_BODY = "Open it to do the check, then give it back."
 
+# Your finger on the live view, for sliders, drag puzzles and press-and-hold: down, moves, up (contract: pointer).
+POINTER = ("down", "move", "up")
+MOVE_GAP = 0.025  # moves closer together than this are dropped (about 40 a second); never a down or an up
+LET_GO_AFTER = 10.0  # a pointer held down with no message from you for this long is let go
+# Frames go out to the live view at most this often: about ten a second, twenty while your finger is down. A spinner
+# alone would send sixty, and a page that's still sends none. Chromium's own frames are acknowledged at once (it drops a
+# frame it can't send while it waits), and the newest one waits for its turn, so the last picture always goes out.
+FRAME_GAP = 0.1
+FRAME_GAP_PRESSED = 0.05
+QUALITY, QUALITY_YOURS = 60, 80  # JPEG quality; sharper while June needs you or you have the browser
+
 # Clicks that buy, send, book or delete need your OK first.
 # Links that sign out, close or cancel something are risky to follow too.
 LEAVING = re.compile(r"\b(log ?out|sign ?out|close (?:my |your )?account|cancel|unsubscribe|deactivate)\b", re.IGNORECASE)
@@ -207,6 +218,13 @@ class Backend:
     async def tap(self, x: float, y: float) -> None: ...
     async def type_text(self, text: str) -> None: ...
     async def press(self, key: str) -> None: ...
+    async def pointer(self, phase: str, x: float, y: float) -> None: ...
+
+    def pace(self, pressed: bool) -> None:
+        """Frames come faster while your finger is down (``FRAME_GAP_PRESSED``)."""
+
+    async def sharpen(self, on: bool) -> None:
+        """Sharper frames while June needs you or you have the browser (``QUALITY_YOURS``)."""
 
     async def probe(self) -> dict:
         """What the page shows of a person check, for ``person_check.find``: never what's typed, never an answer."""
@@ -256,6 +274,12 @@ class PlaywrightBackend(Backend):
         self._page = None
         self._cdp = None
         self._watching = False
+        self._quality = QUALITY
+        self._frame_gap = FRAME_GAP
+        self._latest: tuple[str, int, int] | None = None  # the newest frame, waiting for its turn to go out
+        self._sent_at = float("-inf")
+        self._sending: asyncio.TimerHandle | None = None
+        self._casting = asyncio.Lock()  # one screencast start or stop at a time
         self._on_frame = None
         self._on_page = None
         self._stopping = False
@@ -395,11 +419,20 @@ class PlaywrightBackend(Backend):
             self._on_page()
 
     async def _screencast(self, on: bool) -> None:
+        # A navigation, a change of quality and a new viewer can each start it again. One at a time, or two that overlap
+        # would leave a second capture running that nothing stops; and one that comes after the last viewer left starts nothing.
+        async with self._casting:
+            await self._cast(on and self._watching)
+
+    async def _cast(self, on: bool) -> None:
         if self._cdp is not None:
             with contextlib.suppress(Exception):
                 await self._cdp.send("Page.stopScreencast")
                 await self._cdp.detach()
             self._cdp = None
+        if self._sending is not None:
+            self._sending.cancel()
+            self._sending, self._latest = None, None
         if not on or self._page is None:
             return
         try:
@@ -409,24 +442,51 @@ class PlaywrightBackend(Backend):
             self._cdp = None
             return
 
+        async def ack(session_id) -> None:
+            with contextlib.suppress(Exception):  # the screencast stopped meanwhile
+                await cdp.send("Page.screencastFrameAck", {"sessionId": session_id})
+
         def frame(event) -> None:
-            asyncio.ensure_future(cdp.send("Page.screencastFrameAck", {"sessionId": event["sessionId"]}))
+            asyncio.ensure_future(ack(event["sessionId"]))  # at once: a frame Chromium can't send while it waits is lost
             meta = event.get("metadata") or {}
-            if self._on_frame:
-                width = int(meta.get("deviceWidth") or VIEWPORT[0])
-                height = int(meta.get("deviceHeight") or VIEWPORT[1])
-                self._on_frame(event["data"], width, height)
+            self._latest = (event["data"], int(meta.get("deviceWidth") or VIEWPORT[0]), int(meta.get("deviceHeight") or VIEWPORT[1]))
+            self._send_soon()
 
         cdp.on("Page.screencastFrame", frame)
         try:
-            await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 60, "maxWidth": VIEWPORT[0], "maxHeight": VIEWPORT[1]})
+            await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": self._quality, "maxWidth": VIEWPORT[0], "maxHeight": VIEWPORT[1]})
         except Exception as problem:
             log.info("No live picture for now: %s", type(problem).__name__)
             self._cdp = None
 
+    def _send_soon(self) -> None:
+        """The newest frame goes out a frame gap after the last one sent, or now; one already waiting takes it."""
+        if self._sending is not None:
+            return
+        loop = asyncio.get_running_loop()
+        self._sending = loop.call_at(max(loop.time(), self._sent_at + self._frame_gap), self._send)
+
+    def _send(self) -> None:
+        self._sending = None
+        latest, self._latest = self._latest, None
+        if latest is None or not self._on_frame:
+            return
+        self._sent_at = asyncio.get_running_loop().time()
+        self._on_frame(*latest)
+
     async def watch(self, on: bool) -> None:
         self._watching = on
         await self._screencast(on)
+
+    def pace(self, pressed: bool) -> None:
+        self._frame_gap = FRAME_GAP_PRESSED if pressed else FRAME_GAP
+
+    async def sharpen(self, on: bool) -> None:
+        quality = QUALITY_YOURS if on else QUALITY
+        if quality != self._quality:
+            self._quality = quality
+            if self._watching:
+                await self._screencast(True)
 
     async def stop(self) -> None:
         self._stopping = True  # pages closing now isn't a popup closing itself
@@ -630,6 +690,15 @@ class PlaywrightBackend(Backend):
             except Exception:  # the page is between documents, or the frame went while we looked
                 return None
         return None
+
+    async def pointer(self, phase: str, x: float, y: float) -> None:
+        """Your finger on the live view: pressed, moved and let go as it comes, never smoothed or timed here."""
+        mouse = self._page.mouse
+        await mouse.move(x, y)
+        if phase == "down":
+            await mouse.down()
+        elif phase == "up":
+            await mouse.up()
 
     async def _first(self, selectors, within=None):
         for selector in selectors:
@@ -919,6 +988,39 @@ def web_address(url: str) -> str | None:
     return url if parts.scheme in ("http", "https") and parts.hostname else None
 
 
+class Viewer:
+    """One live view's messages: the newest state, the newest page and the newest frame. Each is a snapshot, so a slow
+    phone never builds a backlog, not even from a page that changes its address in a loop, and the last one of a burst
+    is never the one it misses. State and page come in the order they last changed, the frame after them."""
+
+    def __init__(self) -> None:
+        self._messages: dict[str, dict] = {}  # by type, in the order each last changed
+        self._frame: dict | None = None
+        self._ready = asyncio.Event()
+
+    def put_nowait(self, message: dict) -> None:
+        if message.get("type") == "frame":
+            self._frame = message
+        else:
+            kind = str(message.get("type"))
+            self._messages.pop(kind, None)
+            self._messages[kind] = message
+        self._ready.set()
+
+    async def get(self) -> dict:
+        while True:
+            if self._messages:
+                return self._messages.pop(next(iter(self._messages)))
+            if self._frame is not None:
+                frame, self._frame = self._frame, None
+                return frame
+            self._ready.clear()
+            await self._ready.wait()
+
+    def qsize(self) -> int:
+        return len(self._messages) + (self._frame is not None)
+
+
 class JuneBrowser:
     def __init__(self, make_backend: Callable[[], Backend]) -> None:
         self._make = make_backend
@@ -929,12 +1031,17 @@ class JuneBrowser:
         self.title = ""
         self._yours_since = 0.0
         self._last_used = 0.0
-        self._viewers: set[asyncio.Queue] = set()
+        self._viewers: set[Viewer] = set()
         self._frame: dict | None = None
         self._stopper: asyncio.Task | None = None
         self._idle_later: asyncio.TimerHandle | None = None
         self._yours_later: asyncio.TimerHandle | None = None
         self._handbacks = 0  # goes up each time you give the browser back
+        self._pressed: tuple[float, float] | None = None  # where your finger is down, if it is (``pointer``)
+        self._presser: Viewer | None = None  # the live view that pressed it
+        self._last_move = float("-inf")  # when the last move went through (``MOVE_GAP``)
+        self._let_go_later: asyncio.TimerHandle | None = None
+        self._sharp = False  # frames are sharper while June needs you or you have the browser
         self.on_change: Callable[[str, str | None], None] | None = None  # Today card and chat message
         # What June asked you for, from her ask until you hand the browser back: reason, site and, for a person check,
         # done once it's gone from the page (contract: BrowserHelp).
@@ -972,6 +1079,7 @@ class JuneBrowser:
         if state in ("idle", "working"):
             self.help = None  # what June asked for ends with your turn (``_end_help`` says how)
         self.state, self.note = state, note
+        self._sharpen(state in ("needs_you", "yours"))
         if self._state_message() != self._told:
             self._tell_state()
         # The Today card and the push change with the request, not with ``done``.
@@ -1116,6 +1224,7 @@ class JuneBrowser:
 
     async def close(self) -> None:
         backend, self._backend, self._frame = self._backend, None, None
+        self._sharp, self._pressed = False, None  # a fresh browser starts plain, with no finger down
         if backend:
             try:
                 await backend.stop()
@@ -1126,7 +1235,7 @@ class JuneBrowser:
         for task in (self._stopper, self._looker):
             if task:
                 task.cancel()
-        for timer in (self._idle_later, self._yours_later):
+        for timer in (self._idle_later, self._yours_later, self._let_go_later):
             if timer:
                 timer.cancel()
         await self.close()
@@ -1151,17 +1260,26 @@ class JuneBrowser:
         asyncio.ensure_future(tell())
 
     def _publish(self, message: dict) -> None:
-        for queue in list(self._viewers):
-            if message.get("type") == "frame" and queue.qsize() > 4:
-                continue  # a slow viewer misses frames, never a change of state or page
-            queue.put_nowait(message)
+        for viewer in list(self._viewers):
+            viewer.put_nowait(message)  # a slow viewer gets the newest frame, and every change of state or page
+
+    def _sharpen(self, on: bool) -> None:
+        backend = self._backend
+        if on == self._sharp or backend is None:
+            return
+        self._sharp = on
+        with contextlib.suppress(RuntimeError):  # no event loop: nobody is watching
+            asyncio.get_running_loop().create_task(backend.sharpen(on))
 
     # --- the live view ---
 
-    async def watch(self) -> asyncio.Queue:
+    async def watch(self) -> Viewer:
         """Start watching: the state, the page and the last frame, then every change."""
-        queue: asyncio.Queue = asyncio.Queue()
+        queue = Viewer()
         backend = await self._ready()
+        if self._sharp != (self.state in ("needs_you", "yours")):
+            self._sharp = not self._sharp
+            await backend.sharpen(self._sharp)
         self._is_yours()
         queue.put_nowait(self._state_message())
         if backend.url and backend.url != "about:blank":
@@ -1177,16 +1295,20 @@ class JuneBrowser:
                 raise
         return queue
 
-    async def unwatch(self, queue: asyncio.Queue) -> None:
+    async def unwatch(self, queue: Viewer) -> None:
         self._viewers.discard(queue)
+        if self._pressed is not None and queue is self._presser:
+            await self._let_go()  # a finger still down on the view that closed (another phone's stays down)
         if not self._viewers and self._backend:
             with contextlib.suppress(Exception):
                 await self._backend.watch(False)
 
-    async def your_input(self, message: dict) -> None:
-        """Input from you in the live view. It makes the browser yours until you hand it back."""
+    async def your_input(self, message: dict, viewer: Viewer | None = None) -> None:
+        """Input from you in the live view (``viewer``, the view it came from). It makes the browser yours until you hand
+        it back. Only this and letting go move the pointer: none of June's tools can press, drag or hold."""
         kind = message.get("type")
         if kind == "hand_back":
+            await self._let_go()
             # From needs_you too: you looked, and June may go on.
             if self.state in ("yours", "needs_you"):
                 solved = await self._solved()
@@ -1195,8 +1317,14 @@ class JuneBrowser:
                     self._end_help(solved)
                     self._set("idle")
             return
-        if kind not in ("tap", "scroll", "text", "key", "go", "back"):
+        if kind not in ("tap", "scroll", "text", "key", "go", "back", "pointer"):
             return
+        phase = message.get("phase")
+        if kind == "pointer":
+            if phase not in POINTER:
+                return
+            if phase == "move" and time.monotonic() - self._last_move < MOVE_GAP:
+                return  # faster than a screen can show: the next move or the up says where the finger is
         backend = await self._ready()
         self._yours_since = time.monotonic()
         self._set("yours")
@@ -1205,7 +1333,10 @@ class JuneBrowser:
             self._yours_later.cancel()
         self._yours_later = asyncio.get_running_loop().call_later(YOURS_FOR + 0.05, self._is_yours)
         try:
-            if kind == "tap":
+            if kind == "pointer":
+                await self._pointer(backend, str(phase), float(message["x"]), float(message["y"]), viewer)
+            elif kind == "tap":
+                await self._let_go()
                 await backend.tap(float(message["x"]), float(message["y"]))
             elif kind == "scroll":
                 x, y = message.get("x"), message.get("y")
@@ -1243,6 +1374,44 @@ class JuneBrowser:
             self.help["warning"] = warning
             self._tell_state()
 
+    async def _pointer(self, backend: Backend, phase: str, x: float, y: float, viewer: Viewer | None = None) -> None:
+        """Press, move or let go where your finger is, in frame pixels. A second press lets go of the first, and an up
+        with no press only moves."""
+        if phase == "down":
+            await self._let_go()
+            await backend.pointer("down", x, y)
+            self._pressed, self._presser = (x, y), viewer
+            backend.pace(True)
+        elif phase == "up" and self._pressed is not None:
+            self._pressed, self._presser = None, None
+            backend.pace(False)
+            await backend.pointer("up", x, y)
+        else:
+            self._last_move = time.monotonic()
+            await backend.pointer("move", x, y)
+            if self._pressed is not None:
+                self._pressed = (x, y)
+        if self._let_go_later:
+            self._let_go_later.cancel()
+            self._let_go_later = None
+        if self._pressed is not None:
+            # A finger that went quiet (a lost message, an app sent away) doesn't stay pressed for ever.
+            self._let_go_later = asyncio.get_running_loop().call_later(LET_GO_AFTER, lambda: asyncio.ensure_future(self._let_go()))
+
+    async def _let_go(self) -> None:
+        """Let go of a finger still down: on hand-back, a tap, the view that pressed closing, ``LET_GO_AFTER`` with no
+        word, or June taking the browser back."""
+        pressed, self._pressed, self._presser = self._pressed, None, None
+        if self._let_go_later:
+            self._let_go_later.cancel()
+            self._let_go_later = None
+        backend = self._backend
+        if pressed is None or backend is None:
+            return
+        backend.pace(False)
+        with contextlib.suppress(Exception):
+            await backend.pointer("up", *pressed)
+
     # --- June's tools ---
 
     async def use(self) -> Backend:
@@ -1253,6 +1422,7 @@ class JuneBrowser:
             self._idle_later.cancel()
             self._idle_later = None
         backend = await self._ready()
+        await self._let_go()  # a second line: June never works the page with your finger still down
         self._set("working")
         return backend
 
