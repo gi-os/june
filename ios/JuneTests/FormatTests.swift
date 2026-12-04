@@ -29,13 +29,13 @@ struct CountTextTests {
         #expect(CountText.number(1_234_567, locale: us) == "1,234,567")
     }
 
-    @Test func theBotCheckSaysOneTimeOrManyTimes() {
-        #expect(Night.Voice(checked: 1, flagged: 1, rewritten: 0).summary == "Sounded like a bot 1 of 1 time · 0 rewritten")
-        #expect(Night.Voice(checked: 120, flagged: 3, rewritten: 3).summary == "Sounded like a bot 3 of 120 times · 3 rewritten")
+    @Test func theBotCheckSaysOneThingOrMany() {
+        #expect(Night.Voice(checked: 1, flagged: 1, rewritten: 0).summary == "1 of 1 thing June wrote sounded like a bot, and she rewrote none")
+        #expect(Night.Voice(checked: 120, flagged: 3, rewritten: 3).summary == "3 of 120 things June wrote sounded like a bot, and she rewrote 3")
         #expect(Night.Voice(checked: 0, flagged: 0, rewritten: 0, testFlagged: 1, testQuestions: 1).summary
-                == "Sounded like a bot 1 of 1 time on the test set")
+                == "1 of 1 test answer sounded like a bot")
         #expect(Night.Voice(checked: 0, flagged: 0, rewritten: 0, testFlagged: 1, testQuestions: 20).summary
-                == "Sounded like a bot 1 of 20 times on the test set")
+                == "1 of 20 test answers sounded like a bot")
     }
 }
 

@@ -192,23 +192,9 @@ struct ChatView: View {
     // MARK: Composer
 
     private var slashRow: some View {
-        HStack(spacing: 6) {
-            ForEach(["/remember", "/brief", "/map"], id: \.self) { command in
-                Button {
-                    draft = command + " "
-                    composerFocused = true
-                } label: {
-                    Text(command)
-                        .font(.mono())
-                        .foregroundStyle(Color.ink3)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 32)
-                        .background(Color.card.opacity(0.75), in: Capsule())
-                        .overlay(Capsule().stroke(Color.chipLine, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Command \(command)")
-            }
+        SlashChips { command in
+            draft = command + " "
+            composerFocused = true
         }
     }
 
@@ -413,7 +399,7 @@ private struct MessageView: View {
         }
     }
 
-    /// "3 replies" under a message that threads started from.
+    /// "3 messages" under a message that threads started from.
     @ViewBuilder private var repliesLine: some View {
         if !threadLinks.isEmpty, threads.available == true {
             ForEach(threadLinks) { link in
@@ -423,7 +409,7 @@ private struct MessageView: View {
                         else { await threads.start(.message, id: message.id, title: titleHint) }
                     }
                 } label: {
-                    Label(link.repliesText, systemImage: "text.bubble")
+                    Label(link.messagesText, systemImage: "text.bubble")
                         .font(.caption.weight(.semibold)).foregroundStyle(Color.ink3)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
