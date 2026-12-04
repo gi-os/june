@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from . import CONTRACT_VERSION, __version__, connector_page, errors, hardening, pair_page, routes
 from .config import Settings, load_settings
 from .connect import Connect
+from .autonomy import AutonomyService
 from .brain_watch import CARD_ID
 from .devices import Devices
 from .probe import Probes
@@ -100,6 +101,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ):
         if store is not None:
             store.saver = app.state.saver
+    # The one service for changing how much June does on her own. It keeps the request a looser change waits on, so it is made
+    # here, once, and never by a request: two first requests at the same moment would each make one.
+    if app.state.sentinel.autonomy is not None:
+        app.state.autonomy_service = AutonomyService(
+            app.state.sentinel.autonomy, app.state.sentinel, app.state.devices, app.state.june.proposals, app.state.june.settings,
+        )
     app.state.june.brain_watch.status = app.state.probes  # one story about the model box: the watch's looks feed /status
     app.state.june.brain_watch.on_news = lambda key, title, body: app.state.june.notifier.notify(  # and a push when it is gone or back
         Note(kind="needs_you", key=f"brain:{key}", title=title, body=body, link="june://chat", card_id=CARD_ID)
