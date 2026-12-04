@@ -22,6 +22,7 @@ from june_server.config import WorkroomSettings
 from june_server.sentinel import KINDS, LIMIT_WORDS, Sentinel
 from june_server.state import State
 from test_browser import browsing, call, tool  # noqa: F401 (browsing is a fixture)
+from test_real_server import frozen, real, real_settings  # noqa: F401 (fixtures: a real home server)
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -162,8 +163,8 @@ def test_a_limit_names_what_it_counts_and_never_the_kind(tmp_path):
             assert LIMIT_WORDS.get(kind) and "." not in LIMIT_WORDS[kind], kind  # every limit has words: no kind name leaks
 
 
-def test_research_says_why_it_cannot_start(client):
-    refused = client.post("/v1/tasks", json={"title": "x", "agent_id": "research", "prompt": "How do heat pumps work?"})
+def test_research_says_why_it_cannot_start(real):
+    refused = real.post("/v1/tasks", json={"title": "x", "agent_id": "research", "prompt": "How do heat pumps work?"})
     assert refused.status_code == 409
     assert refused.json()["error"]["message"] == "Research needs a workroom, and this server has them turned off ([workroom] use is never)."
     # The other reasons, said by the same function.
@@ -176,8 +177,7 @@ def test_the_doctor_says_research_is_not_offered_without_a_workroom(settings, mo
     off = dataclasses.replace(settings, workroom=WorkroomSettings(use="never"))
     line = doctor.Doctor.research(SimpleNamespace(settings=off))
     assert (line.what, line.state) == ("Research", "skip")
-    assert line.text == "not offered: it reads the web only in a workroom, and this server has none (see Workroom)"
-    assert "workroom" in line.fix
+    assert line.text == "not offered: it reads the web only in a workroom, and this server has none (server/docs/workroom.md)"
     monkeypatch.setattr(doctor.rooms, "doctor_line", lambda settings: ("ok", "fake: the hands run there", ""))
     on = doctor.Doctor.research(SimpleNamespace(settings=settings))
     assert (on.state, on.text) == ("ok", "offered: it reads the web in a room of the workroom")

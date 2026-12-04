@@ -1223,7 +1223,7 @@ LIMIT_WORDS = {
     "browser.navigate": "pages opened", "browser.click": "clicks", "browser.search": "searches", "browser.type": "texts typed",
     "browser.submit": "forms sent", "browser.download": "downloads", "browser.signin": "sign-ins", "browser.checkout": "purchases",
     "purchase": "purchases", "payment": "payments", "research.run": "research runs", "mail.send": "emails sent",
-    "message.send": "messages sent", "calendar.write": "calendar changes",
+    "message.send": "messages sent", "calendar.write": "calendar changes", "mail.file": "drafts saved in your mail",
 }  # fmt: skip
 
 
