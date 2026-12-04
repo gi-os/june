@@ -665,7 +665,7 @@ SOURCE_CATEGORY = {
     "photo": "photos",
     "message": "messages",
     "task": "reminders",
-    "meeting": "recordings",
+    "meeting": "meetings",  # a meeting June recorded or one from a notes service: never_send ``meetings`` (issue 763)
 }
 
 
