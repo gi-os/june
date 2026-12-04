@@ -27,6 +27,7 @@ from helpers import fails, ok
 from phone import Phone
 from june_server import clock, control, intents, signing, waiting
 from june_server.app import create_app
+from june_server.deps_token import still_here
 from june_server.devices import MOST_WAITING, TOO_MANY_WAITING, Devices, clean_name, open_window, window_hash
 from june_server.routes.proposals import TAILSCALE
 from june_server.sentinel import read_tail
@@ -406,6 +407,24 @@ def test_a_device_that_waits_cannot_get_an_open_stream(server):
             response.read()
             assert response.status_code == 403 and response.json()["error"]["code"] == "not_approved"
     assert server.app.state.streams.count(ipad.id) == 0
+
+
+def test_a_device_that_waits_is_not_one_a_stream_or_socket_may_send_to(web):
+    """The guard that streams and sockets ask again before each piece (``still_here``) says no to a device that waits, by its token
+    or its browser's cookie, whatever got it that far, and yes to one that is in."""
+    phone, ipad, browser = pair(web, "iPhone", Phone()), pair(web, "iPad", Phone()), pair_browser(web, "Work laptop")
+
+    def here(header: tuple[bytes, bytes], apps_only: bool = False) -> bool:
+        return still_here(HTTPConnection({"type": "http", "headers": [header], "app": web.app}), apps_only=apps_only)
+
+    def by_token(device):
+        return (b"authorization", f"Bearer {device.token}".encode())
+
+    assert here(by_token(phone)) and here(by_token(phone), apps_only=True)
+    assert not here(by_token(ipad)) and not here(by_token(ipad), apps_only=True)
+    assert not here((b"cookie", f"{COOKIE}={browser.cookie}".encode()))
+    assert web.app.state.devices.approve_here(ipad.id) is not None
+    assert here(by_token(ipad)) and here(by_token(ipad), apps_only=True)
 
 
 @pytest.mark.parametrize(
