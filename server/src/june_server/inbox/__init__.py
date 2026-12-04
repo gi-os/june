@@ -55,6 +55,7 @@ STEP = dt.timedelta(days=30)  # how far back one step of the history goes
 ASK_SECONDS = 60  # between tries after the model could not be reached
 LOOK_SECONDS = 25  # most a chat tool waits on a mail server or the Messages database to read a thread again
 LOOK_SOCKET = 10.0  # most one call waits for the mail server in such a read: under LOOK_SECONDS, so it ends by itself
+CHECK_SOCKET = 10.0  # most one call waits for the mail server when the sign-in page checks an account: a server that says nothing (a mistyped name) fails in seconds
 LOOK_AT_ONCE = 2  # threads read again at one time: a server that hangs can't pile up more
 LOOK_AT = 12  # messages of a mail thread read again: the newest
 LOOK_BACK = dt.timedelta(days=14)  # how far back from its last text a chat is read again
@@ -219,7 +220,8 @@ class Inbox:
     # --- adding a mail account ---
 
     def _check(self, account: Account) -> None:
-        sign_in(account, self.connect_mail).close()
+        connect = partial(tls_connection, timeout=CHECK_SOCKET) if self.connect_mail is tls_connection else self.connect_mail
+        sign_in(account, connect, CHECK_SOCKET).close()
 
     async def check_and_add(self, account: Account, token: str) -> str:
         """Sign in once to be sure it works, then keep the account. Returns the link to add another with.
