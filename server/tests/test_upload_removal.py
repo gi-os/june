@@ -337,10 +337,13 @@ def test_a_recording_removed_while_its_notes_are_written_is_held_with_its_words(
     record = home.meetings._records[meeting]
     assert record.pending is not None and not record.meeting.notes  # no notes were written for a held recording
     assert home.get(meeting)["progress"]["stage"] == "failed"
+    assert client.get(f"/v1/meetings/{meeting}/transcript").status_code == 404  # its words are not shown ...
+    assert "Welcome" not in (home.meetings.read_for_model(meeting, {"tainted": False}) or "")  # ... nor read by the model at home
     done = act(client, card, "Transcribe")
     assert done.status_code == 200
     assert home.finished(meeting)["recording"] == "done"  # the notes come from the words that were kept
     assert held_card(client, meeting) is None
+    assert len(client.get(f"/v1/meetings/{meeting}/transcript").json()["segments"]) == 4  # and now they are there
 
 
 def test_delete_on_a_held_recording_with_words_drops_the_words_too(home, writing_blocked):  # noqa: F811
@@ -356,6 +359,7 @@ def test_delete_on_a_held_recording_with_words_drops_the_words_too(home, writing
     record = home.meetings._records[meeting]
     assert record.pending is None and not record.transcript and not record.meeting.notes
     assert held_card(client, meeting) is None and home.get(meeting)["recording"] == "none"
+    assert client.get(f"/v1/meetings/{meeting}/transcript").status_code == 404  # its words were never shown
     client.portal.call(writing_blocked["release"].set)  # the model answers late: nothing comes back
     for _ in range(10):
         client.portal.call(asyncio.sleep, 0.05)
@@ -402,3 +406,23 @@ def test_a_recording_that_failed_stays_open_to_retry_when_another_phone_is_remov
     home.meetings.transcriber.error = None
     assert client.post(f"/v1/meetings/{meeting}/recording/retry").status_code == 202
     assert home.finished(meeting)["recording"] == "done"
+
+
+def test_a_transcribe_that_cannot_start_leaves_the_recording_held(home):  # noqa: F811
+    from june_server.errors import ApiError
+    from june_server.transcribe import TranscribeError
+
+    client = home.client
+    home.meetings.transcriber.error = TranscribeError("The transcriber did not answer")
+    token, device_id = second_phone(client)
+    meeting = sent_by_second_phone(home, token)
+    home.finished(meeting, "failed")
+    by_id(client.app, device_id, token)
+    client.get("/v1/status")
+    record = home.meetings._records[meeting]
+    assert record.held
+    record.job = None
+    home.meetings._audio(record).unlink()  # the sound is gone and there are no words: the retry refuses
+    with pytest.raises(ApiError):
+        home.meetings.transcribe_held(meeting)
+    assert record.held == "Second phone"  # still held, not let go by the refused try

@@ -92,7 +92,7 @@ class _Record:
     def words(self) -> list[TranscriptSegment]:
         """The words the app is shown: always the ones the notes were written from. While there are no notes yet
         (a first recording whose notes failed), the words that are waiting for them."""
-        if self.meeting.notes is not None:
+        if self.meeting.notes is not None or self.held:  # a held recording's words are not shown or read until the owner chooses
             return self.transcript
         return self.pending if self.pending is not None else self.transcript
 
@@ -689,8 +689,12 @@ class Meetings:
         record = self._records.get(meeting_id)
         if record is None or not record.held:
             raise ApiError(409, "conflict", "Nothing is held for this meeting")
-        record.held = None
-        self.retry(meeting_id)
+        was, record.held = record.held, None
+        try:
+            self.retry(meeting_id)
+        except ApiError:
+            record.held = was  # it did not start: it is still held
+            raise
 
     def discard_held(self, meeting_id: str) -> None:
         record = self._records.get(meeting_id)
