@@ -347,6 +347,7 @@ class State:
         # One-time cards (contract 0.11, Buying): with a card service set up, each approved purchase gets its own.
         self.cards = one_time.from_settings(settings, on_change=self._card_changed)
         self.cards.on_extra = self._charged_more
+        self.cards.on_unconfirmed = self._card_unconfirmed
         # A config file means a real home server: your data or nothing, never sample data.
         self.real = settings.source is not None
         # One way to write a change that matters, for every store that does (saving.py): app.py hands it to them.
@@ -3290,6 +3291,11 @@ class State:
             ))  # fmt: skip
         else:  # it settled at what was approved, or was taken back: an earlier warning is no longer true
             self.today.remove(f"card_{card.id}")
+
+    def _card_unconfirmed(self) -> None:
+        """June gave up looking for a one-time card the card service may have made after she stopped waiting: she says so, since
+        whether it was closed is yours to check."""
+        self._june_says("June could not confirm that a one-time card was closed. Check it at your card service.")
 
     def _charged_more(self, card, extra) -> None:
         """A shop charged more than the approved total (a limit the card service rounded up): the extra counts toward
