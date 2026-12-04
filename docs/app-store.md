@@ -1,6 +1,6 @@
 # Putting June on TestFlight and the App Store
 
-This is the owner's guide: what to do in your Apple accounts, then the text to paste into App Store Connect. Everything else is in the repo. The app, the privacy manifest and the release script are done; you add your team, your key and your listing.
+This is your guide: what to do in your Apple accounts, then the text to paste into App Store Connect. Everything else is in the repo. The app, the privacy manifest and the release script are done; you add your team, your key and your listing.
 
 The order: enroll, make the app record, make a key, upload a build, test it on TestFlight, then submit it for review.
 

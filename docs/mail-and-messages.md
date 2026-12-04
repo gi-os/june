@@ -1,6 +1,6 @@
 # Mail and Messages
 
-June reads your mail and your Messages like a personal assistant would. It learns who is waiting on a reply, what is coming up, and what you promised. It only reads. It never sends anything: replies are drafts you approve, a later step.
+June reads your mail and your Messages like a personal assistant would. It learns who is waiting on a reply, what is coming up, and what you promised. It reads. A draft can go into your Drafts folder, and sending mail is a switch that is off until you turn it on.
 
 Mail is read by the home server. Messages is read on the Mac the server runs on. Both start with the last 90 days, so June is useful on day one, then read older history in the background and look for new mail and messages every few minutes.
 

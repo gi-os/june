@@ -18,7 +18,7 @@ Watercolor, clay, clean. Each screen sits on a Monet painting; paper cards float
 | ink | `#2A2420` | Text |
 | ink-2 | `#645A51` | Secondary text |
 | ink-3 | `#4F463F` | Small secondary text, so it keeps 4.5:1 on paper and cards |
-| clay | `#B8613F` | Accent, send button, "Awake" pebble |
+| clay | `#B8613F` | Accent, send button, pebble |
 | clay-text | `#9A4B2E` | Clay text on light |
 | ochre | `#E2B56B` | "Thinking" pebble |
 | sage | `#A9BCA0` | Home, done, local |
@@ -35,13 +35,13 @@ Watercolor, clay, clean. Each screen sits on a Monet painting; paper cards float
 
 ## Pebbles
 
-Rounded blob (`border-radius: 56% 44% 52% 48% / 60% 55% 45% 40%`), radial gradient light at top left, inner shadow bottom right, soft drop shadow. States: Awake (clay), Thinking (ochre), Asleep (lilac). In a call it slowly changes shape while June talks.
+Rounded blob (`border-radius: 56% 44% 52% 48% / 60% 55% 45% 40%`), radial gradient light at top left, inner shadow bottom right, soft drop shadow. The app shows one state, a clay pebble, and no state word. In a call it slowly changes shape while June talks.
 
 ## Screens
 
 | Screen | Painting | What's on it |
 |---|---|---|
-| Today | Impression, Sunrise | Greeting, 3 cards with thumbs up and down, ask bar |
+| Today | Impression, Sunrise | Greeting, the day's cards with thumbs up and down, ask bar |
 | Days | none (grid paper) | Week strip, time-stamped entries in colored "ink", taped postcard, mood pebble, June's closing line |
 | Chat | Water Lilies | One long conversation, memory chips, tool lines, skill chips, slash commands, model chip, call button |
 | Map | Japanese Footbridge | Boards with handwritten labels, item cards, ink links, featured card |
@@ -49,13 +49,26 @@ Rounded blob (`border-radius: 56% 44% 52% 48% / 60% 55% 45% 40%`), radial gradie
 | Call | Water Lilies, Setting Sun (dimmed) | Breathing pebble, captions, wiki card with an action, Mute, Audio, Captions, End |
 | Desk (wide layouts only) | Water Lilies | Tasks, agent picker, steps, approval, changes |
 | Apps | none (paper) | The apps June made, from Map's Apps button or `june://apps`. Each app is drawn from blocks (see Apps below) |
+| Threads | none | The side chats, with a title and a short preview. Opens from Chat's toolbar |
+| Jobs | none | What June does on a schedule, with when it runs and when it last ran |
+| What June Did | none | A list of what June did for you, newest first |
+| Notifications | none | Settings for which alerts June sends |
+| Devices | none | The phones paired with June, with a way to remove one |
+| Reminders | none | Your reminders, shown in the app |
+| Browser | none | June's browser, so you can watch it and step in |
+| Money | none | A read-only view of balances and recent spending. June never moves money on her own |
+| Meetings | none | One meeting's open items, decisions and action items |
+| Profile | none | Your profile and instructions for June |
+| Welcome and first run | none | The first screen, with sample data to look around, and setup that pairs the phone with a server |
+
+The Map tab also has a places map. Light is the default look. A call and the photo viewer are always dark.
 
 ## Navigation
 
 Use the system's own bars and let iOS place them. No custom tab pill, sidebar or index tabs.
 
 - **Tabs:** a `TabView` with Today, Days, Chat, Map and Learned. Desk joins only on wide layouts. Every tab has an SF Symbol and its name.
-- **Toolbar:** buttons that act on a screen go in `.toolbar`: Settings on Today, previous and next day on Days, attach, call, search and the model menu on Chat, Apps, show everything and search on Map, New task on Desk. The navigation bar background is hidden so the painting shows; titles stay in the content, in serif.
+- **Toolbar:** buttons that act on a screen go in `.toolbar`: Settings on Today, previous and next day on Days, attach, Threads, call, search and the model menu on Chat, Apps, show everything and search on Map, New task on Desk. The navigation bar background is hidden so the painting shows; titles stay in the content, in serif.
 - **Bottom bars:** the ask bar, Chat's composer and Map's search sit in `safeAreaBar(edge: .bottom)`, above the tab bar.
 - **Full screen:** a call covers everything, with no tab bar or toolbar.
 

@@ -2,7 +2,7 @@
 
 A quiet AI that lives at home.
 
-June is a personal AI that runs on your own machines. It keeps a wiki of your life, fills in a Hobonichi-style day page, sends a short morning brief, learns your habits overnight, and can hand work to other agents (local models, Claude Code, Codex) from one desk. You talk to it in an iPhone app, by text or by voice.
+June is a personal AI that runs on your own machines. It keeps a wiki of your life, fills in a day page for each day, sends a short morning brief, learns your habits overnight, and can hand work to other agents (local models, Claude Code, Codex) from one desk. You talk to it in an iPhone app, by text or by voice.
 
 Nothing leaves home unless you pick a cloud agent for a task.
 
