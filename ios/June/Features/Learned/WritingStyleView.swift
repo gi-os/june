@@ -15,7 +15,7 @@ struct WritingStyleView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("How you write").serif(36, relativeTo: .largeTitle)
                     .accessibilityAddTraits(.isHeader)
-                Text("What June has learned from your writing. Fix anything that sounds wrong, or hide it so June won’t use it.")
+                Text("What June has learned from your writing. Fix anything that sounds wrong, or hide it so June won't use it.")
                     .font(.subheadline).foregroundStyle(Color.ink2)
                     .padding(.bottom, 4)
 
@@ -70,7 +70,7 @@ struct WritingStyleView: View {
             }
             .disabled(trimmedReplacement.isEmpty || trimmedReplacement.unicodeScalars.count > StyleDecision.maxTextLength)
         } message: { item in
-            Text("Write a replacement for “\(item.text)”.")
+            Text("Write a replacement for \"\(item.text)\".")
         }
     }
 

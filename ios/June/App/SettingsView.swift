@@ -69,7 +69,7 @@ struct SettingsView: View {
                             LabeledContent("Profile and instructions", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
                         }
                     } footer: {
-                        Text(store.addressIsApplied ? "Two short texts June always has in view." : "Press return on the address to use it, then open this.")
+                        Text(store.addressIsApplied ? "Two short texts June always has in view." : "Press return to use the server address first.")
                     }
                 }
 
@@ -95,7 +95,7 @@ struct SettingsView: View {
                         }
                     } footer: {
                         Text(store.addressIsApplied ? "Pause June, see your devices, and choose what she does on her own."
-                                                    : "Press return on the address to use it, then open this.")
+                                                    : "Press return to use the server address first.")
                     }
                 } else if store.isPaired, gate.available == false, gate.devicesAvailable == true {
                     // A server with devices and no gate: the devices are still here to see and unpair.
@@ -108,7 +108,7 @@ struct SettingsView: View {
                             LabeledContent("Devices", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
                         }
                     } footer: {
-                        Text(store.addressIsApplied ? "Phones and apps that can use June." : "Press return on the address to use it, then open this.")
+                        Text(store.addressIsApplied ? "Phones and apps that can use June." : "Press return to use the server address first.")
                     }
                 }
 
@@ -177,7 +177,7 @@ struct SettingsView: View {
                     } header: {
                         Text("\(work.label) privacy")
                     } footer: {
-                        Text("These settings apply only to work meetings. Check your company’s rules before connecting a work account.")
+                        Text("These settings apply only to work meetings. Check your company's rules before connecting a work account.")
                     }
                 }
 
@@ -192,7 +192,7 @@ struct SettingsView: View {
                     Toggle("Show call timings", isOn: $showCallTimings)
                         .tint(.clay)
                 } footer: {
-                    Text("Shows how long each step of June’s answer takes during a call.")
+                    Text("Shows how long each step of June's answer takes during a call.")
                 }
 
                 Section {

@@ -138,23 +138,27 @@ enum JobText {
         }
     }
 
-    /// "Paused", "Next in 3 hours", or "Won't run again".
-    static func next(_ job: Job, now: Date = .now) -> String {
+    /// "Paused", "Next in 3 hours", "Running now", or "Won't run again" for a one-time job that is done. Nil when there is
+    /// no next time and the job still repeats: the check-in has none, and its "Runs" line says when.
+    static func next(_ job: Job, now: Date = .now) -> String? {
         if job.paused { return "Paused" }
-        guard let at = job.nextAt else { return job.running == true ? "Running now" : "Won't run again" }
+        guard let at = job.nextAt else {
+            if job.running == true { return "Running now" }
+            return job.repeatEvery == .once ? "Won't run again" : nil
+        }
         return "Next " + relative(at, now: now)
     }
 
     /// What a run of the job may do.
     static func acts(_ job: Job) -> String {
         switch job.acts {
-        case .tells: "Only tells you"
+        case .tells: "Tells you"
         case .asks: "Asks you first"
-        case .acts: "Acts on its own, under its grants"
+        case .acts: "Acts without asking"
         }
     }
 
-    /// "Done, 26 hours ago. Filed 12 mails".
+    /// "Done, 26 hours ago. Filed 12 emails".
     static func runLine(_ run: JobRun, now: Date = .now) -> String {
         var line = "\(result(run.result)), \(relative(run.at, now: now))"
         if let summary = run.summary, !summary.isEmpty { line += ". " + summary }
@@ -172,9 +176,9 @@ enum JobText {
         }
     }
 
-    static func relative(_ date: Date, now: Date = .now) -> String {
+    static func relative(_ date: Date, now: Date = .now, locale: Locale = .autoupdatingCurrent) -> String {
         let f = RelativeDateTimeFormatter()
-        f.locale = Locale(identifier: "en_US")
+        f.locale = locale
         f.unitsStyle = .full
         return f.localizedString(for: date, relativeTo: now)
     }
