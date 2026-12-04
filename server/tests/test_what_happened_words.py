@@ -151,7 +151,7 @@ def test_the_real_browser_errors_are_told_by_their_kind(tmp_path):
     assert found["down"].startswith("June's browser could not reach that page")
 
 
-def test_a_limit_names_what_it_counts_and_never_the_kind(tmp_path):
+def test_a_limit_names_what_it_counts_and_never_the_kind(tmp_path, monkeypatch):
     sentinel = Sentinel(tmp_path)
     said = ""
     for _ in range(11):  # ten sign-ins an hour
@@ -160,7 +160,13 @@ def test_a_limit_names_what_it_counts_and_never_the_kind(tmp_path):
     assert LIMIT_WORDS["browser.checkout"] == "purchases"  # and a purchase says "purchases", not browser.checkout
     for kind, spec in KINDS.items():
         if spec.limit:
-            assert LIMIT_WORDS.get(kind) and "." not in LIMIT_WORDS[kind], kind  # every limit has words: no kind name leaks
+            assert "." not in LIMIT_WORDS.get(kind, "actions of that kind"), kind  # no kind name leaks, with words or without
+    monkeypatch.delitem(LIMIT_WORDS, "browser.signin")  # a kind added later with no words yet says it in general words
+    (tmp_path / "again").mkdir()
+    again, said = Sentinel(tmp_path / "again"), ""
+    for _ in range(11):
+        said = again.check_now("browser.signin", "shop.example", "Sign in").reason or said
+    assert said == "Too many actions of that kind (10 in an hour). Try later."
 
 
 def test_research_says_why_it_cannot_start(real):

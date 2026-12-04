@@ -1223,7 +1223,10 @@ LIMIT_WORDS = {
     "browser.navigate": "pages opened", "browser.click": "clicks", "browser.search": "searches", "browser.type": "texts typed",
     "browser.submit": "forms sent", "browser.download": "downloads", "browser.signin": "sign-ins", "browser.checkout": "purchases",
     "purchase": "purchases", "payment": "payments", "research.run": "research runs", "mail.send": "emails sent",
-    "message.send": "messages sent", "calendar.write": "calendar changes", "mail.file": "drafts saved in your mail",
+    "message.send": "messages sent", "calendar.write": "calendar changes", "mail.file": "mails filed", "mail.draft": "mail drafts",
+    "app.write": "app changes", "app.remove": "app removals", "app.suggest": "app suggestions", "mcp.call": "tool calls",
+    "mcp.trusted": "tool calls", "mcp.signin": "connector sign-ins", "secret.read": "secrets read", "app.change": "changes by apps",
+    "app.spend": "app purchases", "app.install": "app installs", "app.link": "app links",
 }  # fmt: skip
 
 
