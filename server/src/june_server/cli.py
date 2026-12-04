@@ -307,6 +307,10 @@ def main(argv: list[str] | None = None) -> None:
             print("         server can try to guess it.")
     print(flush=True, end="")
 
+    from .logfile import KEEP, MAX_BYTES, keep_log_small
+
+    if keep_log_small():  # in the background the log is a file: keep it from growing for ever
+        print(f"Log: the file is moved aside at {MAX_BYTES // 2**20} MB, and the last {KEEP} are kept.", flush=True)
     config = uvicorn.Config(app, host=host, port=port, log_config=log_config(), timeout_graceful_shutdown=5)
     Server(config, on_exit=app.state.june.close_streams).run()
 
