@@ -16,7 +16,6 @@ lists, so a route can't be added without saying which it is.
 from __future__ import annotations
 
 import ipaddress
-import re
 from urllib.parse import urlsplit
 
 from starlette.requests import HTTPConnection
