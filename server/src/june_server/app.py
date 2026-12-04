@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from . import CONTRACT_VERSION, __version__, connector_page, errors, hardening, pair_page, routes, signing
+from . import CONTRACT_VERSION, __version__, connector_page, errors, hardening, pair_page, routes, signing, waiting
 from .config import Settings, load_settings
 from .connect import Connect
 from .brain_watch import CARD_ID
@@ -74,40 +74,57 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 key=f"device-removed:{device_id}",
             )
 
+    def withdraw_requests(device_id: str) -> None:
+        """The owner's request to approve a device is over when the device is: removed, approved at the terminal, or its
+        wait ended. The request's id carries the device's (``signing.ask_to_let_in``)."""
+        for proposal in app.state.june.proposals.all("waiting"):
+            if proposal.id.startswith(f"prop_{device_id}_"):
+                app.state.june.proposals.expire(proposal.id)
+
     def device_removed(device_id: str, name: str) -> None:
         """The one place a removed device's holdings end, whichever way it was removed (here, by id, from the terminal,
         or the phone forgetting itself). A new thing a device can hold is ended here."""
         app.state.streams.end_device(device_id)  # event streams and sockets
         told(name, app.state.june.grants.end_device(device_id), device_id)  # what it approved for more than one action
         app.state.web_sessions.end_device(device_id)  # a browser's sign-ins
+        withdraw_requests(device_id)  # its request on the owner's phones
 
     app.state.devices.on_removed = device_removed
+    app.state.devices.cookies_of = app.state.web_sessions.digests_of  # a browser is told what happened by its cookie
+    app.state.devices.on_event = lambda event, record, by: signing.device_event(app.state.sentinel, event, record, by)
 
     def expire_waiting(record: dict) -> bool:
-        """A device that waits to be let in, looked at: when its request ran out unanswered it is removed (``revoke_id``,
-        the one removal, so its streams, grants and sign-ins end as for any other), its token is remembered to say why when
-        it comes back, and What June Did says so, with nothing to undo. True if it was removed."""
+        """A device that waits, looked at: when its wait ran out unanswered it is removed (``revoke_id``, the one removal,
+        so its streams, grants and sign-ins end as for any other), what happened to it is remembered to say so when it
+        comes back, and What June Did says so, with nothing to undo. True if it was removed."""
         why = signing.ran_out(app.state.june.proposals, record)
         if not why:
             return False
-        digest = app.state.devices.digest_of(record["id"])
         try:
-            removed = app.state.devices.revoke_id(record["id"])
+            removed = app.state.devices.revoke_id(record["id"], because="expired")
         except RemovalNotSaved:  # gone from memory, so its token is refused; the removal has said it could not be saved
             removed = record
         if removed is None:
             return False  # someone removed it first
-        if digest:
-            app.state.devices.remember_not_approved(digest)
-        reason = "it wasn't approved within a day" if why == "time" else "June restarted before it was approved"
-        app.state.june.activity.record("removed", f"Removed {record['device_name']}: {reason}", on_her_own=True, key=f"device-expired:{record['id']}")
+        name = signing.plain_name(record["device_name"])  # a stranger's text: only inside these words, cut and plain
+        who = f"A device named '{name}'" if name else "A device"
+        within = "an hour" if record["held"] else "a day"
+        title = f"{who} wasn't approved within {within} and was removed" if why == "time" else f"{who} was removed because June restarted before it was approved"
+        app.state.june.activity.record("removed", title, on_her_own=True, key=f"device-expired:{record['id']}")
         return True
 
     def sweep_waiting() -> None:
-        """Every device that waits to be let in, looked at, for the ones that nobody asks about: no stream, no call."""
+        """Every device that waits, looked at, for the ones that nobody asks about: no stream, no call. Then the requests on
+        the owner's phones whose device doesn't wait on them any more (approved or removed at the terminal)."""
         for record in app.state.devices.records():
-            if record["scope"] == "app" and not record["let_in"]:
+            if record["held"] or (record["scope"] == "app" and not record["let_in"]):
                 expire_waiting(record)
+        here = {record["id"]: record for record in app.state.devices.records()}
+        for proposal in app.state.june.proposals.all("waiting"):
+            if proposal.id.startswith("prop_dev_"):
+                owner = here.get("dev_" + proposal.id.removeprefix("prop_dev_").rsplit("_", 1)[0])
+                if owner is None or owner.get("waiting_on") != proposal.id:
+                    app.state.june.proposals.expire(proposal.id)
 
     app.state.devices.check_waiting = expire_waiting  # on use of its token
     app.state.june.sweep_devices = sweep_waiting  # and on every look of the schedule (schedule.py)
@@ -153,4 +170,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes.router)
     app.include_router(routes.socket_router)
     app.router.routes.extend(app.state.connect.routes())
+    app.add_middleware(waiting.Waiting)  # a device that waits for the owner's OK gets nothing, on any route, stream or socket
     return app

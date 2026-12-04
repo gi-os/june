@@ -10,7 +10,7 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.requests import HTTPConnection
 
-from . import signing
+from . import signing, waiting
 from .config import Settings
 from .deps_token import bearer_token  # noqa: F401 - routes import it from here
 from .errors import ApiError
@@ -37,7 +37,7 @@ def get_settings(request: Request) -> Settings:
 def token_is_known(connection: HTTPConnection, token: str | None) -> bool:
     """For the sockets (``/call``, ``/browser/live``): a paired ``app`` device. ``read`` and ``mcp`` tokens can't open them."""
     devices = connection.app.state.devices
-    return bool(token) and devices.knows(token) and devices.scope_of(token) == "app"
+    return bool(token) and devices.knows(token) and devices.scope_of(token) == "app" and not devices.is_waiting(token)
 
 
 def calling_device(request: Request) -> dict | None:
@@ -54,18 +54,20 @@ def require_device(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> None:
+    # A device that waits for its owner's OK, or was turned down, gets nothing here (waiting.py, which already stood in front
+    # of this request; this is the second line for the routes behind it).
+    problem = waiting.refusal(request, request.method, waiting.route_path(request.scope))
+    if problem is not None:
+        raise problem
     token = credentials.credentials if credentials else None
     devices = request.app.state.devices
     if not token and web.cookie(request):
         _require_browser(request)
         return
     if not token or not devices.knows(token):
-        raise ApiError(
-            401,
-            "unauthorized",
-            signing.NOT_APPROVED if devices.was_not_approved(token) else "Missing or unknown device token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        if devices.ended(token) is not None:  # removed in the look this very request made: it wasn't approved
+            raise ApiError(403, "not_approved", signing.NOT_APPROVED)
+        raise ApiError(401, "unauthorized", "Missing or unknown device token", headers={"WWW-Authenticate": "Bearer"})
     scope = devices.scope_of(token)
     if scope == "app" or (request.method == "DELETE" and request.url.path.endswith("/v1/pair")):
         return

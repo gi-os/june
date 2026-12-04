@@ -51,11 +51,12 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import clock, intents
 from .errors import ApiError
 from .home import PAIRING_CODE_FILE, write_private
 from .models import iso
 from .saving import NotSaved, Saver
-from .signing import Moving
+from .signing import WAITING, Moving, check_code
 
 log = logging.getLogger("june.pairing")
 
@@ -73,6 +74,11 @@ LOCK_WAIT = 5.0  # seconds to wait for another process that is changing devices.
 LAST_SEEN_EVERY = 5 * 60  # `last_seen` is written at most this often per device
 MAX_ADDRESSES = 1000  # how many addresses are remembered at once
 MAX_NAME = 60  # longest device name kept
+WAIT = dt.timedelta(hours=1)  # how long a new device waits for its owner's OK (contract: Waiting for approval)
+MOST_WAITING = 3  # how many devices wait at once
+MOST_ENDED = 50  # how many removed devices are remembered, to tell them what happened
+TOO_MANY_WAITING = "Three devices are already waiting for approval. Approve or remove one first."
+LET_IN_FIELDS = ("let_in", "held", "wait_until", "waiting_on", "waiting_since", "approved_at")  # what approving a device changes
 
 CLOSED = "Pairing is closed. On the machine that runs June, run june pair, then try again."
 PAUSED = "Too many wrong codes from here. Wait a little, then try again."
@@ -165,6 +171,29 @@ def is_web(record: dict | None) -> bool:
     return bool(record) and record.get("client") == "web"
 
 
+def is_held(record: dict | None) -> bool:
+    """Whether this device's token is switched off until its owner approves it: the device is *waiting*. It is so from
+    pairing, while a phone that signs is paired, whatever the device is. (An app device paired under the earlier rule
+    and never let in has no ``held`` mark; it was waiting then, and is now.)"""
+    if not record:
+        return False
+    if "held" in record:
+        return bool(record["held"])
+    return scope_of(record) == "app" and not record.get("let_in", True)
+
+
+def wait_ends(record: dict | None) -> dt.datetime | None:
+    """When the hour of a device that waits is over, or None for one that doesn't wait. It is one hour from pairing."""
+    if not is_held(record):
+        return None
+    try:
+        if record.get("wait_until"):
+            return dt.datetime.fromisoformat(str(record["wait_until"]))
+        return dt.datetime.fromisoformat(str(record.get("waiting_since") or record.get("paired_at"))) + WAIT
+    except ValueError:
+        return clock.now()  # a time that can't be read: its hour is over
+
+
 def signs(record: dict | None) -> bool:
     """Whether the server has this device's keys: for a browser, a passkey that wasn't stopped."""
     if is_web(record):
@@ -184,8 +213,21 @@ def proof(record: dict | None) -> dict | None:
     return dict(record["keys"]) if record.get("keys") else None
 
 
+def _code_for(record: dict, digest: str | None = None) -> str | None:
+    """The check code a device shows and its owner compares: made from its own key (see ``signing.check_code``), or, for
+    a device with no keys, from its token (``digest``)."""
+    if is_web(record):
+        found = (record.get("passkey") or {}).get("fingerprint")
+    elif record.get("keys"):
+        found = intents.fingerprint(record["keys"]["auth"])
+    else:
+        found = digest
+    return check_code(found) if found else None
+
+
 def _public(record: dict) -> dict:
     """What the rest of the server sees of a device: never its token's hash."""
+    ends = wait_ends(record)
     return {
         "id": record["id"],
         "device_name": clean_name(record.get("device_name")),
@@ -199,6 +241,11 @@ def _public(record: dict) -> dict:
         "client": record.get("client"),  # None: an iPhone (or a program); "web": a browser
         "passkey": dict(record["passkey"]) if record.get("passkey") else None,
         "sessions_after": record.get("sessions_after"),
+        "held": is_held(record),  # waiting for its owner's OK: its token opens nothing but its own status
+        "wait_until": iso(ends) if ends is not None else None,
+        "reached": record.get("reached") or "",  # how it reached June, worked out by the server (waiting.reached_by)
+        "check_code": record.get("check_code"),
+        "approved_at": record.get("approved_at"),
     }
 
 
@@ -236,11 +283,18 @@ class Devices:
         # Called with a device's id once it is removed, however that happened (here, by id, or by `june devices revoke`
         # while the server runs): what it held (streams, grants, sign-ins) ends there, in one place.
         self.on_removed: Callable[[str, str], None] | None = None
-        # Called with a device that has not been let in whenever its token is used. True when that device had run out of
-        # time and was removed (the answer is then "no such device"): a request nobody answered ends the device, whenever
-        # something looks, not only when a sweep does.
+        # Called with a device that waits whenever its token is used. True when that device had run out of time and was
+        # removed (the answer is then "it wasn't approved"): a wait nobody answered ends the device, whenever something
+        # looks, not only when a sweep does.
         self.check_waiting: Callable[[dict], bool] | None = None
-        self._not_approved: dict[str, str] = self._read_not_approved()  # the hash of such a token -> when it was removed
+        # Called with what happened to a device that waits ("waiting", "approved", "denied", "expired"), the device as
+        # ``record`` gives it, and who did it ("" or a words for the owner, such as "the terminal"): for the gate's log.
+        self.on_event: Callable[[str, dict, str], None] | None = None
+        # The hashes of a browser's sign-ins (its cookies), by device id: a browser has no token to remember it by.
+        self.cookies_of: Callable[[str], list[str]] | None = None
+        # The hash of the token (or cookie) of a device that was removed without being approved -> what happened to it.
+        self._not_approved: dict[str, dict] = self._read_not_approved()
+        self._not_approved_stamp = self._stamp_of(self._not_approved_path())
         # Told of each new device, each one let in and each removal, for the gate's log: (kind, the device's id, words
         # about it, who did it, and the id of the device that did it, if one did). Set to ``Sentinel.admin``.
         self.note: Callable[[str, str, str, str, str], None] | None = None
@@ -423,12 +477,15 @@ class Devices:
 
     def pair(
         self, code: str, device_name: str, address: str = "", *, scope: str = "app", keys: dict | None = None,
-        client: str = "ios",
+        client: str = "ios", reached: str = "",
     ) -> str:
-        """Trade the pairing code for a new device token. ``address`` is where the request came from.
+        """Trade the pairing code for a new device token. ``address`` is where the request came from, ``reached`` how
+        (``waiting.reached_by``), for the owner to read.
 
-        ``keys`` are the device's two public keys. An ``app`` device can approve at once only when no device that
-        signs is paired yet; otherwise it waits to be let in (``let_in``), with keys or without. A browser
+        ``keys`` are the device's two public keys. While a device that signs is paired, a new device of any kind *waits*
+        (``held``): its token opens nothing but its own status until the owner approves it, and it is removed an hour after
+        it paired if nobody does. At most ``MOST_WAITING`` wait at once, and a pairing that would make one more is refused
+        before the code is used up. With no device that signs yet the code is the proof, as it always was. A browser
         (``client`` ``web``) has no keys: the caller throws its token away and gives it a session instead."""
         with self._changing():
             window = self._open_hash()
@@ -442,6 +499,9 @@ class Devices:
             if not secrets.compare_digest(_digest(code), window):
                 self._wrong_code(source, window)
                 raise _refused("That pairing code is not right")
+            waits = bool(self._signers())  # the pairing code is the proof only while no device signs
+            if waits and self._waiting() >= MOST_WAITING:
+                raise ApiError(409, "conflict", TOO_MANY_WAITING)  # before the code is used up: it works for the next
             token = secrets.token_urlsafe(32)
             stamp = iso(self._moment())
             record = {
@@ -455,11 +515,15 @@ class Devices:
                 record["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
             if client == "web":
                 record["client"] = "web"
-            # The pairing code is the proof while no device signs. Once one does, a new app device waits for it to
-            # let it in, keys or not: leaving the keys out mustn't skip that step.
-            record["let_in"] = scope == "app" and not self._signers()
-            if scope == "app" and not record["let_in"]:  # only an app device waits to be let in: a read or tool token never does
-                record["waiting_since"] = stamp
+            if reached:
+                record["reached"] = reached
+            record["check_code"] = _code_for(record, _digest(token))  # None for a browser until it has its passkey
+            # An app device that is let in can approve things: only while no device signs. Waiting is another thing: it is
+            # the whole device, whatever its scope.
+            record["let_in"] = scope == "app" and not waits
+            record["held"] = waits  # written for every new device: a record without it was paired before this existed
+            if waits:
+                record["wait_until"] = iso(clock.now() + WAIT)
             if scope == "app":
                 # The first one decides whether signed only starts on. Written first: if it can't be, nothing is paired.
                 self.moving.app_paired(record["id"], signs=bool(record.get("keys")))
@@ -480,7 +544,22 @@ class Devices:
             if self._fixed is None:
                 close_window(self._dir)  # one code pairs one device; the owner opens pairing again for the next
             log.info("A device paired.%s", "" if self._fixed else " Pairing is closed again.")
+            if waits:
+                self._event("waiting", _public(record))
             return token
+
+    def _waiting(self) -> int:
+        """How many devices wait now (their hour is not over)."""
+        now = clock.now()
+        return sum(1 for record in self._devices.values() if is_held(record) and now < wait_ends(record))
+
+    def _event(self, name: str, record: dict, by: str = "") -> None:
+        """Tell the gate's log what happened to a device that waits. Never fails what happened."""
+        if self.on_event is not None:
+            try:
+                self.on_event(name, record, by)
+            except Exception:  # noqa: BLE001 - the log must never undo or block an approval or a removal
+                log.exception("Could not write down what happened to a device that waits")
 
     # -- devices --
 
@@ -535,30 +614,74 @@ class Devices:
         record = self._devices.get(digest)
         if record is None:
             return False
-        if self.check_waiting is not None and scope_of(record) == "app" and not record.get("let_in", True) and self.check_waiting(_public(record)):
-            return False  # its request ran out: it is removed now
+        waiting = is_held(record) or (scope_of(record) == "app" and not record.get("let_in", True))
+        if waiting and self.check_waiting is not None and self.check_waiting(_public(record)):
+            return False  # its wait ran out: it is removed now
         self._seen(digest, record)
         return True
 
-    # -- devices that were removed because nobody let them in --
+    # -- devices that wait for their owner's OK, and what they are told --
+
+    def standing_of(self, record: dict) -> str | None:
+        """What a device is to its owner right now, for ``record`` as ``record()`` gives it: ``"waiting"`` (its token opens
+        nothing but its own status), ``"ended"`` (it ran out of time just now and was removed), or None (it is in). A device
+        that is in but asked to approve things, and waits for that, also runs out (a day): it is removed here as well."""
+        asks = record["held"] or (record["scope"] == "app" and not record["let_in"])
+        if not asks:
+            return None
+        if self.check_waiting is not None and self.check_waiting(record):
+            return "ended"
+        return "waiting" if record["held"] else None
+
+    def standing(self, token: str) -> str | None:
+        """``standing_of`` for a token: also ``"ended"`` for the token of a device that was removed without being approved
+        (turned down, or its wait ran out), which is remembered for a while. None for a device that is in, or no device."""
+        record = self.record(token)
+        if record is None:
+            return "ended" if self.ended(token) is not None else None
+        return self.standing_of(record)
+
+    def is_waiting(self, token: str) -> bool:
+        return self.standing(token) == "waiting"
+
+    # -- devices that were removed without being approved --
 
     def _not_approved_path(self) -> Path:
         return self._dir / "not-approved.json"
 
-    def _read_not_approved(self) -> dict[str, str]:
+    @staticmethod
+    def _stamp_of(path: Path) -> tuple[int, int] | None:
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+        return (info.st_mtime_ns, info.st_size)
+
+    def _read_not_approved(self) -> dict[str, dict]:
         try:
             found = json.loads(self._not_approved_path().read_text())
         except (OSError, ValueError):
             return {}
-        return {str(digest): str(when) for digest, when in found.items()} if isinstance(found, dict) else {}
+        if not isinstance(found, dict):
+            return {}
+        kept = {}
+        for digest, entry in found.items():
+            if isinstance(entry, dict):
+                kept[str(digest)] = {"state": str(entry.get("state") or "expired"), "at": str(entry.get("at") or ""), "name": str(entry.get("name") or "")}
+            else:  # kept as only the time, before the state was
+                kept[str(digest)] = {"state": "expired", "at": str(entry), "name": ""}
+        return kept
 
-    def remember_not_approved(self, digest: str) -> None:
-        """Keep the hash of a removed device's token, to tell it why when it comes back (``was_not_approved``). The last
-        fifty are kept. Best effort: a removal never fails over this."""
+    def remember_not_approved(self, credentials: list[str], state: str, name: str) -> None:
+        """Keep what happened to a device that was removed without being approved (``"denied"`` or ``"expired"``), under the
+        hash of its token and of each cookie its browser held, so it can be told when it comes back (``ended``). The last
+        ``MOST_ENDED`` devices are kept. Best effort: a removal never fails over this."""
         with self._lock:
-            self._not_approved.pop(digest, None)
-            self._not_approved[digest] = iso(self._moment())
-            while len(self._not_approved) > 50:
+            entry = {"state": state, "at": iso(self._moment()), "name": clean_name(name)}
+            for digest in credentials:
+                self._not_approved.pop(digest, None)
+                self._not_approved[digest] = entry
+            while len(self._not_approved) > MOST_ENDED:
                 del self._not_approved[next(iter(self._not_approved))]
             try:
                 self._dir.mkdir(parents=True, exist_ok=True)
@@ -566,12 +689,25 @@ class Devices:
                 scratch.write_text(json.dumps(self._not_approved))
                 os.chmod(scratch, 0o600)
                 scratch.replace(self._not_approved_path())
+                self._not_approved_stamp = self._stamp_of(self._not_approved_path())
             except OSError:
-                log.warning("Could not save which devices were removed for not being approved.")
+                log.warning("Could not save which devices were removed without being approved.")
+
+    def ended(self, value: str | None) -> dict | None:
+        """What happened to the device that held this token (or this cookie) and was removed without being approved:
+        ``{"state": "denied" | "expired", "at", "name"}``, or None. Looks at the file too: ``june devices revoke`` writes it."""
+        if not value:
+            return None
+        with self._lock:
+            stamp = self._stamp_of(self._not_approved_path())
+            if stamp != self._not_approved_stamp:
+                self._not_approved, self._not_approved_stamp = self._read_not_approved(), stamp
+            found = self._not_approved.get(_digest(value))
+            return dict(found) if found else None
 
     def was_not_approved(self, token: str | None) -> bool:
-        """Whether this token belonged to a device that was removed because its request to be let in ran out."""
-        return bool(token) and _digest(token) in self._not_approved
+        """Whether this token belonged to a device that was removed without being approved."""
+        return self.ended(token) is not None
 
     def _seen(self, digest: str, record: dict) -> None:
         """Note that this device was used, at most every few minutes."""
@@ -660,51 +796,87 @@ class Devices:
             found = self._devices.get(_digest(token))
             if found is None:
                 raise ApiError(401, "unauthorized", "Missing or unknown device token")
+            if is_held(found):
+                raise ApiError(403, "not_approved", WAITING)  # a device that waits keeps the keys it paired with
             if is_web(found):
                 raise ApiError(409, "conflict", "A browser's passkey is its key.")
             if found.get("keys"):
                 raise ApiError(409, "conflict", "This device already has keys. To change them, pair it again.")
             others_sign = bool(self._signers())  # before its own keys are set, or it would count itself
             found["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
-            found["let_in"] = scope_of(found) == "app" and not others_sign
+            found["let_in"] = scope_of(found) == "app" and not others_sign  # it is in; whether it may approve is what waits
+            found["held"] = False
+            found["check_code"] = _code_for(found, _digest(token))
             self._begin_wait(found)
             self._save()
             return _public(found)
 
     def _begin_wait(self, found: dict) -> None:
         """A device that is not let in waits from now, for a request that has not been made yet. One that is let in waits
-        for nothing. (A request that was replaced is not the one it waits on any more: it never counts as run out.)"""
+        for nothing. (A request that was replaced is not the one it waits on any more: it never counts as run out.) A
+        device that waits as a whole keeps the hour it began with."""
         found.pop("waiting_on", None)
+        if found.get("held"):
+            return
         if scope_of(found) == "app" and not found.get("let_in"):
             found["waiting_since"] = iso(self._moment())
         else:
             found.pop("waiting_since", None)
 
-    def let_in(self, device_id: str, keys: dict | None = None, by: str = "", actor: str = "") -> bool:
-        """A new device may approve now: one of yours that signs said so. ``keys`` are what was shown when it was
-        approved (``proof``: its keys, a browser's passkey fingerprint, or None). False if the device is gone or
-        that isn't so any more. ``by`` and ``actor`` are the name and id of the device that said so, for the log."""
+    def let_in(self, device_id: str, keys: dict | None = None, by: str = "", actor: str = "", signed_with: str = "") -> bool:
+        """The owner approved a new device: its token works now, and an ``app`` device may approve. ``keys`` are what was
+        shown when it was approved (``proof``: its keys, a browser's passkey fingerprint, or None). ``by``, ``actor`` and
+        ``signed_with`` are the name and id of the device that said so and the key it signed with, for the log. False if
+        the device is gone, its hour is over, or that isn't so any more."""
         with self._changing():
             for record in self._devices.values():
                 if record["id"] == device_id:
                     if proof(record) != (keys or None):
                         return False
-                    waiting, since = record.get("waiting_on"), record.get("waiting_since")
+                    ends = wait_ends(record)
+                    if ends is not None and clock.now() >= ends:
+                        return False  # its hour is over: the next look removes it
+                    was_held = is_held(record)
+                    kept = {key: record[key] for key in LET_IN_FIELDS if key in record}  # to put back if it can't be written
                     record["let_in"] = True
-                    record.pop("waiting_on", None)
-                    record.pop("waiting_since", None)
+                    for key in ("held", "wait_until", "waiting_on", "waiting_since"):
+                        record.pop(key, None)
+                    if was_held:
+                        record["approved_at"] = iso(clock.now())
                     try:
-                        self._save(takes=False)  # lets it approve: written first, and not done if it can't be
+                        self._save(takes=False)  # switches it on and lets it approve: written first, and not done if it can't be
                     except (OSError, NotSaved):
-                        record["let_in"] = False
-                        if waiting:
-                            record["waiting_on"] = waiting
-                        if since:
-                            record["waiting_since"] = since  # its day is still running: nothing it had is lost
+                        for key in LET_IN_FIELDS:
+                            record.pop(key, None)
+                        record.update(kept)
                         raise
+                    if was_held:
+                        said = f"{by} ({signed_with} key)" if by and signed_with and signed_with != "none" else by
+                        self._event("approved", _public(record), said)
                     self._noted("device_let_in", record, by or "approval", actor, "can approve now")  # a line only for what was saved
                     return True
         return False
+
+    def approve_here(self, device_id: str, by: str = "terminal") -> dict | None:
+        """The owner approves a device that waits, at the server's terminal (``june devices approve <id>``). What it
+        needs is what the phone's request does: the device's own key is fixed, and a browser has one only once it has made
+        its passkey, so one that hasn't can't be approved yet. Returns the device, or None if there is no such device.
+        ``409`` when it isn't waiting, has no check code yet, or its hour is over."""
+        with self._changing():
+            found = self._by_id(device_id)
+            if found is None:
+                return None
+            if not is_held(found):
+                raise ApiError(409, "conflict", "That device isn't waiting for approval.")
+            ends = wait_ends(found)
+            if ends is not None and clock.now() >= ends:
+                raise ApiError(409, "conflict", "Its hour ran out, so it will be removed. It has to pair again.")
+            if not found.get("check_code"):
+                raise ApiError(409, "conflict", "This browser has not made its passkey yet. Try again once it has.")
+            seen = proof(found)
+        if not self.let_in(device_id, seen, by):
+            raise ApiError(409, "conflict", "The device changed. Look at it again.")
+        return self.by_id(device_id)
 
     def wait_on(self, device_id: str, proposal_id: str) -> None:
         """Note the ``device.add`` proposal a device waits on, for ``GET /devices``."""
@@ -761,7 +933,10 @@ class Devices:
                 # The first app device on a setup turns signed only on once it can sign (as a phone with keys does).
                 self.moving.passkey_made(device_id)
             found["passkey"] = dict(passkey)
-            found["let_in"] = scope_of(found) == "app" and not others_sign
+            found["check_code"] = _code_for(found)
+            if not is_held(found):  # a browser that paired while a device signed already waits, for its whole hour
+                found["let_in"] = scope_of(found) == "app" and not others_sign
+                found["held"] = False
             self._begin_wait(found)
             self._save()
             return _public(found)
@@ -827,19 +1002,25 @@ class Devices:
                     "device_name": clean_name(record.get("device_name")),
                     "paired_at": record.get("paired_at") or "",
                     "last_seen": record.get("last_seen") or "",
+                    "waiting_until": _public(record)["wait_until"],  # None for a device that is in
+                    "check_code": record.get("check_code"),
                 }
                 for record in self._devices.values()
             ]
         found += self._sign_ins()
         return sorted(found, key=lambda item: item["paired_at"])
 
-    def revoke_id(self, device_id: str, by: str = "", actor: str = "") -> dict | None:
+    def revoke_id(self, device_id: str, because: str | None = None, by: str = "", actor: str = "") -> dict | None:
         """Remove the device with this id. Its token stops working at once. None if there is no such device.
-        For an app that signed in, that ends its connection: its access and refresh tokens. ``by`` and ``actor`` are
-        the name and id of what removed it (a device, ``terminal``), for the log."""
+        For an app that signed in, that ends its connection: its access and refresh tokens.
+
+        A device that was waiting, or one removed ``because`` its request ran out (``"expired"``), is remembered, so it is
+        told what happened when it comes back: ``"denied"`` unless ``because`` says otherwise. ``by`` and ``actor`` are the
+        name and id of what removed it (a device, ``terminal``), for the log."""
         with self._changing():
             for digest, record in self._devices.items():
                 if record["id"] == device_id:
+                    was_held = is_held(record)
                     del self._devices[digest]
                     saved = self._save_removal(digest)
                     # removed in effect, written or not yet (saving.py): in the log either way, and the line says which
@@ -848,6 +1029,12 @@ class Devices:
                     break
             else:
                 removed = None
+            if removed is not None and (was_held or because):
+                state = because or "denied"
+                cookies = self.cookies_of(device_id) if self.cookies_of is not None else []
+                self.remember_not_approved([digest, *cookies], state, removed["device_name"])
+                if was_held:
+                    self._event(state, _public(removed), "the device itself" if actor and actor == device_id else by)
         if removed is not None:
             self._gone(removed)
             if not saved:

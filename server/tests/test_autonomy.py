@@ -255,6 +255,7 @@ def test_only_a_phone_that_signs_can_loosen_and_a_read_or_mcp_token_cannot_even_
     proposal = patch(phone, {"groups": [{"id": "forms", "choice": "ask"}]}).json()["proposal"]
     for scope in ("mcp", "read"):
         other = pair(server, f"{scope} client", scope=scope)
+        server.app.state.devices.approve_here(other.id)  # (a new device waits and opens nothing until the owner approves it)
         fails(patch(other, {"groups": [{"id": "forms", "choice": "ask"}]}), 403, "wrong_scope")
         fails(patch(other, {"groups": [{"id": "files", "choice": "deny"}]}), 403, "wrong_scope")
         fails(other.post(f"/v1/proposals/{proposal['id']}", {"decision": "approve", "revision": 1}), 403, "wrong_scope")
