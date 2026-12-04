@@ -133,7 +133,7 @@ struct NewTaskSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            SheetForm {
                 Section {
                     TextField("Title", text: $title)
                         .frame(minHeight: 44)
