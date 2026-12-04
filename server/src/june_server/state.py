@@ -585,6 +585,7 @@ class State:
         self.tasks.on_status = self._task_status
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
+        self.sweep_devices: Callable[[], None] = lambda: None  # the app sets it: devices nobody let in, whose request ran out, are removed
         self.jobs = Jobs(self)  # the list of what she does on her own: owner, budget, runs, the gate (jobs.py)
         self.agent_tools = AgentTools(self)
         # Side threads, what waits its turn in each, and steer notes (contract 0.11, threads.py). Main is ``messages``.
