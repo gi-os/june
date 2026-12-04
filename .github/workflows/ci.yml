@@ -221,16 +221,16 @@ jobs:
 
       # --- The UI smoke set: nine tests, the last steps of the `ios` entry. They cover the first run, a first message, a message
       # taken back, a tap on a place on the map, approving a proposal with a cost, a signed approval after the device check, a
-      # mismatched digest being refused, a pairing link that asks first, and Settings opening from Today. They use the build and
-      # the booted simulator the unit tests already have, so they add about six minutes, not a build and a boot.
+      # mismatched digest being refused, a pairing link that asks first, and Settings opening from Today. They use the build the
+      # unit tests already made and the same simulator, so they add about six or seven minutes, not a build and a first boot.
       #
       # Nothing but the matrix entry and the unit tests' own result decides whether they run: no label and no path filter skips
       # them when this job runs. When the unit tests fail first the nine do not run, and the summary says "not run": that is not
       # a smoke failure and not a clean run.
       #
       # The unit tests run in the app on this simulator and can leave things behind: saved settings, a paired state, keys in the
-      # keychain. So before the nine the app is removed from the simulator and the simulator's keychain is reset (seconds, no
-      # new boot), and `FirstRunUITests` runs first (see `env` above).
+      # keychain. So before the nine the app is removed from the simulator and the simulator's keychain is reset (seconds, once the
+      # simulator is booted again: xcodebuild shuts it down at the end of the unit tests), and `FirstRunUITests` runs first (see `env`).
       #
       # The three tests under SMOKE_REQUIRED are the security tests (the two signed-approval ones and the pairing-link one).
       # They stay in the set whatever else is cut to save time, and the check step fails if one of them is not in the list or did
@@ -259,6 +259,13 @@ jobs:
           newest_first = sorted(ios, key=lambda runtime: tuple(map(int, runtime.split("-")[1:])), reverse=True)
           print(next(device["udid"] for runtime in newest_first for device in runtimes[runtime] if device["name"].startswith("iPhone ")))
           ')
+          # xcodebuild shuts down a simulator it booted when its run ends, so the unit tests leave this one shut down, and neither the
+          # uninstall nor the keychain reset works on a shut-down device (the first run of this step failed there). Boot it again (quick:
+          # its first-boot work is done) and wait until it is ready. The nine would boot it anyway.
+          if ! xcrun simctl bootstatus "$simulator" -b > /dev/null; then
+            echo "::error title=Smoke set::The simulator did not boot, so the nine did not run."
+            exit 1
+          fi
           # Start from what a fresh install has: the app removed (its settings, files and paired state go with it), then the keychain reset.
           bundle=$(sed -nE 's/^JUNE_BUNDLE_ID *= *([^ ]+).*/\1/p' Config/June.xcconfig | head -1)
           if [[ -n $bundle ]]; then
@@ -312,6 +319,13 @@ jobs:
                 line="$line The first-run test is one of them, so the simulator may not have started clean."
               fi
             fi
+          fi
+          # An annotation as well: the REST API reports a continue-on-error step as a success even when it failed, so a run's annotations
+          # (this one, and the errors of the check step) are what a count of clean runs can read.
+          if [[ $line == "UI smoke: RED."* ]]; then
+            echo "::error title=UI smoke::$line"
+          else
+            echo "::notice title=UI smoke::$line"
           fi
           echo "**$line**" >> "$GITHUB_STEP_SUMMARY"
           echo >> "$GITHUB_STEP_SUMMARY"
