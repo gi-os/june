@@ -16,7 +16,7 @@ def privacy(state: State = Depends(get_state)) -> Privacy:
 
 @router.patch("/settings/privacy", response_model=Privacy, **OUT)
 def change_privacy(patch: PrivacyPatch, state: State = Depends(get_state)) -> Privacy:
-    return state.privacy.patch(patch)
+    return state.change_privacy(patch)  # taking meetings out comes back as a proposal (Face ID) in ``proposal``
 
 
 @router.post("/consents/{consent_id}", status_code=204, response_class=Response)

@@ -634,6 +634,7 @@ PRIVACY = {
         "keep_action_items": boolean,
         "sources": [prefixed("svc_")],
     }]),
+    "proposal": Opt(PROPOSAL),  # on a PATCH: the part of the change that waits for an OK (taking meetings out, issue 763)
 }
 MEETING = {
     "id": ident,

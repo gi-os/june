@@ -943,7 +943,7 @@ def test_a_meeting_june_recorded_stays_off_the_calendar_a_cloud_model_reads(home
     today = dt.date.today().isoformat()
     tools = home.state.agent_tools
     assert "Quarterly planning" in tools.calendar({"from": today}, frozenset(), {})[0]  # at home it is there
-    said = tools.calendar({"from": today}, frozenset({"recordings"}), {})[0]
+    said = tools.calendar({"from": today}, frozenset({"recordings", "meetings"}), {})[0]  # meetings are in never_send by default
     assert "Quarterly planning" not in said and meeting["id"] not in said
 
 

@@ -46,6 +46,9 @@ SOON = dt.timedelta(hours=3)
 BIRTHDAYS_AHEAD = 7
 MOST_REMINDER_CARDS = 3
 RESTART_SEEN = "act_restart_seen"  # "Got it" on a card about a step a restart cut off (a `server` action)
+# The two answers on the one-time card about meetings (issue 763), both `server` actions.
+MEETINGS_KEEP = "act_meetings_keep"
+MEETINGS_LET_CLAUDE = "act_meetings_let_claude"
 REMINDER_DONE = "act_reminder_done"  # the "Done" action on a reminder card (a `server` action)
 
 
@@ -120,6 +123,8 @@ class Life:
         now = clock.now()
         cards = self._cards(now)[:CARD_LIMIT]
         self.state.stream.mark_seen(cards)  # a follow-up's three days start when it is really sent, not when it is cut off
+        if any(action.id == MEETINGS_KEEP for card in cards for action in card.actions):
+            self.state.privacy.meetings_card_shown()  # really on Today now, not only made
         name = self.state.settings.you.name.strip()
         part = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"
         greeting = f"Good {part}, {name}." if name else f"Good {part}."
@@ -149,6 +154,7 @@ class Life:
         cards += [c for c in live if not (c.stream and c.stream.kept)]
         cards += self._waiting_cards()
         cards += self._restart_cards()
+        cards += self._meetings_kept_card()
         cards += self.state.connectors.cards()  # an app or service June suggests connecting
         cards += self._recap_cards(now)
         cards += self._next_event_card(now)
@@ -204,6 +210,20 @@ class Life:
             )
             for p in self.state.proposals.unfinished_by_restart()
         ]
+
+    def _meetings_kept_card(self) -> list[Card]:
+        """Once, on a server set up before meetings joined never_send: they stay home now. It stays until it is answered,
+        and no answer keeps them home. The way out asks with Face ID (``State.ask_to_send_meetings``)."""
+        if not self.state.privacy.meetings_card_open():
+            return []
+        return [self._card(
+            "privacy:meetings", kind="other", tag="Privacy", pebble="mist", title="Meetings now stay home",
+            body="Your meeting notes and transcripts stay on your server. Claude doesn't see them.",
+            actions=[
+                Action(id=MEETINGS_KEEP, label="Keep at home", kind="server", target=""),
+                Action(id=MEETINGS_LET_CLAUDE, label="Let Claude read meeting notes and transcripts", kind="server", target=""),
+            ],
+        )]
 
     def _card(self, key: str, **fields) -> Card:
         fields.setdefault("actions", [])

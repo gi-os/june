@@ -938,7 +938,7 @@ def test_the_privacy_store_keeps_connector_ids_in_order(tmp_path):
     assert store.settings.never_send == ["mail", "con_a", "con_b"]
     assert PrivacyStore(1.0, path=tmp_path / "privacy.json", connector_ids=("con_a", "con_b")).settings.never_send == ["mail", "con_a", "con_b"]
     (tmp_path / "privacy.json").write_text(json.dumps({"cloud": "ask", "never_send": ["mail", "shoes"], "remembered": []}))
-    assert PrivacyStore(1.0, path=tmp_path / "privacy.json").settings.never_send == ["mail", "messages", "health", "money", "location"]  # unreadable: the careful defaults (mail joined them in 0.11)
+    assert PrivacyStore(1.0, path=tmp_path / "privacy.json").settings.never_send == ["mail", "messages", "meetings", "health", "money", "location"]  # unreadable: the careful defaults (mail joined them in 0.11)
 
 
 # --- what a review of this change found -----------------------------------------------------------

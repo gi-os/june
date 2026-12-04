@@ -1110,6 +1110,7 @@ class Privacy(Model):
     never_send: list[str]
     remembered: list[Remembered]
     spaces: list[Space] | None = None
+    proposal: Proposal | None = None  # on a PATCH: the part of the change that waits for your OK (Face ID)
 
 
 class SpacePatch(Body):

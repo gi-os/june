@@ -61,6 +61,8 @@ from .models import (
     PaymentCard,
     PaymentReceipt,
     ProposalDetail,
+    Privacy,
+    PrivacyPatch,
     Agent,
     Task,
     dump,
@@ -137,7 +139,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .inbox.drafts_folder import Copy, ImapDrafts
 from .inbox.imap import MailError
-from .life import REMINDER_DONE, RESTART_SEEN, Life
+from .life import MEETINGS_KEEP, MEETINGS_LET_CLAUDE, REMINDER_DONE, RESTART_SEEN, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
@@ -159,7 +161,7 @@ from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .taint import LinkFilter, Outside, pages_outside, said_by_owner
-from .saving import Saver
+from .saving import NotSaved, Saver
 from .threads import MAIN, Chat
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -274,6 +276,8 @@ class Halted(Exception):
     """A Desk task is stopped from outside its own loop: a click placed an order that nothing had held as a purchase."""
 
 log = logging.getLogger("june.state")
+# What the phone signs to let meetings out of never_send (issue 763): it names transcripts, so the approval is for that.
+MEETINGS_TO_CLAUDE = "Meeting notes and transcripts may be sent to Claude."
 
 
 @contextlib.asynccontextmanager
@@ -1010,7 +1014,49 @@ class State:
         if action_id == RESTART_SEEN and card.proposal_id:
             self.proposals.acknowledge(card.proposal_id)
             return card.model_copy(update={"actions": []})
+        if action_id in (MEETINGS_KEEP, MEETINGS_LET_CLAUDE):
+            # Keep at home changes nothing: they are already in never_send. The other asks with Face ID first.
+            self.privacy.meetings_card_answered()
+            if action_id == MEETINGS_LET_CLAUDE:
+                self.ask_to_send_meetings()
+            return card.model_copy(update={"actions": []})
         raise ApiError(422, "invalid_request", "That action isn't one the server does")
+
+    def ask_to_send_meetings(self) -> Proposal:
+        """The way out of keeping meetings home: a ``policy.change`` proposal, so Face ID. What the phone signs names
+        transcripts, so the approval is for exactly that. Once approved, meetings leave never_send; the audio still never
+        goes to a model, and a model at home still writes the notes wherever there is one (issue 763)."""
+        waiting = next((p for p in self.proposals.all("waiting") if p.id.startswith("prop_meetings_")), None)
+        if waiting is not None:
+            return waiting  # asked already: one card, not two
+        proposal = Proposal(
+            id=f"prop_meetings_{secrets.token_hex(6)}", kind="other", title="Let Claude read meeting notes and transcripts?",
+            summary=MEETINGS_TO_CLAUDE,
+            details=[
+                ProposalDetail(id="what", label="What", value="Meeting notes and transcripts", editable=False),
+                ProposalDetail(id="who", label="Sent to", value="Claude", editable=False),
+            ],
+            revision=1, can_undo=False, status="waiting",
+        )
+
+        async def run() -> tuple[bool, str]:
+            try:
+                self.privacy.let_out("meetings")
+            except NotSaved:
+                return False, "This couldn't be saved, so meetings still stay home."
+            return True, "Claude may read meeting notes and transcripts now."
+
+        self.proposals.add(proposal, outcome="Allowed", action=run, intent=intents.parts("policy.change", "meetings", MEETINGS_TO_CLAUDE + "\n"))
+        return proposal
+
+    def change_privacy(self, patch: PrivacyPatch) -> Privacy:
+        """``PATCH /settings/privacy``. Taking meetings out of never_send never applies here: it comes back as the
+        ``policy.change`` proposal that names transcripts, and the rest of the change applies as it always has."""
+        asked = patch.never_send is not None and "meetings" in self.privacy.settings.never_send and "meetings" not in patch.never_send
+        if asked:
+            patch = patch.model_copy(update={"never_send": [*patch.never_send, "meetings"]})
+        settings = self.privacy.patch(patch)
+        return settings.model_copy(update={"proposal": self.ask_to_send_meetings()}) if asked else settings
 
     # --- feedback ---
 
@@ -1160,7 +1206,7 @@ class State:
 
     def withheld_for(self, brain) -> frozenset[str]:
         """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
-        is in never_send, and recordings always. Decide from the brain that will send, and no brain on a
+        is in never_send (meetings among them by default), and recordings (the audio) always. Decide from the brain that will send, and no brain on a
         Claude server (a key that went away) counts as Claude: never as the model at home."""
         if getattr(brain, "where", "cloud" if self.on_claude else "local") != "cloud":
             return frozenset()
@@ -1234,7 +1280,9 @@ class State:
             return False
         if not self.on_claude and self.privacy.settings.cloud == "never":
             return True
-        return was is not None and not self.withheld_for(brain) <= set(was)
+        # What an update put in never_send without you asking (meetings, issue 763) isn't your settings getting stricter:
+        # what was set up before goes on, and keeps it home as everything else does now.
+        return was is not None and not (self.withheld_for(brain) - self.privacy.added_by_update) <= set(was)
 
     def model_down(self, brain, problem: Exception) -> str:
         """What the app is told when the model can't answer."""

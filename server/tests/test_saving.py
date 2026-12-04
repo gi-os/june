@@ -225,7 +225,7 @@ def test_with_the_reserve_a_privacy_change_that_takes_power_away_just_works(tmp_
     store = privacy(tmp_path)
     store.saver.start()
     disk.fill(keep_reserve=True)
-    store.patch(PrivacyPatch(cloud="never", never_send=["mail", "messages", "health", "money", "location", "photos"]))  # no error
+    store.patch(PrivacyPatch(cloud="never", never_send=["mail", "messages", "meetings", "health", "money", "location", "photos"]))  # no error
     reopened = privacy(tmp_path).settings
     assert reopened.cloud == "never" and "photos" in reopened.never_send  # the restart: still tight
     assert "is full" in store.saver.problem  # and the disk problem is raised, for the gate, the card and the doctor
@@ -233,9 +233,9 @@ def test_with_the_reserve_a_privacy_change_that_takes_power_away_just_works(tmp_
 
 def test_a_privacy_change_that_lets_more_through_is_written_first_and_not_made_if_it_cannot_be(tmp_path, disk):
     store = privacy(tmp_path)
-    store.patch(PrivacyPatch(cloud="never", never_send=["mail", "messages", "health", "money", "location", "photos"]))
+    store.patch(PrivacyPatch(cloud="never", never_send=["mail", "messages", "meetings", "health", "money", "location", "photos"]))
     disk.fill()
-    for loosening in (PrivacyPatch(cloud="allowed"), PrivacyPatch(never_send=["mail", "messages", "health", "money", "location"])):
+    for loosening in (PrivacyPatch(cloud="allowed"), PrivacyPatch(never_send=["mail", "messages", "meetings", "health", "money", "location"])):
         with pytest.raises(NotSaved) as refused:
             store.patch(loosening)
         assert refused.value.status == 503 and not refused.value.kept and "nothing changed" in refused.value.message
@@ -472,7 +472,7 @@ def test_with_room_back_the_server_saves_what_waited_and_says_so_once(real_setti
     client = start(real_settings)
     try:
         disk.fill()
-        assert client.patch("/v1/settings/privacy", json={"never_send": ["mail", "messages", "health", "money", "location", "photos"]}).status_code == 503
+        assert client.patch("/v1/settings/privacy", json={"never_send": ["mail", "messages", "meetings", "health", "money", "location", "photos"]}).status_code == 503
         disk.empty()
         client.app.state.june.saver.retry()
         saved = [m["text"] for m in client.get("/v1/chat/messages", params={"limit": 50}).json() if m["role"] == "june" and m["text"].startswith("Saved.")]
