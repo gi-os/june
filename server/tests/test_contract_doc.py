@@ -79,8 +79,6 @@ ARRIVING_IN_OTHER_PULL_REQUESTS |= {
     ("POST", "/web/session/options"),
     ("POST", "/web/session"),
     ("DELETE", "/web/session"),
-    # Stopping a Desk task (no pull request yet).
-    ("POST", "/tasks/{}/stop"),
     # Connectors: accounts, read only and sign-in (no pull request yet).
     ("PATCH", "/sources/{}"),
     ("POST", "/sources/{}/accounts"),

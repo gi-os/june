@@ -78,7 +78,10 @@ log = logging.getLogger("june.outlook")
 ID = "con_outlook"
 NAME = "Outlook"
 # What this release does, in the Setup row and after "June could" on the OK card. Reading comes with the mail reader.
-DOES = "Keep your work account signed in. Reading it comes in a later update"
+DOES = "Read your work mail. Calendar and contacts come later"
+# What an OK covers. It goes up whenever ``DOES`` gains power, and an OK for less asks again before the new power is used:
+# 0 was 0.7.0's ("keep your work account signed in"), 1 reads the mail.
+COVERS = 1
 STATE_LIFETIME = 600.0  # seconds a sign-in's state is good for
 LIMIT = 70.0  # seconds any one call to Microsoft or Keys may take under the lifecycle lock (rule 1)
 REFRESH_BEFORE = 300.0  # seconds before an access token runs out that it is refreshed
@@ -86,6 +89,9 @@ WORK_OFF = "Work accounts are off in the server's config"
 READ_ONLY = "Outlook is read only: June can't change anything there"
 WAITING_FOR_OK = "Waiting for your OK"
 SIGN_IN_AGAIN = "Sign in again"
+TOO_LONG = "Sign-in took too long. Start it again."
+REMOVING = "Removing Outlook's tokens from June's keys"
+OWED_RETRY = (30.0, 600.0)  # seconds between tries of a clear Keys owes: the first wait, and the longest
 MOST_READ = 8_000_000  # bytes of one Graph answer
 # What a refused answer means, in words for Setup (``june_keys.microsoft.refuses``).
 REFUSED = {
@@ -95,6 +101,11 @@ REFUSED = {
     "tenant": "That account isn't in the tenant the server's config names",
     "account": f"That's another account. Disconnect {NAME} first to change accounts",
 }
+
+
+def _covered(saved) -> bool:
+    """Approved, by an OK for what June does now (``COVERS``)."""
+    return saved is not None and saved.approved and saved.covers >= COVERS
 
 
 class SignedOut(Exception):
@@ -121,6 +132,7 @@ class _Pending:
     at: float
     tenant: str | None  # the authority the sign-in went to: None for ``organizations``
     epoch: int  # the epoch it started under (rule 2)
+    ended: bool = False  # too old, and Setup was told (it stays, so a late callback still hears "too old")
 
 
 class Outlook:
@@ -148,10 +160,18 @@ class Outlook:
         self.generation = 0  # which sign-in this is: an old OK can't act on a new one
         self._epoch_file = folder / "secrets" / "outlook.epoch" if self.configured else None
         self._epoch = self._read_epoch()
+        # A clear Keys didn't answer: Core forgot the account, but Keys may still hold its tokens. Kept here (the highest
+        # epoch owed) and tried again at start, before the next sign-in, and every so often until Keys answers.
+        self._owed_file = folder / "secrets" / "outlook.owed" if self.configured else None
+        self._retrying: asyncio.Task | None = None
         saved = self._saved()
         moved = self._move_out(saved)
-        self.status: str = "on" if saved is not None and saved.approved and self.blocked is None else "off"
+        self.status: str = "on" if _covered(saved) and self.blocked is None else "off"
         self.detail: str | None = None if self.status == "on" else self.blocked
+        # An OK from before this release was for less than June does now: asked again (``ask_again``) before anything is read.
+        self.ask_again = saved is not None and saved.approved and not _covered(saved) and self.blocked is None
+        if self.ask_again:
+            self.status, self.detail = "connecting", WAITING_FOR_OK
         if self.status == "on" and (moved or (self.keys is None and not saved.refresh_token)):
             self.status, self.detail = "error", SIGN_IN_AGAIN  # its tokens are where June no longer looks: sign in once more
         # Set by the State.
@@ -159,6 +179,7 @@ class Outlook:
         self.ask_to_connect: Callable[[Outlook], None] = lambda outlook: None  # the ``mcp.connect`` OK
         self.keep_home: Callable[[str], None] = lambda category: None  # puts a category in never_send
         self.sign_in_changed: Callable[[str, str], None] = lambda connector_id, account_id: None
+        self.forget_read: Callable[[], None] = lambda: None  # drops the mail read from the account (``Inbox.forget_outlook``)
 
     # --- the lifecycle lock and the epoch (rules 1 and 2) ---
 
@@ -222,15 +243,27 @@ class Outlook:
         """What can go in never_send: this connector's id, when it is set up."""
         return (ID,) if self.configured else ()
 
+    def _expire(self) -> None:
+        """A sign-in nobody finished ends on its own once its state is too old, and says so (issue 594). Whatever reads the
+        status asks this first, so it never stays "connecting" for good. A working account stays as it was."""
+        pending = self._pending
+        if pending is not None and not pending.ended and self._now() - pending.at > STATE_LIFETIME:
+            pending.ended = True
+            self._failed(TOO_LONG)
+            log.info("%s sign-in wasn't finished in time: ended", ID)
+
     def source(self) -> Source:
+        self._expire()  # first: it may end a sign-in nobody finished, which the detail below then shows
+        detail = REMOVING if self.status == "off" and self._owed() is not None else self.detail
         return Source(
-            id=ID, name=NAME, where="server", status=self.status, detail=self.detail, kind="connector", does=DOES, mode="read_only",
+            id=ID, name=NAME, where="server", status=self.status, detail=detail, kind="connector", does=DOES, mode="read_only",
         )
 
     def sources(self) -> list[Source]:
         return [self.source()] if self.configured else []
 
     def as_account(self) -> ConnectorAccount:
+        self._expire()
         status = {"on": "on", "connecting": "connecting", "error": "needs_sign_in" if self.detail == SIGN_IN_AGAIN else "error"}
         saved = self._saved()
         return ConnectorAccount(
@@ -250,7 +283,7 @@ class Outlook:
     @property
     def approved(self) -> bool:
         saved = self._saved()
-        return saved is not None and saved.approved
+        return _covered(saved)
 
     async def approve(self, about: str | None = None) -> None:
         """The owner said yes (the ``mcp.connect`` proposal, run by the gate). ``about`` is the sign-in the card asked
@@ -259,7 +292,7 @@ class Outlook:
             saved = self._saved()
             if saved is None or (about is not None and saved.sign_in != about):
                 raise RuntimeError("signed out")  # signed out, or signed in again, while the card waited
-            if self.vault.update(approved=True) is None:
+            if self.vault.update(approved=True, covers=COVERS) is None:
                 raise RuntimeError("signed out")
             self.generation += 1
             self.status, self.detail = "on", None
@@ -283,22 +316,75 @@ class Outlook:
                 self.vault.clear()
             self.status, self.detail = "off", self.blocked
             self.sign_in_changed(ID, "main")
+            self.forget_read()  # what was read from this account goes with its sign-in: the next one may be another account
             log.info("%s signed out", ID)
             if self.keys is not None:
                 await self._clear_keys(epoch)  # what Keys holds at this epoch or older, never anything newer (rule 4)
             return saved.sign_in if saved is not None else None
 
     async def _clear_keys(self, epoch: int) -> None:
+        """Ask Keys to clear at this epoch. If it doesn't answer, the clear is owed: Core has already stopped, and the
+        clear is tried again until Keys answers (``_owe``), whatever asked for it (Setup, Undo, No on the card)."""
         try:
             await self._bounded(asyncio.to_thread(self.keys.outlook_clear, epoch))
         except KeysError:
-            log.warning("%s: Keys didn't answer, so it may still hold the tokens", ID)
-            raise ApiError(503, "unavailable", "Couldn't reach June's keys to remove Outlook's tokens. Disconnect again.") from None
+            log.warning("%s: Keys didn't answer; its tokens will be cleared when it does", ID)
+            self._owe(epoch)
+
+    # --- a clear Keys owes ---
+
+    def _owed(self) -> int | None:
+        try:
+            value = json.loads(self._owed_file.read_text()).get("epoch") if self._owed_file is not None else None
+        except (OSError, ValueError, AttributeError):
+            return None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def _owe(self, epoch: int) -> None:
+        write_private(self._owed_file, json.dumps({"epoch": max(epoch, self._owed() or 0)}))
+        self._retry()
+
+    async def _settle(self) -> bool:
+        """Try the clear Keys owes, under the lifecycle lock. True when nothing is owed any more."""
+        owed = self._owed()
+        if owed is None or self.keys is None:
+            return True
+        try:
+            await self._bounded(asyncio.to_thread(self.keys.outlook_clear, owed))
+        except KeysError:
+            return False
+        if self._owed() == owed:  # nothing newer was owed meanwhile
+            self._owed_file.unlink(missing_ok=True)
+        log.info("%s: Keys cleared the tokens it was owed", ID)
+        return self._owed() is None
+
+    def _retry(self) -> None:
+        """Keep trying the owed clear in the background until Keys answers. No new action from the owner is needed."""
+        if self._retrying is not None and not self._retrying.done():
+            return
+        try:
+            self._retrying = asyncio.get_running_loop().create_task(self._retry_loop())
+        except RuntimeError:
+            return  # no loop yet: ``start`` begins it
+
+    async def _retry_loop(self) -> None:
+        wait = OWED_RETRY[0]
+        while self._owed() is not None:
+            async with self._life():
+                if await self._settle():
+                    return
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, OWED_RETRY[1])
+
+    def start(self) -> None:
+        """At server start: a clear owed from before is tried again at once."""
+        if self._owed() is not None:
+            self._retry()
 
     async def decline(self, about: str | None = None) -> None:
         await self.sign_out(about)
 
-    async def disconnect(self, forget: bool) -> None:  # noqa: ARG002 - nothing has been read yet, so nothing more to forget
+    async def disconnect(self, forget: bool) -> None:  # noqa: ARG002 - a sign-out always forgets what was read (sign_out)
         await self.sign_out()
 
     def set_label(self, label: str) -> None:
@@ -337,8 +423,9 @@ class Outlook:
             return await self._begin_locked(device)
 
     async def _begin_locked(self, device: str | None) -> ConnectResult:
+        await self._settle()  # a clear owed from a disconnect goes first, before a new sign-in
         saved = self._saved()
-        if self.status == "on" and saved is not None and saved.approved:
+        if self.status == "on" and _covered(saved):
             try:
                 await self.check()
                 return ConnectResult(next="done")
@@ -369,7 +456,7 @@ class Outlook:
             return False
         if self._now() - pending.at > STATE_LIFETIME:
             self._pending = None
-            self._failed("Sign-in took too long. Start it again.")
+            self._failed(TOO_LONG)
             raise ApiError(409, "conflict", "That sign-in was used already, or is too old. Start it again.")
         if device is None or pending.device is None or pending.device != device:
             log.warning("%s sign-in came back from another device: refused", ID)
@@ -398,11 +485,9 @@ class Outlook:
 
     async def _abandon(self, epoch: int) -> None:
         """Keys didn't answer a trade in time, and no account is saved: if that trade lands later, it must not leave tokens
-        with no account. A clear at its epoch removes them, or makes Keys refuse them (rule 4)."""
-        try:
-            await self._bounded(asyncio.to_thread(self.keys.outlook_clear, epoch))
-        except KeysError:
-            log.warning("%s: Keys didn't answer; the next sign-in or disconnect replaces what it may hold", ID)
+        with no account. A clear at its epoch removes them, or makes Keys refuse them (rule 4). If Keys doesn't answer
+        that either, the clear is owed and tried again."""
+        await self._clear_keys(epoch)
 
     async def _trade(self, pending: _Pending, code: str, pin: tuple[str, str] | None) -> Granted:
         """Trade the code for tokens, here or in Keys, and check the answer is this account's. With Keys the tokens stay
@@ -432,10 +517,10 @@ class Outlook:
             self._failed(REFUSED["account"], "refused:account")  # never saved under another pin's OK (rule 5)
             return
         fresh = saved is None
-        approved = saved is not None and saved.approved  # an OK is for one account: the same tenant and user, checked above
+        approved = _covered(saved)  # an OK is for one account (the same tenant and user, checked above) and for what June does now
         self.vault.save(Saved(
             refresh_token=granted.refresh_token, access_token=granted.access_token, expires_at=self._wall() + granted.expires_in,
-            tenant=granted.tenant, user=granted.user, sign_in=Vault.new_sign_in(), approved=approved,
+            tenant=granted.tenant, user=granted.user, sign_in=Vault.new_sign_in(), approved=approved, covers=saved.covers if approved else 0,
             label=saved.label if saved is not None else "",
         ))
         self.generation += 1
@@ -453,7 +538,7 @@ class Outlook:
 
     def _usable(self) -> Saved:
         saved = self._saved()
-        if saved is None or not saved.approved or self.status != "on":
+        if not _covered(saved) or self.status != "on":
             raise SignedOut()
         return saved
 
@@ -514,7 +599,7 @@ class Outlook:
                             if len(body) >= most:
                                 break
                         answer = (response.status_code, {k.lower(): v for k, v in response.headers.items() if k.lower() in ("content-type", "retry-after", "www-authenticate")}, bytes(body[:most]))
-            except ForeignHost:
+            except (ForeignHost, httpx2.InvalidURL):  # InvalidURL isn't an HTTPError: an address httpx2 won't even build
                 raise ValueError("not a Graph read June may make") from None
             except httpx2.HTTPError:
                 raise Unavailable() from None
@@ -531,7 +616,7 @@ class Outlook:
             self._lock = asyncio.Lock()
         async with self._lock:
             saved = self._saved()
-            if saved is None or not saved.approved or self.status != "on":
+            if not _covered(saved) or self.status != "on":
                 raise SignedOut()
             if saved.access_token and saved.expires_at - self._wall() > REFRESH_BEFORE:
                 return saved.access_token
@@ -573,3 +658,5 @@ class Outlook:
 
     async def stop(self) -> None:
         self._pending = None
+        if self._retrying is not None:
+            self._retrying.cancel()

@@ -102,7 +102,7 @@ def test_the_groups_are_the_contracts_table():
 # Kinds that act and belong to no group, each on purpose. A new kind that acts must be put in a group or named here, so
 # a new way for June to act is never silently outside Autonomy.
 UNGROUPED = {
-    "command.workspace": "a safe line that changes her own workspace (local git); the file's, with command.safe",
+    "command.workspace": "a safe line that changes her own workspace (local git); the file's, with command.safe, and stopped by Never for Run commands",
     "job.cancel": "taking back something she scheduled",
     "draft.write": "a draft only the owner can send, kept on her own Today screen",
     "model.background": "a model call June starts herself; limited and paused, never asked about",
@@ -336,6 +336,36 @@ def test_the_doctor_lists_what_the_file_says_that_the_settings_override(tmp_path
     assert any("file.write" in note and "Settings win" in note for note in notes)
     assert any("memory.write" in note and "stricter one holds" in note for note in notes)
     assert any("docs/*" in note and "ignored" in note for note in notes)
+
+
+def doctor_lines(tmp_path):
+    from types import SimpleNamespace
+
+    from june_server.config import ServerSettings, Settings
+    from june_server.doctor import Doctor
+
+    return Doctor.autonomy(SimpleNamespace(settings=Settings(server=ServerSettings(data_dir=tmp_path))))
+
+
+def test_the_doctor_says_what_going_back_to_0_6_0_would_lose_on_a_server_that_kept_the_old_file(tmp_path):
+    (tmp_path / "sentinel.json").write_text(json.dumps({"profile": "strict", "daily_spending_cap": "80"}))
+    Autonomy.open(tmp_path, Sentinel(tmp_path))  # the first start moves the policy settings and keeps a copy
+    assert (tmp_path / "sentinel.json.before-autonomy").is_file()
+    rollback = [line for line in doctor_lines(tmp_path) if line.what == "Rollback"]
+    assert len(rollback) == 1 and rollback[0].state == "ok"
+    for words in ("0.6.0", "autonomy.json", "sentinel.json.before-autonomy", "not carried back", "deploy.md"):
+        assert words in rollback[0].text, words
+
+
+def test_the_doctor_has_no_rollback_line_on_a_server_that_never_moved_anything(tmp_path):
+    (tmp_path / "sentinel.json").write_text(json.dumps({"rules": [{"kind": "mcp.call", "target": "docs/*", "verdict": "allow"}]}))
+    assert not [line for line in doctor_lines(tmp_path) if line.what == "Rollback"]
+    assert not [line for line in doctor_lines(tmp_path / "nothing-here") if line.what == "Rollback"]
+
+
+def test_the_rollback_line_stays_when_the_policy_file_is_gone(tmp_path):
+    (tmp_path / "sentinel.json.before-autonomy").write_text("{}")
+    assert [line.what for line in doctor_lines(tmp_path)] == ["Rollback"]
 
 
 # --- the taint rule ---------------------------------------------------------------------------------------
@@ -634,3 +664,30 @@ def test_never_for_new_connectors_skills_and_apps_refuses_an_app_install_and_ask
     door.autonomy.set({"trust": "deny"})
     stopped = door.check_now("app.install", "notes")
     assert (stopped.verdict, stopped.rule) == ("deny", "setting")
+
+
+def test_never_for_run_commands_stops_the_read_only_ones_too(tmp_path):
+    door = Sentinel(tmp_path)
+    door.autonomy = Autonomy(tmp_path / "autonomy.json")
+    assert door.check_now("command.safe", "ls").verdict == "allow"  # the default: a read-only line runs
+    door.autonomy.set({"commands": "deny"})
+    for kind in ("command.safe", "command.workspace", "command.run"):
+        stopped = door.check_now(kind, "ls")
+        assert (stopped.verdict, stopped.rule) == ("deny", "setting"), kind
+    door.autonomy.set({"commands": "ask"})
+    assert door.check_now("command.safe", "ls").verdict == "allow"  # Ask me asks for what writes, as before
+    assert door.check_now("command.run", "touch a").verdict == "ask"
+
+
+def test_never_for_run_commands_stops_a_local_git_line_and_each_caller_of_a_command(tmp_path):
+    """The reviewer's two extra cases for Never: a read-only local git line and one that changes the workspace, asked by
+    the owner's own chat, by a job on its schedule, by an app, and after outside text."""
+    door = Sentinel(tmp_path)
+    door.autonomy = Autonomy(tmp_path / "autonomy.json")
+    door.autonomy.set({"commands": "deny"})
+    for kind, line in (("command.safe", "git status"), ("command.workspace", "git commit -m tidy")):
+        for caller in ({}, {"trigger": "schedule", "source": "job_a"}, {"trigger": "app", "source": "app_a"}, {"tainted": True}):
+            stopped = door.check_now(kind, line, **caller)
+            assert (stopped.verdict, stopped.rule) == ("deny", "setting"), (kind, caller)
+    door.autonomy.set({"commands": "ask"})
+    assert door.check_now("command.safe", "git status").verdict == "allow"  # not Never: a read of the workspace runs, as before

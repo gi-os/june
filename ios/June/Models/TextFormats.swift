@@ -34,3 +34,25 @@ enum ClockText {
         return date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: .gmt))
     }
 }
+
+/// Lines made of short parts joined by " · " ("Everything · 4 boards · 19 pages").
+enum LineText {
+    /// The parts of a line, split at its " · ". With `keepNumbersWithNouns`, each part also keeps its numbers to their nouns.
+    static func parts(_ line: String, keepNumbersWithNouns keep: Bool = false) -> [String] {
+        line.components(separatedBy: " · ").map { keep ? keepNumbersWithNouns($0) : $0 }.filter { !$0.isEmpty }
+    }
+
+    /// A non-breaking space between a number and the word after it, so "2 reminders due" never breaks after the 2.
+    static func keepNumbersWithNouns(_ text: String) -> String {
+        let characters = Array(text)
+        var result = ""
+        for (index, character) in characters.enumerated() {
+            if character == " ", index > 0, index + 1 < characters.count, characters[index - 1].isNumber, characters[index + 1].isLetter {
+                result.append("\u{00A0}")
+            } else {
+                result.append(character)
+            }
+        }
+        return result
+    }
+}

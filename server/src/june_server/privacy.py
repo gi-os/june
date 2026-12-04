@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 import secrets
 import threading
@@ -26,6 +25,7 @@ from . import clock
 from .connector_catalog import CONNECTOR_ID
 from .errors import ApiError, not_found
 from .models import Privacy, PrivacyPatch, Remembered, Space
+from .saving import NotSaved, Saver
 
 # What you can forbid from ever leaving home: the source ids, and money. A connector's id (con_notion) can go
 # in there too: ``PrivacyStore.categories`` adds the ones this server knows.
@@ -35,6 +35,11 @@ CATEGORIES = ("mail", "calendar", "contacts", "photos", "health", "location", "r
 DEFAULT_NEVER_SEND = ["mail", "messages", "health", "money", "location"]
 LEGACY_NEVER_SEND = ["messages", "health", "money", "location"]
 CLOUD_AGENT = "claude"
+# A category in the owner's words (a connector's or an app's id is named by the server: ``PrivacyStore.label_of``).
+CATEGORY_WORDS = {
+    "mail": "Mail", "calendar": "Calendar", "contacts": "Contacts", "photos": "Photos", "health": "Health",
+    "location": "Location", "reminders": "Reminders", "messages": "Messages", "notes": "Notes", "money": "Money",
+}
 
 log = logging.getLogger("june.privacy")
 
@@ -85,6 +90,7 @@ class PrivacyStore:
         self.on_claude = on_claude
         self.connector_ids = tuple(connector_ids)  # the connectors this server knows: more than the fixed list can go in never_send
         self.connector_named: Callable[[str], list[str]] = lambda text: []  # the connector ids a message names
+        self.label_of: Callable[[str], str] = lambda category: CATEGORY_WORDS.get(category, category)  # a category in the owner's words
         self.settings = Privacy(cloud="allowed" if on_claude else "ask", never_send=list(DEFAULT_NEVER_SEND), remembered=[])
         self.consent_seconds = consent_seconds
         self._spaces_file = spaces_file  # the spaces' rules, kept across restarts
@@ -96,13 +102,21 @@ class PrivacyStore:
         self._home_cloud = "ask"
         self._home_remembered: list[dict] = []
         self._lock = threading.RLock()  # requests overlap in threads: a change and its save go in one piece
+        # How a change is written (saving.py). The server gives every store the same one; this one only turns a failed write
+        # into ``NotSaved``.
+        self.saver = Saver(path.parent if path is not None else None)
         if path is not None:
             fresh = not path.exists()
             if fresh and set_up_before:
                 self.settings.never_send = list(LEGACY_NEVER_SEND)
             self._load()
             if fresh:
-                self._keep()  # a new setup's defaults are saved from the first run: a later change to them never moves it
+                # A new setup's defaults are saved from the first run: a later change to them never moves it. They hold
+                # in memory if this can't be written, and are written with the next change.
+                try:
+                    self.saver.write(path, self._texts(self.settings)[0], takes=False)
+                except NotSaved:
+                    pass
 
     # --- keeping them ---
 
@@ -123,22 +137,73 @@ class PrivacyStore:
         except (OSError, ValueError, KeyError, TypeError):
             return  # nothing kept yet, or unreadable: the careful defaults stay
 
-    def _keep(self) -> None:
-        if self._path is None:
-            return
-        with self._lock:  # the settings as they are right now, written before another change can be
-            try:
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-                scratch = self._path.with_suffix(".tmp")
-                kept = self.settings.model_dump(mode="json")
-                if self.on_claude:
-                    kept["cloud"], kept["remembered"] = self._home_cloud, self._home_remembered
-                scratch.write_text(json.dumps(kept), encoding="utf-8")
-                scratch.replace(self._path)
-            except OSError as problem:
-                log.warning("Couldn't keep the privacy settings: %s", problem.strerror)
+    @staticmethod
+    def _rank(use: str) -> int:
+        return {"never": 0, "ask": 1, "allowed": 2}[use]
 
-    # --- settings ---
+    def _texts(self, settings: Privacy) -> tuple[str, str | None]:
+        """What each file would hold for these settings: the settings, and the spaces' rules (None: no spaces file)."""
+        kept = settings.model_dump(mode="json", exclude={"proposal"})  # the answer to a change carries one: it is not a setting
+        if self.on_claude:
+            kept["cloud"], kept["remembered"] = self._home_cloud, self._home_remembered
+        rules = None
+        if self._spaces_file is not None:
+            rules = json.dumps({space.id: {"cloud": space.cloud, "keep_action_items": space.keep_action_items} for space in settings.spaces or []})
+        return json.dumps(kept), rules
+
+    def _loosens(self, old: Privacy, new: Privacy) -> bool:
+        """Whether ``new`` lets more through than ``old``: a looser cloud setting, a category out of never_send, a "don't ask
+        again" added, a space that lets more out or keeps more. A change that only keeps more at home is not."""
+        if self._rank(new.cloud) > self._rank(old.cloud) or set(old.never_send) - set(new.never_send):
+            return True
+        if {entry.id for entry in new.remembered} - {entry.id for entry in old.remembered}:
+            return True
+        for space in new.spaces or []:
+            was = next((found for found in old.spaces or [] if found.id == space.id), None)
+            if was is not None and (self._rank(space.cloud) > self._rank(was.cloud) or (space.keep_action_items and not was.keep_action_items)):
+                return True
+        return False
+
+    def _adopt(self, new: Privacy) -> None:
+        """Make ``new`` the settings, in place: other code holds ``self.settings``."""
+        self.settings.cloud, self.settings.never_send = new.cloud, new.never_send
+        self.settings.remembered, self.settings.spaces = new.remembered, new.spaces
+
+    def _commit(self, new: Privacy, *, spaces: bool = False) -> None:
+        """Make ``new`` the settings and save them (saving.py). A change that only keeps more at home is in effect first, and
+        stays in effect if it can't be saved yet: ``NotSaved``, a 503 that says so, and it is tried again until it is. A change
+        that lets more through is saved first, and nothing changes if it can't be."""
+        loosens = self._loosens(self.settings, new)
+        text, rules = self._texts(new)
+        files = [(self._path, text)] if self._path is not None else []
+        if spaces and self._spaces_file is not None and rules is not None:
+            files.append((self._spaces_file, rules))
+        if not loosens:
+            self._adopt(new)
+            first: NotSaved | None = None
+            for path, content in files:
+                try:
+                    self.saver.write(path, content, takes=True)
+                except NotSaved as problem:
+                    first = first or problem
+            if first is not None:
+                raise first
+            return
+        old_text, old_rules = self._texts(self.settings)
+        old = {self._path: old_text, self._spaces_file: old_rules}
+        done: list[Path] = []
+        for path, content in files:
+            try:
+                self.saver.write(path, content, takes=False)
+            except NotSaved:
+                for earlier in done:  # what was saved before it goes back to what it was: the stricter state
+                    try:
+                        self.saver.write(earlier, old[earlier], takes=True)
+                    except NotSaved:
+                        pass  # kept, and tried again
+                raise
+            done.append(path)
+        self._adopt(new)
 
     def categories(self) -> tuple[str, ...]:
         """What can go in never_send: the fixed list, and the connectors this server knows."""
@@ -162,15 +227,6 @@ class PrivacyStore:
             pass  # no file yet, or one June can't read: the defaults
         self.settings.spaces = [Space(id="work", label="Work", sources=sources, **rules)]
 
-    def _save_spaces(self) -> None:
-        if self._spaces_file is None:
-            return
-        rules = {space.id: {"cloud": space.cloud, "keep_action_items": space.keep_action_items} for space in self.settings.spaces or []}
-        self._spaces_file.parent.mkdir(parents=True, exist_ok=True)
-        partial = self._spaces_file.with_suffix(".partial")
-        partial.write_text(json.dumps(rules))
-        os.replace(partial, self._spaces_file)
-
     def work(self) -> Space | None:
         return next((space for space in self.settings.spaces or [] if space.id == "work"), None)
 
@@ -178,7 +234,9 @@ class PrivacyStore:
         work = self.work()
         return bool(work and work.keep_action_items)
 
-    def patch(self, patch: PrivacyPatch) -> Privacy:
+    def plan(self, patch: PrivacyPatch) -> Privacy:
+        """The settings this patch asks for, checked and worked out, and changed nowhere. ``PrivacyService`` decides which of
+        it applies now and which waits for the owner's key."""
         if self.on_claude and patch.cloud == "never":
             raise ApiError(409, "conflict", "June runs on Claude on this server")  # nothing else in the patch applies
         with self._lock:
@@ -190,21 +248,32 @@ class PrivacyStore:
                 unknown = [c for c in patch.never_send if c not in self.categories() and c not in self.settings.never_send]
                 if unknown:
                     raise ApiError(422, "invalid_request", f"never_send: unknown category {unknown[0]}")
+            new = self.settings.model_copy(deep=True)  # worked out here, in effect only as saving.py says
             for change in patch.spaces or []:
-                space = next(space for space in self.settings.spaces or [] if space.id == change.id)
+                space = next(space for space in new.spaces or [] if space.id == change.id)
                 if change.cloud is not None:
                     space.cloud = change.cloud
                 if change.keep_action_items is not None:
                     space.keep_action_items = change.keep_action_items
             if patch.never_send is not None:
-                self.settings.never_send = self._ordered(patch.never_send)
-            if patch.cloud is not None and not self.on_claude and patch.cloud != self.settings.cloud:
-                self.settings.cloud = patch.cloud
-                self.settings.remembered = []  # a new rule replaces every "don't ask again"
-            self._keep()
-            if patch.spaces:
-                self._save_spaces()
+                new.never_send = self._ordered(patch.never_send)
+            if patch.cloud is not None and not self.on_claude and patch.cloud != new.cloud:
+                new.cloud = patch.cloud
+                new.remembered = []  # a new rule replaces every "don't ask again"
+            return new
+
+    def commit(self, new: Privacy, *, spaces: bool = False) -> None:
+        """Make ``new`` the settings and save them as saving.py says: ``plan``'s result, once it is decided what applies."""
+        with self._lock:
+            self._commit(new, spaces=spaces)
+            if spaces:
                 self.on_change()
+
+    def patch(self, patch: PrivacyPatch) -> Privacy:
+        """Apply exactly this patch, and ask nobody. The routes don't call it: a change that lets more through needs the
+        owner's key, so they go through ``PrivacyService``, which calls ``commit`` for what may apply."""
+        with self._lock:
+            self.commit(self.plan(patch), spaces=bool(patch.spaces))
             return self.settings
 
     def keep_home(self, category: str) -> None:
@@ -213,8 +282,9 @@ class PrivacyStore:
             raise ValueError(f"never_send: unknown category {category}")
         with self._lock:
             if category not in self.settings.never_send:
-                self.settings.never_send = self._ordered([*self.settings.never_send, category])
-                self._keep()
+                new = self.settings.model_copy(deep=True)
+                new.never_send = self._ordered([*new.never_send, category])
+                self._commit(new)
 
     def forget_remembered(self, consent_id: str) -> None:
         """Take back a "don't ask again"."""
@@ -222,8 +292,9 @@ class PrivacyStore:
             kept = [entry for entry in self.settings.remembered if entry.id != consent_id]
             if len(kept) == len(self.settings.remembered):
                 raise not_found("Consent")
-            self.settings.remembered = kept
-            self._keep()
+            new = self.settings.model_copy(deep=True)
+            new.remembered = kept
+            self._commit(new)
 
     # --- choosing where a message goes ---
 
@@ -290,17 +361,16 @@ class PrivacyStore:
     def forget(self, consent_id: str) -> None:
         self._asked.pop(consent_id, None)
 
-    def answer(self, consent_id: str, allow: bool, remember: bool) -> None:
+    def answer(self, consent_id: str, allow: bool, remember: bool) -> Remembered | None:
+        """Your answer to a question, for this once. A "don't ask again" is not made here: it lets more through for good, so
+        it is handed back for the owner's key (``PrivacyService``), and the answer for this once stands without it."""
         asked = self._asked.pop(consent_id, None)
         if asked is None:
             raise not_found("Consent")  # never asked, already answered, or timed out
         answer, shares = asked
-        if allow and remember:
-            with self._lock:
-                self.settings.remembered.append(Remembered(id=consent_id, agent=CLOUD_AGENT, shares=shares, at=clock.now()))
-                self._keep()
         if not answer.done():
             answer.set_result(allow)
+        return Remembered(id=consent_id, agent=CLOUD_AGENT, shares=shares, at=clock.now()) if allow and remember else None
 
     # --- handing a stuck turn to Claude ---
 

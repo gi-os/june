@@ -2,7 +2,7 @@
 
 Nothing like this existed. Check-ins are June looking at your day by herself (``checkins.py``) and a Desk task
 starts when it is made (``tasks.py``), so this adds the one missing piece, a list of what is due and a loop that
-looks at it every half minute. It reuses what is there for the rest:
+looks at it every second. It reuses what is there for the rest:
 
 - a **reminder** comes as a chat message and a card on Today, like a check-in, and always arrives: it does not ask
   a model whether it is worth saying;
@@ -45,7 +45,7 @@ REPEATS = ("daily", "weekdays", "weekly")
 MOST_ITEMS = 30
 MOST_BY_JUNE = 20  # of those, what June makes: the rest is kept for the ones you make yourself
 MOST_AHEAD = dt.timedelta(days=366)
-POLL = 30.0  # seconds between looks at what is due
+POLL = 1.0  # seconds between looks at what is due: a job starts at most this late (a time is kept to the minute)
 LATE = {"reminder": dt.timedelta(days=1), "task": dt.timedelta(hours=2)}  # how late one may still fire
 RETRY = dt.timedelta(minutes=5)  # a task that couldn't start (no model right now) is tried again after this
 CARD_PREFIX = "card_reminder_"
@@ -307,7 +307,7 @@ class Schedule:
                 self.state.today.put(self._card(entry))
         for draft in self.state.drafts.all():  # drafts are kept across a restart, and so is the way to them
             if draft.updated_at.astimezone().date() == today and draft_card(draft).id not in cards:
-                self.state.today.put(draft_card(draft))
+                self.state.today.put(self.state.drafts.card(draft))
 
     @staticmethod
     def _old_draft_card(card: Card, today: dt.date) -> bool:

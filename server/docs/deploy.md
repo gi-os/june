@@ -88,7 +88,7 @@ Write `~/code/june/config/june.local.toml` with `host = "127.0.0.1"` (only `tail
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.gi-os.june-server.plist
 ```
 
-It starts at login and again if it stops. The log is `~/Library/Logs/june-server.log`. It never holds the pairing code: `june pair` shows that.
+It starts at login and again if it stops. The log is `~/Library/Logs/june-server.log`. It never holds the pairing code: `june pair` shows that. The server moves the file aside at 5 MB (to `june-server.log.1`, the older ones one number up) and keeps the last three, so the log takes at most about 20 MB.
 
 To have June update itself, copy [`deploy/update.example.plist`](../deploy/update.example.plist) the same way, as `io.github.gi-os.june-update`, after you set up signed updates (next section). Every 10 minutes it looks for a new release, which is a tag named `v1.2.3` that you signed. When there is one it installs the locked dependencies, runs the server tests and restarts June, and if the tests fail it stays on the version that was running. Commits on `main` that nobody tagged and signed are never installed. What it did is in `~/Library/Logs/june-update.log`. To update by hand, check out a signed tag, run `uv sync --locked` again, then `launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server`. Turn off sleep in Energy settings so June stays reachable.
 
@@ -96,7 +96,7 @@ To have June update itself, copy [`deploy/update.example.plist`](../deploy/updat
 
 Without this, anyone who can push to `main` runs code on the home server within 10 minutes. With it, the home server runs a version only when a key you keep off that machine has signed it. The checks are these:
 
-- The updater takes the newest tag `v*` whose signature is good, and only if it is newer than what runs now. An unsigned tag, a tag signed by another key, and an old signed tag published under a new name are all ignored, with one line in the log.
+- The updater takes the newest tag `v*` whose signature is good, and only if it is newer than what runs now. An unsigned tag, a tag signed by another key, and an old signed tag published under a new name are all ignored, with one line in the log for each (also when an older good release is installed in the same run).
 - `uv sync --locked` installs the exact versions in `server/uv.lock`, and stops if the lock file doesn't match `pyproject.toml`.
 - The server tests then run as a sanity check. They can't vouch for the code, which has run by then. The signature is the protection.
 - The installer (`install.sh`) uses the newest release the same way, and checks its signature when the allowed-signers file is there.
@@ -169,7 +169,27 @@ launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server
 
 To start the updater again, run `launchctl bootstrap` for its plist as above, after `git switch main` in the checkout.
 
-**If a release fails its tests** on the home server, the updater goes back to the version that ran, says so in the log, and doesn't try that tag again. Fix it and publish a higher tag.
+**Going back to a version before Autonomy (0.6.0 or earlier, after 0.7.0 or later has started once).** The first start on 0.7.0 moved the profile, verdicts and caps out of `sentinel.json` into `autonomy.json` and rewrote `sentinel.json` without them, keeping the old file next to it as `sentinel.json.before-autonomy` in the data folder. 0.6.0 doesn't read `autonomy.json`, so if you go back without the next steps it runs on the default profile with no caps, and nothing tells you. By hand, in this order (`<data folder>` is the `data_dir` in your config):
+
+1. Stop the updater (the `launchctl bootout` above) and stop June: `launchctl bootout gui/$(id -u)/io.github.gi-os.june-server`.
+2. Put the kept file back as the policy file, keeping it private:
+
+```bash
+cp -p "<data folder>/sentinel.json.before-autonomy" "<data folder>/sentinel.json"
+```
+
+3. Check out the old tag and sync, as above (`git checkout --detach v0.6.0`, then `cd server && uv sync --locked`).
+4. Start June again: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.gi-os.june-server.plist`.
+
+Anything you changed under Autonomy since 0.7.0 first started (a group's choice, a cap, the Just do it limit) is **not** carried back: the restored file is what the server had before the update. Check what 0.6.0 will enforce in `sentinel.json` before you rely on it. Leave `autonomy.json` where it is; a later update forward reads it again, and a restored entry counts then only if it is stricter ([`docs/autonomy.md`](../../docs/autonomy.md)). If there is no `sentinel.json.before-autonomy`, 0.7.0 never moved anything on that server and there is nothing to put back. `june doctor` shows a "Rollback" line on a server that has the file.
+
+**If a release fails its tests** on the home server, the updater stays on the version that ran, says so in the log with the last lines of the failed run, and doesn't try that tag again. Fix it and publish a higher tag. The tests run in a folder of the updater's own, so the copy June runs from doesn't change while they run. That folder is `release` inside `JUNE_UPDATE_WORK` (default `~/.june/update-work`), with a marker file in it: the updater removes only a folder that has the marker, never anything else you keep in `JUNE_UPDATE_WORK`, and refuses to start at all if `JUNE_UPDATE_WORK` is your home folder, `/` or the repository.
+
+**Before it restarts**, the updater runs the new release's own config check (`june-server config-check`) against the config June really starts with: it reads the folder, the `--config` and the `JUNE_*` variables from June's own launchd file (`~/Library/LaunchAgents/io.github.gi-os.june-server.plist`, or `JUNE_SERVER_PLIST`), so it checks the file the service uses, not another one. A release that refuses that config (a setting it no longer accepts) is not installed: the log says why in one line, June keeps running on the old version, and the next check tries again once the config is fixed. (The check exits 78 for a refusal; any other failure is logged as "couldn't run the check", never as your config being wrong, and doesn't stop the update.)
+
+After the restart it waits up to 90 seconds (`JUNE_UPDATE_READY_SECONDS`) for June to answer `/healthz`. A June that is alive and still starting is waited for, up to 10 minutes in all (`JUNE_UPDATE_READY_MAX_SECONDS`); one that launchd keeps restarting is not. If June still doesn't answer, the updater goes back to the previous version and restarts it **only if the new version never started**. The server writes a stamp (`server-started.json` in the data folder: its version and commit) as the very first thing it does, before it opens or changes anything. If that stamp is the new release's, the new version may already have changed the data it keeps, and old code over that data could loosen settings, so the updater leaves the new version where it is and logs "not going back by myself because it may have changed its data; look at its log". Then you decide: look at the log, fix it, and publish a higher tag, or go back by hand (see "Going back to a version before Autonomy" above if it is 0.7.0 or later). A copy with changes that aren't committed (`git status` shows them) is never updated; the log says so once.
+
+**If the updater is cut off** (a power cut, a reboot) after it moved the copy and before June restarted, it knows: it writes down the commit June was last restarted on (`~/.june/update-state.running`). The next run sees that the copy is ahead of it, says "an update didn't finish", and tries the copy's version and restarts, or goes back to the one that ran. It does this only for the commit of a signed release (the same three checks as a new release: an annotated tag, the name inside matches, a good signature from an allowed key). A copy somebody moved by hand to any other commit is neither tested nor restarted: the log says "this copy is on a commit that isn't a signed release; leaving it, look at it by hand", once.
 
 ### A separate GitHub account for June's own pull requests
 
@@ -268,7 +288,7 @@ To reach June without Tailscale, put it behind a tunnel to your own domain (Clou
 
 - **It is plain http.** That is fine over Tailscale, which encrypts. Don't open port 8787 to the internet. To make the server listen on Tailscale only, put the home server's Tailscale address in front of the port in `compose.yaml`.
 - **Behind `tailscale serve`, requests come from the machine itself.** Only devices on your tailnet can reach that address, so the cost check below lets them through, as it would over Tailscale directly. That only works with `network_mode: host`: with a published port the container sees Docker's gateway instead.
-- **Approving a cost needs the server to see who is asking.** The server only approves a proposal that costs money when the request came over Tailscale, over https, or from the machine itself. A container with a published port sees every request as coming from its own gateway, so it refuses them all. To approve costs, run the container on the host's network: in `compose.yaml`, replace the `ports:` lines with `network_mode: host`. Nothing real is charged yet, so this only matters for trying the samples.
+- **Pairing and approving need the server to see who is asking.** The server only pairs a device, and only approves a proposal, when the request came over Tailscale, over https, or from the machine itself. A container with a published port can see every request as coming from its own gateway (Docker on a Mac always does), so it refuses them all, and no phone can pair. To pair and approve, run the container on the host's network: in `compose.yaml`, replace the `ports:` lines with `network_mode: host`.
 - **June's personality is a file.** The server reads `SOUL.md` and gives it to the models. The compose example mounts it from the repository into the container; `june-server check` says whether it was found.
 - **`data/` must be writable by the container.** It runs as user id 1000. If the folder belongs to another user, as it often does on a home server, set `user:` in `compose.yaml` to that folder's owner. `june-server check` tells you when the folder cannot be written.
 - **`data/` is the only thing to back up.** Paired devices, uploaded images and the wiki are in it. For now the wiki holds sample pages, under `data/sample/`.

@@ -695,8 +695,10 @@ def install_id(manifest: Manifest, taken: set[str] | frozenset[str] = frozenset(
 
 
 def reach(manifest: Manifest, skill_text: str = "") -> dict:
-    """Everything that decides what a package may do. An update that adds to any of it asks again."""
+    """Everything that decides what a package may do, and its name. An update that adds to any of it, or changes the
+    name, asks again."""
     return {
+        "name": manifest.name,  # who speaks on its cards, approval cards and pushes: the owner approves a new one
         "kinds": sorted(manifest.reads),
         "hosts": sorted(host.host for host in manifest.hosts),
         "tools_url": manifest.tools_url,
@@ -714,8 +716,11 @@ def reach(manifest: Manifest, skill_text: str = "") -> dict:
 
 
 def more_reach(old: dict, new: dict) -> list[str]:
-    """What ``new`` may do that ``old`` may not, in words. Empty: the update reaches no further."""
+    """What ``new`` may do that ``old`` may not, in words, and a new name. Empty: the update reaches no further and keeps
+    its name. A ``old`` with no name (saved before the name was kept here) says nothing about one: the caller fills it."""
     said = []
+    if new.get("name") and old.get("name") and new["name"] != old["name"]:
+        said.append(f"be called {new['name']} instead of {old['name']}")
     for key, label in (("kinds", "read"), ("hosts", "reach"), ("queries", "query"), ("accounts", "sign in to"),
                        ("scopes", "ask for the scope"), ("tools", "use the tool"), ("requests", "make the request"), ("keys", "send the key of"),
                        ("links", "lead June to")):  # fmt: skip
