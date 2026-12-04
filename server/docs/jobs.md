@@ -6,7 +6,9 @@ What June will do on her own, and when, as one list you can read and change. One
 
 - A reminder or a Desk task in the schedule, once or on a repeat. Its id is `job_<hex>` for the item `sch_<hex>`; grants and the gate's log use the item id (`sch_…`) as the job's `source`.
 - June's check-ins (`job_checkins`): listed, can be paused, can't be changed or deleted (`can_change`/`can_delete` are `false`).
-- Not built, because `main` has nothing to list: app jobs and the nightly work. They join the list when they land.
+- An app's background part (`job_app_<app id>`, kind `app`, with `app_id`): listed for each installed app that has one, for reading only. Its pause is the app's (`PATCH /apps/{id}`, which has its own approval for resuming an app June paused), so a change, run or delete here is a 409 that says so. It has no `next_at` and no `last`, and its runs are in the app's own log.
+- The nightly work (`job_nightly`, kind `nightly`): listed once a night has run, for reading only. It runs from the home computer's own scheduler, not from the server, so it has no time, run or pause here.
+- Not built: pausing and running those two through Jobs. It touches the signed proposal path of apps and needs the security reviewer first.
 
 ## The routes
 
