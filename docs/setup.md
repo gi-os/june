@@ -78,7 +78,7 @@ If your home server runs Docker, see [server/docs/deploy.md](../server/docs/depl
 | Settings | `~/.june/config/june.local.toml` |
 | Data | `~/.june/data` |
 | API key | `~/.june/data/secrets/anthropic_key`, readable only by you |
-| Log (Mac) | `~/Library/Logs/june-server.log` |
+| Log (Mac) | `~/Library/Logs/june-server.log` (moved aside at 5 MB, the last three kept) |
 | Log (Linux) | `journalctl --user -u june` |
 
 If you set `JUNE_HOME`, June uses that folder instead of `~/.june`.

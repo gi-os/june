@@ -24,6 +24,7 @@ from .brain_watch import SWITCH_FIX, first_words, switch_note
 from .checks import ANTHROPIC_VERSION, Tools, _kind_of, answer, chromium_installed, claude_answers, healthy, playwright_present
 from .config import ConfigError, KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
+from .saving import FIX, disk_problem
 from .probe import models_at
 from .sentinel import Sentinel
 from .tunnel import CONFIG_FILE, CONNECT_PATHS, is_public_tunnel, read_routes, restart_hint, running_tunnel
@@ -89,6 +90,15 @@ class Doctor:
         except OSError as problem:
             return fail("Data folder", f"{folder} cannot be written: {problem.strerror or problem}", "june setup")
         return ok("Data folder", f"{folder} can be written")
+
+    def disk(self) -> Line:
+        """Whether the disk has room to save what you change. June keeps a reserve there for the changes that make her safer
+        (saving.py): a full disk with no reserve left means a pause or a "never send" could be lost in a restart."""
+        found = disk_problem(self.view.data_dir)  # the words of the gate's `problem` and of the card on Today, in two halves
+        if found is None:
+            return ok("Disk", "there is room to save changes")
+        what, full = found
+        return fail("Disk", what, f"{FIX} Then restart June.") if full else warn("Disk", what, FIX)
 
     @staticmethod
     def loose(path: Path) -> int | None:
@@ -337,17 +347,26 @@ class Doctor:
         return ok("Budgets", text)
 
     def autonomy(self) -> list[Line]:
-        """What the policy file says that Settings override, or that makes them stricter (autonomy.py)."""
+        """What the policy file says that Settings override, or that makes them stricter (autonomy.py), and, on a
+        server whose policy settings moved into Autonomy, what going back to 0.6.0 would lose."""
         data = self.settings.server.data_dir
+        lines: list[Line] = []
+        if (data / "sentinel.json.before-autonomy").is_file():
+            lines.append(ok(
+                "Rollback",
+                "going back to 0.6.0 or earlier drops the profile, caps and verdicts you set (they now live in autonomy.json, which "
+                "0.6.0 doesn't read) unless sentinel.json.before-autonomy is put back as sentinel.json first. "
+                "Changes made under Autonomy since the update are not carried back. Steps: server/docs/deploy.md, \"Going back to a version before Autonomy\"",
+            ))
         if not (data / "sentinel.json").is_file():
-            return []
+            return lines
         store = Autonomy.open(data, None, currency=self.settings.actions.currency)
         if store.problem:
-            return [fail("Autonomy", store.problem, "fix or delete autonomy.json in the data folder")]
+            return [fail("Autonomy", store.problem, "fix or delete autonomy.json in the data folder"), *lines]
         notes = store.notes(Sentinel(data, repair=False))
         if not notes:
-            return [ok("Autonomy", "sentinel.json and the settings agree")]
-        return [warn("Autonomy", note, "change it in Settings, or edit sentinel.json") for note in notes]
+            return [ok("Autonomy", "sentinel.json and the settings agree"), *lines]
+        return [*(warn("Autonomy", note, "change it in Settings, or edit sentinel.json") for note in notes), *lines]
 
     def hardening(self) -> list[Line]:
         """File modes, links out of the workspace, synced folders, disk encryption and risky settings (hardening.py)."""
@@ -365,6 +384,7 @@ class Doctor:
     def lines(self) -> list[Line]:
         return [
             self.data_folder(),
+            self.disk(),
             self.brain(),
             *self.model_speed(),
             self.key_file(),

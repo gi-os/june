@@ -122,7 +122,7 @@ from .brain_watch import BrainWatch
 from .checkins import Checkins
 from .stream import Stream
 from .claude import RAW, ClaudeBrain, prepared_image
-from .commands import Commands, list_files, read_file
+from .commands import Commands, list_files, read_file, stop_all as stop_commands
 from .budgets import FILE as BUDGETS_FILE
 from .budgets import Budgets, metered
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
@@ -133,7 +133,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .inbox.drafts_folder import Copy, ImapDrafts
 from .inbox.imap import MailError
-from .life import REMINDER_DONE, Life
+from .life import REMINDER_DONE, RESTART_SEEN, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
@@ -155,6 +155,7 @@ from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .taint import LinkFilter, Outside, pages_outside, said_by_owner
+from .saving import Saver
 from .threads import MAIN, Chat
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -170,6 +171,17 @@ MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
 _HAS_ADDRESS = re.compile(r"[^\s<>@,;]+@[^\s<>@,;]+")  # a recipient that is an email address, with or without a name before it
 MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
+DISK_CARD = "card_disk_full"  # a change couldn't be saved, or there is no room left to save one (saving.py)
+DISK_TITLES = {"waiting": "June couldn't save a change", "full": "The disk is full", "nearly": "The disk is nearly full"}
+DISK_WORDS = {  # what June says in the chat each time what is wrong with saving changes (the card holds the full sentence)
+    "waiting": "I couldn't save a change. It is on now, but a restart would undo it. I'll save it as soon as I can.",
+    "full": "The disk is full. A change you make now may not be saved. Free some space on the server's disk.",
+    "nearly": "The disk is nearly full. Free some space on the server's disk, so changes keep saving.",
+    "saved": "Saved. What you changed is on the disk now, so a restart keeps it.",
+    "room": "There is room on the disk again.",
+}
+SAVE_LOOK_SECONDS = 2.0  # how often what couldn't be saved is tried again, while any of it waits: no request is needed
+SAVE_RESERVE_SECONDS = 30.0  # and, when nothing waits, how often the reserve is looked after
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
 
@@ -305,6 +317,10 @@ class State:
         self.cards.on_extra = self._charged_more
         # A config file means a real home server: your data or nothing, never sample data.
         self.real = settings.source is not None
+        # One way to write a change that matters, for every store that does (saving.py): app.py hands it to them.
+        self.saver = Saver(settings.server.data_dir if self.real else None)
+        self.saver.on_news = self._disk_news
+        self._saver_job: asyncio.Task | None = None
         # Held while June runs, so `june places apply` and `undo` (they change the importer's notes on disk) can't run next to her.
         self._data_lock = hold_data_folder(settings.server.data_dir) if self.real else None
         for ref in sample.IMAGES.values():
@@ -544,6 +560,8 @@ class State:
         if self.real:
             self.suggestions.resume()
             self.inbox.start()
+        if self.real:
+            self._tell_restart()
         self.checkins.start()
         self.cards.start()  # one-time cards: their charges are looked at until each is closed
         self.schedule.start()
@@ -555,6 +573,70 @@ class State:
         self.brain_watch.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
+        if self.real:
+            self.saver.start()  # the reserve
+            self._saver_job = asyncio.create_task(self._keep_trying())
+
+    _RESTART_WORDS = {
+        "failed": "I restarted before that finished. It may or may not have happened. Check before asking again.",
+        "expired": "I restarted before you answered that. Ask again if you still want it.",
+    }
+
+    def _tell_restart(self) -> None:
+        """Say in plain words what a restart ended: a line in the chat the card came from, an entry in What June Did.
+        Once each: the activity key and the message id are the same on every start, so a second start adds nothing."""
+        self._tell_tasks_cut_off()
+        ended, self.proposals.ended_by_restart = self.proposals.ended_by_restart, []
+        for proposal_id in ended:
+            proposal = self.proposals.get(proposal_id)
+            if proposal.status not in self._RESTART_WORDS:
+                continue
+            title = proposal.title[0].lower() + proposal.title[1:] if proposal.title else "a request"
+            try:
+                self.activity.record(
+                    "other", f"Did not finish: {title}" if proposal.status == "failed" else f"Did not run: {title}",
+                    detail=proposal.result, key=f"restart:{proposal_id}",
+                )
+                where = self._raised_in(proposal_id)
+                if where is None:  # not from a chat (or a Desk task, which says it itself)
+                    continue
+                message_id = f"msg_say_restart_{proposal_id}"
+                if message_id in {m.id for m in self.messages} | self.chat.message_ids():
+                    continue
+                self.keep(Message(
+                    id=message_id, role="june", text=self._RESTART_WORDS[proposal.status], created_at=clock.now(),
+                    where="local", memory=[], tools=[], skills=[], model="",
+                ), where)
+            except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
+                log.warning("Could not say that a restart ended %s (%s)", proposal_id, type(problem).__name__)
+
+    def _tell_tasks_cut_off(self) -> None:
+        """A Desk task a restart cut off: a line in the chat, an entry in What June Did and a push, once (the activity key and
+        the message id are the same on every start)."""
+        ended, self.tasks.ended_by_restart = self.tasks.ended_by_restart, []
+        for task_id in ended:
+            try:
+                task = self.tasks.get(task_id).task
+                title = task.title[:80]
+                self.activity.record("other", f"Did not finish: {title[0].lower() + title[1:] if title else 'a task'}",
+                                     detail="June restarted while it was running.", key=f"restart:{task_id}")
+                message_id = f"msg_say_restart_{task_id}"
+                if message_id not in {m.id for m in self.messages}:
+                    self.keep(Message(
+                        id=message_id, role="june", text=f"I restarted before “{title}” finished. Start it again if you still need it.",
+                        created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model="",
+                    ))
+                self.notifier.task_changed(task)
+            except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
+                log.warning("Could not say that a restart ended %s (%s)", task_id, type(problem).__name__)
+
+    def _raised_in(self, proposal_id: str) -> str | None:
+        """The thread of the chat message that raised this card, or None if no chat message did (or a Desk task did)."""
+        for thread, messages in [(MAIN, self.messages), *self.chat.messages.items()]:
+            for message in messages:
+                if any(p.id == proposal_id for p in message.proposals or []):
+                    return None if message.text.startswith("A Desk task needs") else thread
+        return None
 
     def close_streams(self) -> None:
         """Ask every open event stream to end. Safe to call from a signal handler."""
@@ -564,10 +646,17 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        await asyncio.to_thread(stop_commands)  # a command runs in a session of its own: nothing else ends it with the server
         style_job, self._style_job = self._style_job, None
         if style_job is not None:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
+        saver_job, self._saver_job = self._saver_job, None
+        if saver_job is not None:
+            saver_job.cancel()
+            await asyncio.gather(saver_job, return_exceptions=True)
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.saver.retry)  # one last try: space freed just before a restart still saves what waited
         await self.notifier.stop()
         await self.brain_watch.stop()  # its late answers are chat turns: before the chat stops
         await self.chat.stop()
@@ -908,6 +997,9 @@ class State:
             if not acted.ran:
                 raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
             return acted.value
+        if action_id == RESTART_SEEN and card.proposal_id:
+            self.proposals.acknowledge(card.proposal_id)
+            return card.model_copy(update={"actions": []})
         raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
     # --- feedback ---
@@ -1553,7 +1645,9 @@ class State:
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
-                about, fact = str(args.get("about", "")).strip(), str(args.get("fact", "")).strip()
+                if not isinstance(args.get("about", ""), str) or not isinstance(args.get("fact", ""), str):
+                    return "Those arguments weren't JSON. Try again.", None, None, None  # a number, an id or a list is told, never saved as a page
+                about, fact = args.get("about", "").strip(), args.get("fact", "").strip()
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
@@ -2200,6 +2294,34 @@ class State:
             self.changes.task_done(task)
         if (jobs := getattr(self, "jobs", None)) is not None:
             jobs.task_ended(task)  # a run of a job that failed after it started
+
+    async def _keep_trying(self) -> None:
+        """What couldn't be written is tried again every couple of seconds while any of it waits, so it is saved by itself once
+        there is room, with no request and no other save needed; and the reserve is looked after every half minute (saving.py)."""
+        quiet = 0.0
+        while True:
+            await asyncio.sleep(SAVE_LOOK_SECONDS)
+            quiet += SAVE_LOOK_SECONDS
+            if not self.saver.pending and quiet < SAVE_RESERVE_SECONDS:
+                continue
+            quiet = 0.0
+            try:
+                await asyncio.to_thread(self.saver.retry)
+            except Exception:
+                log.exception("Couldn't try to save again")
+
+    def _disk_news(self, kind: str, words: str) -> None:
+        """What is wrong with saving came, changed or went (saving.py): a card on Today while it lasts, and a line in the chat each time."""
+        if kind in DISK_TITLES:
+            self.today.put(
+                Card(id=DISK_CARD, kind="home_lab", tag="Home lab", pebble="clay", title=DISK_TITLES[kind], body=words, actions=[], sources=[], created_at=clock.now())
+            )
+        else:
+            self.today.remove(DISK_CARD)
+        self.keep(
+            Message(id=f"msg_checkin_disk_{uuid4().hex}", role="june", text=DISK_WORDS[kind], created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model=""),
+            MAIN,
+        )
 
     def _proposal_changed(self, proposal: Proposal) -> None:
         if getattr(self, "notifier", None) is not None:  # not yet, while the sample proposals are being added
@@ -3676,8 +3798,9 @@ class State:
             (cloud turned off, or more kept home), it stops: what it holds was gathered under the old ones."""
             if self._tightened(brain, withheld):
                 raise PrivacyChanged
-            if self.gate.paused:
-                raise JunePaused
+            trouble = self.gate.sentinel.trouble()  # her own: a policy file she can't read, a log she can't write
+            if trouble or self.gate.paused:
+                raise JunePaused(trouble)  # no words for a pause the owner asked for
 
         draft = ""
         try:
@@ -3725,8 +3848,11 @@ class State:
             run.emit("message", dump(self._task_message(run, "your privacy settings changed, so this stopped", tools, brain.where)))
             run.emit("status", {"status": "failed"})
             return
-        except JunePaused:
-            run.emit("message", dump(self._task_message(run, "June is paused, so this stopped", tools, brain.where)))
+        except JunePaused as stop:
+            if why := str(stop):  # she stopped herself: the owner sees why, here and on Today, not "paused"
+                run.emit("step", {"summary": why})
+                self.brain_watch.look_at_gate()
+            run.emit("message", dump(self._task_message(run, f"{why}, so this stopped" if why else "June is paused, so this stopped", tools, brain.where)))
             run.emit("status", {"status": "failed"})
             return
         except ModelError as problem:
