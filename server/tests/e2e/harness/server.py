@@ -294,9 +294,9 @@ class JuneServer:
     def pair(self, name: str = "iPhone", *, signs: bool = True, scope: str | None = None, code: str | None = None, let_in: bool = True):
         """Pair a device: open the window, send the code (and, for a phone that signs, its two keys), keep the token.
 
-        Once a phone that signs is paired, a new app device waits to be let in (contract 0.10: a ``device.add`` card
-        on the phones that sign). ``let_in`` has the first phone approve it, as the owner would; pass ``False`` to see
-        the device while it waits."""
+        Once a phone that signs is paired, a new device waits to be let in: a new ``app`` device since contract 0.10, a
+        device of any kind once the server answers ``waiting: true`` (a ``device.add`` card on the phones that sign).
+        ``let_in`` has the first phone approve it, as the owner would; pass ``False`` to see the device while it waits."""
         from .client import Device, Phone
 
         phone = Phone() if signs else None
@@ -308,16 +308,36 @@ class JuneServer:
         answer = httpx.post(f"{self.base}/v1/pair", json=body, timeout=30.0)
         assert answer.status_code == 200, answer.text
         device = Device(self, answer.json(), phone, name)
-        if let_in and scope in (None, "app") and device.paired.get("proposal_id"):
+        if let_in and (device.paired.get("waiting") or (scope in (None, "app") and device.paired.get("proposal_id"))):
+            card = self.device_add_card(device)
             answer = None
             for earlier in self.phones:  # the first may have been unpaired since: the next one lets it in
-                answer = earlier.approve(device.paired["proposal_id"])
+                answer = earlier.approve(card)
                 if answer.status_code == 200:
                     break
             assert answer is not None and answer.status_code == 200, answer.text if answer is not None else "no phone here can let it in"
         if phone is not None and scope in (None, "app"):
             self.phones.append(device)
         return device
+
+    def device_add_card(self, device, seconds: float = 20.0) -> str:
+        """The id of the ``device.add`` card a device that waits has on the phones that sign. The pairing answer gives it
+        (``proposal_id``) before the waiting rule; after it the card is found among what the phones that sign have waiting,
+        by the name the device paired with (it is named there, between quotes)."""
+        from .client import until
+
+        if device.paired.get("proposal_id"):
+            return device.paired["proposal_id"]
+
+        def found() -> str | None:
+            for earlier in self.phones:
+                for card in earlier.waiting():
+                    if card.get("intent", {}).get("kind") == "device.add" and f"'{device.name}'" in card.get("summary", ""):
+                        return card["id"]
+            return None
+
+        until(lambda: found() is not None, seconds=seconds, what=f"the card that lets {device.name} in")
+        return found()
 
     def pairing_terminal(self) -> PairingTerminal:
         """``june pair`` running in a terminal: it shows the code and waits for a phone."""

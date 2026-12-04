@@ -300,6 +300,62 @@ def test_install_takes_the_newest_signed_release(install_rig):
     assert "--constraints" in rig.calls()
 
 
+def fail_when_called(rig, *names):
+    """Programs that log themselves and fail: if the installer reaches for the network, the log shows it."""
+    for name in names:
+        fake = rig.root / "bin" / name
+        fake.write_text(f'#!/bin/sh\necho "{name} $*" >> "$FAKE_LOG"\nexit 1\n')
+        fake.chmod(0o755)
+
+
+def release_with_soul(rig, text="You are June, as the release has her.\n"):
+    (rig.dev / "SOUL.md").write_text(text)
+    rig.commit("a release with its SOUL.md")
+    rig.push()
+
+
+def test_install_copies_the_releases_personality_file_and_uses_no_network(install_rig):
+    rig = install_rig
+    release_with_soul(rig)
+    fail_when_called(rig, "curl", "wget")  # the installer has the checkout, so it has no reason to download SOUL.md
+    done = rig.install()
+    assert done.returncode == 0, done.stderr
+    soul = rig.root / "home" / ".june" / "SOUL.md"
+    assert soul.read_text() == "You are June, as the release has her.\n"
+    assert f"Saved June's personality file to {soul}." in done.stdout
+    assert "curl" not in rig.calls() and "wget" not in rig.calls()
+
+
+def test_install_keeps_a_personality_file_that_is_already_there(install_rig):
+    rig = install_rig
+    release_with_soul(rig)
+    soul = rig.root / "home" / ".june" / "SOUL.md"
+    soul.parent.mkdir()
+    soul.write_text("Edited by the owner.\n")
+    done = rig.install()
+    assert done.returncode == 0, done.stderr
+    assert soul.read_text() == "Edited by the owner.\n"
+    assert "Keeping the SOUL.md" in done.stdout
+
+
+def test_install_puts_the_personality_file_in_june_home(install_rig):
+    rig = install_rig
+    release_with_soul(rig)
+    elsewhere = rig.root / "elsewhere"
+    done = rig.install(JUNE_HOME=str(elsewhere))
+    assert done.returncode == 0, done.stderr
+    assert (elsewhere / "SOUL.md").read_text() == "You are June, as the release has her.\n"
+    assert not (rig.root / "home" / ".june" / "SOUL.md").exists()
+
+
+def test_install_of_a_version_without_a_personality_file_still_installs(install_rig):
+    rig = install_rig
+    done = rig.install()
+    assert done.returncode == 0, done.stderr
+    assert "This version has no SOUL.md" in done.stdout
+    assert not (rig.root / "home" / ".june" / "SOUL.md").exists()
+
+
 def test_install_refuses_a_release_with_a_bad_signature(install_rig):
     rig = install_rig
     rig.commit("release")

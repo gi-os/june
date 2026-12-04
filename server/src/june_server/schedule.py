@@ -307,7 +307,7 @@ class Schedule:
                 self.state.today.put(self._card(entry))
         for draft in self.state.drafts.all():  # drafts are kept across a restart, and so is the way to them
             if draft.updated_at.astimezone().date() == today and draft_card(draft).id not in cards:
-                self.state.today.put(draft_card(draft))
+                self.state.today.put(self.state.drafts.card(draft))
 
     @staticmethod
     def _old_draft_card(card: Card, today: dt.date) -> bool:
