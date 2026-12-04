@@ -63,6 +63,15 @@ def test_a_tools_program_that_cannot_start_fails_the_check_with_its_last_error(t
     assert "Connection closed" not in text
 
 
+def test_with_no_workroom_the_check_doesnt_start_a_tools_only_app_and_says_why(tmp_path, monkeypatch):
+    monkeypatch.setattr(kit, "_workroom_here", lambda: False)
+    folder = tmp_path / "helper"
+    said_by(["new", str(folder), "--tools"])
+    code, text = said_by(["check", str(folder)])
+    assert code == 0 and text.splitlines()[0].startswith("No workroom on this machine")
+    assert "✗" not in text and "tools started" not in text and "Clean, but not run here." in text
+
+
 def test_the_check_says_when_the_tools_program_lacks_a_tool_app_toml_lists(tmp_path):
     folder = tmp_path / "helper"
     said_by(["new", str(folder), "--tools"])

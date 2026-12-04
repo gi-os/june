@@ -382,7 +382,7 @@ def check(folder: Path, *, catalog: bool = False, run: bool = True, here: bool =
     unrun = False
     if run:
         wanted = [p for p in ("view", "background") if p in m.parts]
-        if wanted and not here and not _workroom_here():
+        if (wanted or m.tools_run) and not here and not _workroom_here():
             # Not a problem with the package: this machine has nowhere to run it fenced. Said first, with what to do.
             say("No workroom on this machine, so the sample run was skipped. To run it as a plain program here, add --run-here (only for code you trust).")
             wanted, unrun = [], True
@@ -395,7 +395,7 @@ def check(folder: Path, *, catalog: bool = False, run: bool = True, here: bool =
                     problems.append(f"the {part} asked {method} {host}{path} and got {status}")
             except SystemExit as stopped:
                 problems.append(f"the {part} didn't run on the samples: {str(stopped.code).removeprefix('june app: ')}")
-        if m.tools_run:  # an install starts the tools program and lists its tools first: so does the check
+        if m.tools_run and not unrun:  # an install starts the tools program and lists its tools first: so does the check
             try:
                 listed = asyncio.run(dry_run(folder, "tools", say=say, catalog=catalog, here=here))["tools"]
                 say(f"✓ tools started and listed {', '.join(listed) or 'none'}")
