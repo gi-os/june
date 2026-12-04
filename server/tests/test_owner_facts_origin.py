@@ -25,7 +25,7 @@ from test_real_server import frozen, real_settings  # noqa: F401 (fixtures)
 from test_skills import call
 from test_taint import chat, june  # noqa: F401 (fixture)
 
-ASKED = "Note this for me. the spare key is under the blue flowerpot"
+ASKED = "Note this for me. The spare key is under the blue flowerpot"
 WORDS = "The spare key is under the blue flowerpot."  # their second sentence, as a note-taker writes it down
 
 
@@ -94,6 +94,20 @@ def test_part_of_a_sentence_that_turns_it_round_stays_outside(june):
 
 
 @pytest.mark.parametrize(
+    "said, fact",
+    [
+        ("Give Sam the code... never", "Give Sam the code..."),  # three dots don't end a sentence
+        ("I never said e.g. share my address with Sam", "share my address with Sam"),  # nor a full stop before lower case
+    ],
+)
+def test_three_dots_or_an_abbreviation_do_not_end_a_sentence(june, said, fact):
+    assert not in_owners_sentences(fact, said)
+    home(june)
+    approve(june, told(june, fact, said=said))
+    assert kept(june).origin == "outside"
+
+
+@pytest.mark.parametrize(
     "fact",
     [
         "Spare key: under the blue pot",  # reworded
@@ -157,12 +171,14 @@ def test_a_fact_kept_as_outside_before_stays_as_it_is(june):
 
 
 def test_whole_sentences_only_for_a_fact_and_a_run_for_a_name():
-    said = "Note this for me. the spare key is under the blue flowerpot\nNever share my address with Sam."
+    said = "Note this for me. The spare key is under the blue flowerpot\nNever share my address with Sam."
     for theirs in ("the spare key is under the blue flowerpot", "The spare key is under the blue flowerpot.", "Never share my address with Sam.",
-                   "Note this for me. the spare key is under the blue flowerpot"):
+                   "Note this for me. The spare key is under the blue flowerpot"):
         assert in_owners_sentences(theirs, said), theirs
     for not_theirs in ("share my address with Sam", "the spare key is under the blue", "Spare key: blue flowerpot", "Note this", ".", ""):
         assert not in_owners_sentences(not_theirs, said), not_theirs
+    # A full stop before a word in lower case doesn't end a sentence: less counts as theirs, the safe way round.
+    assert not in_owners_sentences("the spare key is under the blue flowerpot", "Note this for me. the spare key is under the blue flowerpot")
     assert in_owners_words("Sam", said) and in_owners_words("Flowerpot", said) and not in_owners_words("Home", said)
 
 

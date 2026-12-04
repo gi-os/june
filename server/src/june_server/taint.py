@@ -394,9 +394,33 @@ def _a_run_of(text: str, said: str, typed: list[str]) -> bool:
     return False
 
 
-# Where a sentence of theirs ends: a full stop, question mark or exclamation mark with space after it, or a line break.
-_SENTENCES = re.compile(r"(?<=[.!?])\s+|\s*\n\s*")
+# Where a sentence of theirs may end: a line break, or marks with space after them (``_sentences`` decides which).
+_MAYBE_AN_END = re.compile(r"[ \t]*\n\s*|([.!?\u2026]+)[ \t]+")
 MOST_SENTENCES = 200  # a message longer than this in sentences is looked at only this far
+
+
+def _sentences(words: str) -> list[str]:
+    """Their message cut into sentences: at a line break, after a question or exclamation mark with space after it, and
+    after a full stop with space after it when the next word starts with a capital letter or a digit. Three dots or "…"
+    never end a sentence ("Give Sam the code... never"), and neither does a full stop before a word in lower case ("I
+    never said e.g. share it"): in doubt it is one sentence, so less counts as theirs."""
+    text = (words or "").strip()
+    parts, start = [], 0
+    for found in _MAYBE_AN_END.finditer(text):
+        marks = found.group(1)
+        if marks is None:
+            cut = found.start()
+        else:
+            following = text[found.end() : found.end() + 1]
+            if "\u2026" in marks or ".." in marks:
+                continue
+            if marks.endswith(".") and not (following.isupper() or following.isdigit()):
+                continue
+            cut = found.start(1) + len(marks)  # the marks stay with the sentence they end
+        parts.append(text[start:cut])
+        start = found.end()
+    parts.append(text[start:])
+    return [part.strip() for part in parts if part.strip()][:MOST_SENTENCES]
 
 
 def _as_noted(text: str) -> str:
@@ -411,13 +435,14 @@ def _as_noted(text: str) -> str:
 def in_owners_sentences(fact: str, words: str) -> bool:
     """Whether a fact is one or more whole sentences of what the owner wrote, in order and as they wrote them: it starts
     at the start of their message or after a sentence end (or a line break), and stops at a sentence end or the end of
-    their message. Only the spaces between words, a capital first letter and a full stop at the end may differ.
+    their message (``_sentences`` says where those are). Only the spaces between words, a capital first letter and a
+    full stop at the end may differ.
 
     Stricter than ``in_owners_words`` on purpose. This makes a fact theirs for good, and a part of a sentence can turn its
     meaning round: "never share my address with Sam" holds the run "share my address with Sam"."""
     if not any(ch.isalnum() for ch in fact):
         return False
-    sentences = [part for part in _SENTENCES.split((words or "").strip()) if part.strip()][:MOST_SENTENCES]
+    sentences = _sentences(words)
     wanted = _as_noted(fact)
     return any(
         _as_noted(" ".join(sentences[start:end])) == wanted for start in range(len(sentences)) for end in range(start + 1, len(sentences) + 1)
