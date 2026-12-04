@@ -15,6 +15,9 @@ from .connect import Connect
 from .autonomy import AutonomyService
 from .brain_watch import CARD_ID
 from .devices import Devices, RemovalNotSaved
+from .gate_service import GateService
+from .gate_view import gate_view
+from .models import dump
 from .probe import Probes
 from .push import Note
 from .redact import install_access_path_only, install_log_redaction
@@ -140,6 +143,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.autonomy_service = AutonomyService(
             app.state.sentinel.autonomy, app.state.sentinel, app.state.devices, app.state.june.proposals, app.state.june.settings,
         )
+    # The gate's two writes, made here once (a request never makes one), and told to the stream: the Sentinel says when a pause or a
+    # resume happens, whoever makes it, and every open stream looks at the gate now and then for what another process changed.
+    gate_service = app.state.gate_service = GateService(
+        app.state.sentinel, app.state.june.proposals,
+        lambda: gate_view(app.state.sentinel, app.state.devices, settings.actions.currency), tell=app.state.june.today.gate_changed,
+    )
+    app.state.sentinel.on_change = gate_service.changed
+    app.state.june.today.gate_look = lambda: dump(gate_service.view())
     app.state.june.brain_watch.status = app.state.probes  # one story about the model box: the watch's looks feed /status
     app.state.june.brain_watch.on_news = lambda key, title, body: app.state.june.notifier.notify(  # and a push when it is gone or back
         Note(kind="needs_you", key=f"brain:{key}", title=title, body=body, link="june://chat", card_id=CARD_ID)
