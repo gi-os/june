@@ -250,3 +250,39 @@ def test_a_held_recording_is_not_opened_or_sent_anywhere_before_the_owner_choose
     home.client.get("/v1/meetings")
     assert opened == []  # the file was not opened by anything
     assert len(home.meetings.transcriber.calls) == calls_before  # nothing was sent to be transcribed after the removal
+
+
+def test_a_hold_stands_even_when_the_cancel_never_arrives(home, monkeypatch):  # noqa: F811
+    """The hold rests on what ``_process`` checks, not on a cancel sent from another thread. The cancel is taken away and a
+    transcriber that returns after the hold was set is let go: no transcript, no notes, the audio is still there, the card is up."""
+    from june_server.meetings import Meetings
+    from june_server.transcribe import FakeTranscriber
+
+    class Gated(FakeTranscriber):
+        async def transcribe(self, audio, content_type, on_progress=None):
+            self.started.set()
+            await self.release.wait()
+            return await super().transcribe(audio, content_type, on_progress)
+
+    client = home.client
+    gate = Gated(home.meetings.transcriber.segments)
+    gate.started, gate.release = client.portal.call(asyncio.Event), client.portal.call(asyncio.Event)
+    home.meetings.transcriber = gate
+    monkeypatch.setattr(Meetings, "_cancel_on_its_loop", staticmethod(lambda job: None))  # the cancel never arrives
+    token, device_id = second_phone(client)
+    meeting = home.new()["id"]
+    answer = client.post(f"/v1/meetings/{meeting}/recording", content=audio(3000), headers={"Content-Type": "audio/mp4", "Authorization": f"Bearer {token}"})
+    assert answer.status_code == 202
+    from helpers import until
+
+    until(lambda: gate.started.is_set())  # the model is reading it
+    by_id(client.app, device_id, token)
+    until(lambda: held_card(client, meeting) is not None)
+    assert home.meetings._records[meeting].job is None  # the hold took it from the record
+    client.portal.call(gate.release.set)  # the transcriber returns after the hold was set
+    for _ in range(10):  # and the loop gets time to go on with it
+        client.portal.call(asyncio.sleep, 0.05)
+    record = home.meetings._records[meeting]
+    assert record.pending is None and not record.transcript and not record.meeting.notes  # nothing was kept of it
+    assert any("audio.mp4" in name for name in files(client))  # the audio is left
+    assert held_card(client, meeting) is not None  # and the card is up

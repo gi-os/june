@@ -592,15 +592,23 @@ class Meetings:
                 await self._hold(record, "transcribing")
                 if self._sample:
                     await asyncio.sleep(self._delay * 2)
+                if record.held:
+                    return  # the hold stands whatever the cancel does: the audio is left for the owner
                 segments = await self.transcriber.transcribe(audio, RECORDING_TYPE, lambda percent: self._percent(record, percent))
+                if record.held:
+                    return  # held while it was being read: nothing of it is kept and the audio stays
                 record.pending = segments
                 if segments:
                     record.meeting.ends_at = max(record.meeting.ends_at, record.meeting.starts_at + dt.timedelta(seconds=segments[-1].until_s))
                 self._progress(record, "writing", 0)
                 self._save(record)  # the words are saved first ...
+            if record.held:
+                return
             self._forget_audio(record)  # ... and only then does the sound go: it isn't needed again
             self._progress(record, "writing", 0)
             notes = await self._notes_writer(record).write(record.pending, lambda percent: self._percent(record, percent))
+            if record.held:
+                return  # the words are kept (they were saved), and no notes are written for a held recording
             record.transcript, record.pending = record.pending, None
             record.meeting.notes = notes
             record.retry_until = None
@@ -641,12 +649,17 @@ class Meetings:
                 continue
             if record.job is None or record.job.done():
                 continue
-            record.job.cancel()
-            record.job = None
-            record.held = name
+            record.held = name  # first: ``_process`` looks at it after each wait, so the hold stands whatever the cancel does
+            job, record.job = record.job, None
+            self._cancel_on_its_loop(job)
             self._fail(record, "Held until you say what to do with it", keep_audio=True)
             held.append(record.meeting.id)
         return held
+
+    @staticmethod
+    def _cancel_on_its_loop(job: asyncio.Task) -> None:
+        """A removal runs in a route's thread; a task is cancelled from the loop it belongs to."""
+        job.get_loop().call_soon_threadsafe(job.cancel)
 
     def held(self) -> list[tuple[str, str]]:
         """The recordings held for the owner: (meeting id, the removed device's name)."""

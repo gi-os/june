@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import math
+import unicodedata
 from collections import Counter
 
 from . import clock
@@ -49,6 +50,13 @@ MOST_REMINDER_CARDS = 3
 HELD_TRANSCRIBE, HELD_DELETE = "act_transcribe", "act_delete_recording"  # the two `server` actions on a held recording
 RESTART_SEEN = "act_restart_seen"  # "Got it" on a card about a step a restart cut off (a `server` action)
 REMINDER_DONE = "act_reminder_done"  # the "Done" action on a reminder card (a `server` action)
+
+
+def _plain(name: object) -> str:
+    """A device's name as the owner reads it in a card's words: it is the name the device gave when it paired, so only
+    letters, digits, spaces, hyphens, dots and underscores stay, cut short."""
+    kept = "".join(char for char in str(name or "") if unicodedata.category(char)[0] in "LN" or char in " -._")
+    return " ".join(kept.split())[:40].strip()
 
 
 def _id(*parts: str) -> str:
@@ -214,7 +222,7 @@ class Life:
         return [
             self._card(
                 f"held:{meeting_id}", kind="other", tag="Held", pebble="ochre",
-                title=f"A recording from '{name}', which you removed, wasn't transcribed",
+                title=f"A recording from '{_plain(name) or 'a device'}', which you removed, wasn't transcribed",
                 actions=[
                     Action(id=HELD_TRANSCRIBE, label="Transcribe", kind="server", target=meeting_id),
                     Action(id=HELD_DELETE, label="Delete", kind="server", target=meeting_id),
