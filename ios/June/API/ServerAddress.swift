@@ -39,6 +39,17 @@ enum ServerAddress {
         }
     }
 
+    /// Tailscale's own names and addresses: names that end in ts.net, the 100.64 to 100.127 block, and fd7a:115c:a1e0::/48.
+    static func isTailscale(host: String) -> Bool {
+        var h = host.lowercased()
+        if h.hasPrefix("["), h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }
+        if h.hasSuffix(".ts.net") || h.hasPrefix("fd7a:115c:a1e0:") || h == "fd7a:115c:a1e0::" { return true }
+        let parts = h.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ ($0 ?? -1) >= 0 && ($0 ?? 256) <= 255 }) else { return false }
+        let octets = parts.compactMap { $0 }
+        return octets[0] == 100 && (64...127).contains(octets[1])
+    }
+
     /// Tailscale names and addresses, and this phone itself. Home-network addresses, `.local` names and one-word
     /// names don't count: anyone on that network could read the traffic or answer for the name.
     static func allowsPlainHTTP(host: String) -> Bool {

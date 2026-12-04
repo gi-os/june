@@ -556,7 +556,7 @@ class RoomWorkspace:
                     try:
                         data = await self.room.get(f"{INSIDE}/{name}")
                     except WorkroomError as problem:
-                        return missed(name, f"{name}: {problem}")
+                        return missed(name, f"{name}: {problem.plain}")
                     if _sha(data) != now[name][2]:
                         return missed(name, f"{name}: it changed while being copied")
                     path = os.path.join(staging, str(number))
@@ -902,7 +902,7 @@ class Rooms:
                     missed = await copy.bring_back()
                 except (WorkroomError, OSError) as problem:  # it ran: say so, and what didn't come back
                     self._workspace = None  # copy it all next time
-                    missed = f"(The workspace didn't come back from the workroom: {problem})"
+                    missed = f"(The workspace didn't come back from the workroom: {getattr(problem, 'plain', problem)})"
             finally:
                 self._idle = asyncio.get_running_loop().call_later(IDLE_STOP, self._stop_when_idle)
         if result.timed_out:

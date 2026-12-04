@@ -123,8 +123,18 @@ def _source_id(source: str, item_id: str) -> str:
     return "src_" + hashlib.sha256(f"{source}:{item_id}".encode()).hexdigest()[:16]
 
 
+def _zoned(moment: dt.datetime) -> dt.datetime | None:
+    """``moment`` in the server's time zone, or None when it can't be shown there: a date at the edge of what a date can
+    hold (the year 1, the year 9999) falls out of range in a zone to the west or the east of UTC."""
+    try:
+        return moment.astimezone(clock.now().tzinfo)
+    except (OverflowError, ValueError):
+        return None
+
+
 def _day(item: IngestItem) -> dt.date | None:
-    return item.at.astimezone(clock.now().tzinfo).date() if item.at else None
+    local = _zoned(item.at) if item.at else None
+    return local.date() if local is not None else None
 
 
 PLACED = ("photos", "location")
@@ -142,7 +152,7 @@ def _local(raw) -> dt.datetime | None:
         return None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=dt.timezone.utc)
-    return moment.astimezone(clock.now().tzinfo)
+    return _zoned(moment)
 
 
 class Importer:
