@@ -784,7 +784,7 @@ class Devices:
         for nothing. (A request that was replaced is not the one it waits on any more: it never counts as run out.) A
         device that waits as a whole keeps the hour it began with."""
         found.pop("waiting_on", None)
-        if "held" in found:
+        if found.get("held"):
             return
         if scope_of(found) == "app" and not found.get("let_in"):
             found["waiting_since"] = iso(self._moment())

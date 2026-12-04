@@ -12,6 +12,7 @@ const waiting = document.getElementById("waiting");
 
 let me = null; // this browser, as GET /devices shows it
 let toastTimer = 0;
+let polling = 0; // changes with every screen, so a watch for approval stops when the person leaves its screen
 
 function say(text, problem = false) {
   toast.textContent = text;
@@ -24,6 +25,7 @@ function say(text, problem = false) {
 }
 
 function screen(title, ...children) {
+  polling += 1;
   const heading = h("h1", { tabindex: "-1" }, title);
   clear(main).append(heading, ...children);
   heading.focus({ preventScroll: true });
@@ -33,6 +35,10 @@ function screen(title, ...children) {
 function failed(what, problem) {
   if (problem instanceof ApiError && problem.status === 401) {
     signedOut();
+    return;
+  }
+  if (problem instanceof ApiError && problem.code === "not_approved") {
+    waitingScreen(); // this browser waits for its owner's OK, or was turned down: that screen says which
     return;
   }
   screen(what, h("p", { class: "problem" }, problem.message || `Could not load ${what}.`), button("Try again", route));
@@ -121,7 +127,12 @@ function welcome(code = "") {
     event.preventDefault();
     const scope = lookOnly.checked ? "read" : "app";
     busy(pairButton, async () => {
-      await post("pair", { code: codeField.value.trim(), device_name: nameField.value.trim(), client: "web", scope });
+      const paired = await post("pair", { code: codeField.value.trim(), device_name: nameField.value.trim(), client: "web", scope });
+      if (paired && paired.waiting) {
+        me = null; // it waits for its owner's OK: nothing to read yet, only its passkey to make
+        makePasskey();
+        return;
+      }
       await whoAmI();
       makePasskey();
     }, say);
@@ -174,11 +185,21 @@ function makePasskey() {
     }
     me = await post("web/passkey", { credential });
     say("Passkey created.");
+    if (me.waiting) {
+      me = null;
+      await waitingScreen();
+      return;
+    }
     go("today");
   }, say));
   // Leave the unfinished pairing: unpair it, so no browser is left half paired, and go back to Pair and Sign in.
   const cancel = button("Cancel", (event) => busy(event.currentTarget, async () => {
-    await del("pair");
+    try {
+      await del("pair");
+    } catch (problem) {
+      // A browser that waits for its owner's OK can't unpair itself: it ends within an hour, or the owner removes it.
+      if (!(problem instanceof ApiError && problem.code === "not_approved")) throw problem;
+    }
     passkey.forgetId();
     signedOut();
   }, say), { class: "quiet" });
@@ -190,6 +211,77 @@ function makePasskey() {
     h("p", {}, why),
     h("div", { class: "actions" }, make, cancel),
     h("p", { class: "muted" }, "Your device asks for your fingerprint, face or PIN. Already have a passkey for June? Choose Cancel, then Sign in."),
+  );
+}
+
+// --- a browser that waits for its owner's OK ---
+
+// Look again in a few seconds, unless the person has gone to another screen.
+function pollLater(run) {
+  const mine = polling;
+  setTimeout(() => {
+    if (mine === polling) run();
+  }, 3000);
+}
+
+// GET /pair is the one thing a browser that waits may ask. It says what to show: its passkey first, then the code to compare.
+async function waitingScreen() {
+  top.hidden = true;
+  banner.hidden = true;
+  let found;
+  try {
+    found = await get("pair");
+  } catch (problem) {
+    if (problem instanceof ApiError && problem.status === 401) signedOut();
+    else screen("June", h("p", { class: "problem" }, problem.message || "Could not load June."), button("Try again", waitingScreen));
+    return;
+  }
+  if (found.state === "approved") {
+    me = null;
+    await start();
+    return;
+  }
+  if (found.state !== "waiting") {
+    endedScreen();
+    return;
+  }
+  if (!found.check_code) {
+    makePasskey(); // no passkey yet: that comes first
+    return;
+  }
+  screen(
+    "Waiting for approval on your other phone",
+    h("p", {}, "Check that your other phone shows"),
+    h("p", { class: "code", "aria-label": found.check_code.replace(/\d/g, "$& ") }, found.check_code),
+    h("p", { class: "muted" }, `This browser is called ${found.name}. Waiting up to an hour.`),
+  );
+  const watch = async () => {
+    let now;
+    try {
+      now = await get("pair");
+    } catch {
+      pollLater(watch); // a lost connection: look again
+      return;
+    }
+    if (now.state === "waiting") pollLater(watch);
+    else if (now.state === "approved") {
+      me = null;
+      await start();
+    } else endedScreen();
+  };
+  pollLater(watch);
+}
+
+function endedScreen() {
+  top.hidden = true;
+  banner.hidden = true;
+  me = null;
+  screen(
+    "This device wasn't approved. Pair again.",
+    h("div", { class: "actions" }, button("Pair again", () => {
+      passkey.forgetId();
+      welcome();
+    })),
   );
 }
 

@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -138,6 +139,19 @@ def ready(server: TestClient, name: str = "Work laptop", passkey: Authenticator 
     browser = pair(server, name)
     ok(register(browser, passkey), DEVICE)
     return browser
+
+
+def request_for(owner, browser: Browser) -> str:
+    """The id of the owner's request to approve a browser that waits (``owner`` has ``get`` and a token): the browser itself is
+    given none, the owner's list has it."""
+    listed = ok(owner.get("/v1/devices"), [DEVICE])
+    return next(item for item in listed if item["id"] == browser.id)["proposal_id"]
+
+
+def let_in(phone: Phone10, browser: Browser) -> None:
+    """The owner approves a browser that made its passkey, and its cookie works from then on."""
+    ok(phone.approve(request_for(phone, browser)), contract.PROPOSAL)
+    assert _until(lambda: browser.get("/v1/devices").status_code == 200)
 
 
 def approve(browser: Browser, proposal_id: str, *, signed_with: str = "auth", flags: int = UP | UV, sign: dict | None = None, **bend):
@@ -327,37 +341,45 @@ def test_the_registration_checks_each_say_why(server):
 def test_a_browser_waits_for_a_device_that_signs_to_let_it_in(server):
     phone = Phone10(server)
     browser = pair(server)
-    assert browser.paired["can_approve"] is False and "proposal_id" not in browser.paired
+    assert browser.paired["can_approve"] is False and "proposal_id" not in browser.paired and browser.paired["waiting"] is True
     passkey = Authenticator(aaguid=bytes.fromhex("fbfc3007154e4ecc8c0b6e020557d7bd"))
     device = ok(register(browser, passkey), DEVICE)
-    assert device["signs"] is True and device["can_approve"] is False and device["proposal_id"].startswith("prop_")
-    let_in = phone.get(f"/v1/proposals/{device['proposal_id']}").json()
+    assert device["signs"] is True and device["can_approve"] is False and device["waiting"] is True and "proposal_id" not in device
+    asked = request_for(phone, browser)
+    let_in = phone.get(f"/v1/proposals/{asked}").json()
     assert let_in["tier"] == "auth" and let_in["intent"]["kind"] == "device.add" and let_in["intent"]["target"] == browser.id
-    content = phone.get(f"/v1/proposals/{device['proposal_id']}/content").text
+    content = phone.get(f"/v1/proposals/{asked}/content").text
     assert f"Passkey: {passkey.fingerprint()}" in content and "Passkey provider: iCloud Keychain" in content
     assert "Name: Work laptop" in content and "Scope: app" in content and "Client: web browser" in content
-    fails(approve(browser, "prop_latte"), 403, "signature_required")  # not let in yet
-    ok(phone.approve(device["proposal_id"]), contract.PROPOSAL)
-    assert _until(lambda: browser.me()["can_approve"])
+    fails(browser.get("/v1/proposals/prop_latte"), 403, "not_approved")  # not let in yet: it opens nothing
+    ok(phone.approve(asked), contract.PROPOSAL)
+    assert _until(lambda: browser.get("/v1/devices").status_code == 200 and browser.me()["can_approve"])
     ok(approve(browser, "prop_latte"), contract.PROPOSAL)
 
 
 def test_saying_no_to_a_browser_unpairs_it_and_ends_its_session(server):
     phone = Phone10(server)
     browser = pair(server)
-    device = ok(register(browser), DEVICE)
-    ok(phone.approve(device["proposal_id"], "deny"), contract.PROPOSAL)
-    assert _until(lambda: browser.get("/v1/devices").status_code == 401)
+    ok(register(browser), DEVICE)
+    ok(phone.approve(request_for(phone, browser), "deny"), contract.PROPOSAL)
+    assert _until(lambda: browser.get("/v1/devices").status_code == 403)  # its session ended: it is told it wasn't approved
+    assert fails(browser.get("/v1/devices"), 403, "not_approved")["error"]["message"] == "This device wasn't approved. Pair again."
 
 
 def test_an_app_browser_can_let_a_new_phone_in(server):
     browser = ready(server)
     phone = Phone()
     paired = server.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone", "keys": phone.keys()}).json()
-    assert paired["can_approve"] is False
-    ok(approve(browser, paired["proposal_id"]), contract.PROPOSAL)
+    assert paired["can_approve"] is False and paired["waiting"] is True and "proposal_id" not in paired
+    asked = request_for(browser, SimpleNamespace(id=paired["device_id"]))
+    ok(approve(browser, asked), contract.PROPOSAL)
     token = paired["token"]
-    assert _until(lambda: next(item for item in server.get("/v1/devices", headers={"Authorization": f"Bearer {token}"}).json() if item["id"] == paired["device_id"])["can_approve"])
+
+    def can_approve_now():
+        listed = server.get("/v1/devices", headers={"Authorization": f"Bearer {token}"})
+        return listed.status_code == 200 and next(item for item in listed.json() if item["id"] == paired["device_id"])["can_approve"]
+
+    assert _until(can_approve_now)
 
 
 # --- never unsigned -----------------------------------------------------------------------------------------
@@ -577,13 +599,15 @@ def test_session_options_need_no_sign_in_and_say_nothing_about_you(server):
 
 def test_unpairing_ends_the_session_at_once(server):
     phone = Phone10(server)
-    browser = pair(server)
-    assert browser.get("/v1/devices").status_code == 200
+    browser = ready(server)
+    let_in(phone, browser)
     server.cookies.clear()
     assert server.delete(f"/v1/devices/{browser.id}", headers=phone.headers()).status_code == 204
     fails(browser.get("/v1/devices"), 401, "unauthorized")
-    # And a browser can unpair itself: the cookie is cleared and stops working.
-    other = pair(server, "Other")
+    # And a browser can unpair itself: the cookie is cleared and stops working. (One that waits can't: it has its status only.)
+    other = ready(server, "Other")
+    fails(other.delete("/v1/pair"), 403, "not_approved")
+    let_in(phone, other)
     value = other.cookie
     assert other.delete("/v1/pair").status_code == 204 and other.cookie is None
     other.cookie = value
@@ -614,10 +638,12 @@ def test_a_session_lasts_30_days_from_sign_in_and_7_days_unused(tmp_path):
 
 
 def test_a_read_browser_makes_a_passkey_to_sign_in_but_never_approves(server):
-    Phone10(server)  # a device that signs: a read browser still needs no letting in
+    phone = Phone10(server)  # a device that signs: a read browser waits for its OK like any other
     browser = pair(server, "Kitchen screen", scope="read")
     device = ok(register(browser), DEVICE)
     assert device["scope"] == "read" and device["can_approve"] is False and "proposal_id" not in device
+    fails(browser.get("/v1/today"), 403, "not_approved")
+    let_in(phone, browser)
     assert browser.get("/v1/today").status_code == 200
     fails(browser.post("/v1/feedback", {"target_type": "card", "target_id": "c", "rating": "up"}), 403, "wrong_scope")
     fails(approve(browser, "prop_latte"), 403, "wrong_scope")
@@ -655,6 +681,16 @@ def test_the_client_is_served_with_a_strict_content_policy(server):
     fails(server.get("/web/sessions.py"), 404, "not_found")
     redirect = server.get("/web", follow_redirects=False)
     assert redirect.status_code == 308 and redirect.headers["location"] == "web/"
+
+
+def test_the_client_has_a_screen_for_a_browser_that_waits_and_one_for_a_browser_turned_down():
+    """A browser that waits for its owner's OK can ask only GET /pair and make its passkey (issue 651). The client reads its
+    status when a call answers ``not_approved`` and shows the check code to compare, then the ending, with the server's words."""
+    text = (STATIC / "app.js").read_text()
+    assert 'get("pair")' in text and "not_approved" in text and "paired.waiting" in text and "me.waiting" in text
+    assert "Waiting for approval on your other phone" in text and "This device wasn't approved. Pair again." in text
+    assert "found.check_code" in text and "Pair again" in text
+    assert ".code {" in (STATIC / "style.css").read_text()
 
 
 def test_the_client_has_no_inline_code_and_nothing_from_other_sites():

@@ -58,6 +58,7 @@ def asking(server, name="iPad"):
     other.phone = Phone()
     asked = ok(other.put("/v1/devices/keys", other.phone.keys()), contract.DEVICE)["proposal_id"]
     assert other.get("/v1/today").status_code == 200  # in: it only can't approve yet
+    assert server.app.state.devices.record(other.token)["waiting_since"]  # its day runs from now, not from when it paired
     return phone, other, asked
 
 
