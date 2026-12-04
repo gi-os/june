@@ -103,6 +103,10 @@ struct JuneApp: App {
                 .task { await threads.load() }
                 // june://pair links from the server.
                 .onOpenURL { store.open($0) }
+                // Debug only: `-JuneOpenLink june://…` opens a link at launch, as if another app had sent it (UI tests).
+                .task {
+                    if let text = LaunchFlags.string("JuneOpenLink"), let url = URL(string: text) { store.open(url) }
+                }
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()

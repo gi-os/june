@@ -90,3 +90,25 @@ final class AutonomyWithoutGateUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Approve"].exists, "No Approve on the proposal")
     }
 }
+
+/// A link that arrives while the first-time Setup sheet is up waits behind it, and opens when Setup is closed.
+final class LinkBehindSheetUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    @MainActor
+    func testAutonomyLinkOpensAfterSetupIsClosed() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneWelcomed", "YES",
+                               "-JuneTab", "today", "-JuneNoGate", "YES", "-JuneSetup", "YES",
+                               "-JuneOpenLink", "june://settings/autonomy"]
+        app.launch()
+        let notNow = app.buttons["setupNotNow"]
+        XCTAssertTrue(notNow.waitForExistence(timeout: 15), "Setup didn't show first")
+        XCTAssertFalse(app.navigationBars["On her own"].exists, "The link opened over Setup")
+        notNow.tap()
+        XCTAssertTrue(app.navigationBars["On her own"].waitForExistence(timeout: 15), "The link was dropped behind Setup")
+        XCTAssertTrue(app.descendants(matching: .any)["autonomy-memory"].firstMatch.waitForExistence(timeout: 10), "No groups")
+    }
+}

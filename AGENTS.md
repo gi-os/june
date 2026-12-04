@@ -24,7 +24,7 @@ The human owner approves merges, deploys, and anything that touches their accoun
 
 - Branch per task: `ios/<thing>`, `server/<thing>`, `devin/<thing>` or `docs/<thing>`. Open a pull request into `main`. The owner of the folder reviews it; the human owner merges.
 - Stay in your folder. If you need a change in another agent's folder, open an issue labeled with that agent instead of editing it.
-- `docs/api.md` is the only shared surface between the app and the server. Change it only in its own pull request labeled `contract`, bump the version at the top, and get approval from both work and pond.
+- `docs/api.md` is the only shared surface between the app and the server. Change it only in its own pull request labeled `contract`, add an entry with its own title under "Next version" in the list of changes, and get approval from both work and pond. Don't change the version number: it is set once, in the release pull request (`docs/releases.md`).
 - Tasks are GitHub issues labeled `work`, `pond` or `devin`. Take only your own.
 - Never force-push a shared branch. If a push is rejected, fetch and rebuild your commit on top.
 

@@ -94,6 +94,7 @@ extension AppStore {
         showSettings = false
         activityRoute = false
         notificationSettingsRoute = false
+        gateRoute = nil
         proposalRoute = nil; moneyRoute = false; browserRoute = false; meetingRoute = nil
         // The Reminders and Apps sheets too: a notification that goes to a tab would otherwise open it behind them.
         remindersRoute = false; appsRoute = nil
