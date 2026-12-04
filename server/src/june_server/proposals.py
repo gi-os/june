@@ -93,7 +93,8 @@ class Proposals:
         # Proposals that do something real: the action runs on approval and says (ok, result).
         self._actions: dict[str, Callable[[], Awaitable[tuple[bool, str]]]] = {}
         self._each: dict[str, Decimal] = {}  # the price of one, where a quantity can change
-        self._approved: list[tuple[dt.date, Decimal]] = []
+        self._approved: list[tuple[dt.date, Decimal, str]] = []  # (day, cost, the proposal it came from; "" if kept without one)
+        self._spending: set[str] = set()  # approved purchases that came to the step that can move money: their cost stays counted
         self._jobs: set[asyncio.Task] = set()
         self._linked: dict[str, str] = {}  # proposal id -> the Desk task awaiting it, for proposals whose intent doesn't name one (a browser step)
         self._parts: dict[str, Parts] = {}  # how to write each proposal's content again (not kept: it is code)
@@ -147,7 +148,7 @@ class Proposals:
         self._nonces = {nonce: None for nonce in nonces if isinstance(nonce, str)} if isinstance(nonces, list) else {}
         for day in days:
             try:
-                self._approved.append((dt.date.fromisoformat(day[0]), Decimal(day[1])))
+                self._approved.append((dt.date.fromisoformat(day[0]), Decimal(day[1]), day[2] if len(day) > 2 and isinstance(day[2], str) else ""))
             except (ValueError, TypeError, IndexError, KeyError, InvalidOperation):
                 skipped += 1
         if skipped:
@@ -181,7 +182,7 @@ class Proposals:
 
     def _write(self) -> bool:
         first = clock.today() - dt.timedelta(days=KEEP_DAYS)
-        self._approved = [(day, amount) for day, amount in self._approved if day >= first]
+        self._approved = [entry for entry in self._approved if entry[0] >= first]
         saved = {
             "proposals": [
                 {
@@ -194,7 +195,7 @@ class Proposals:
                 }
                 for proposal in self._items.values()
             ],
-            "approved": [[day.isoformat(), str(amount)] for day, amount in self._approved],
+            "approved": [[day.isoformat(), str(amount), proposal_id] for day, amount, proposal_id in self._approved],
             "nonces": list(self._nonces),
             "acked": sorted(self._acked & set(self._items)),
         }
@@ -340,7 +341,28 @@ class Proposals:
     def spent_today(self) -> Decimal:
         """What today's approvals add up to."""
         today = clock.today()
-        return sum((amount for day, amount in self._approved if day == today), Decimal(0))
+        return sum((amount for day, amount, _ in tuple(self._approved) if day == today), Decimal(0))  # a snapshot: a give-back may come meanwhile
+
+    def spending(self, proposal_id: str) -> None:
+        """An approved purchase has come to the step that can move money (the order button, or the real card going into
+        the page). From here its cost stays counted toward the day whatever happens, since no one can say that nothing
+        was paid."""
+        self._spending.add(proposal_id)
+
+    def not_spent(self, proposal_id: str) -> bool:
+        """An approved purchase ended before that step, so no money moved: its cost goes back out of today's total, and the
+        same purchase can be asked for again. Does nothing once ``spending`` was said, or for a proposal that isn't running.
+        What can't be told (a restart in the middle, an action that failed in a way that may have paid) stays counted."""
+        with self._lock:
+            proposal = self._items.get(proposal_id)
+            if proposal is None or proposal.status != "approved" or proposal_id in self._spending:
+                return False
+            counted = next((entry for entry in self._approved if entry[2] == proposal_id), None)
+            if counted is None:
+                return False
+            self._approved.remove(counted)
+        self._save()  # if that can't be written the file is behind and counts it again after a restart: the strict side
+        return True
 
     # --- changing a detail before you decide ---
 
@@ -431,7 +453,7 @@ class Proposals:
                             self._nonces.pop(next(iter(self._nonces)))
                 if proposal.cost:
                     try:
-                        was_cost = (clock.today(), Decimal(proposal.cost.amount))
+                        was_cost = (clock.today(), Decimal(proposal.cost.amount), proposal.id)
                         self._approved.append(was_cost)
                     except InvalidOperation:  # pragma: no cover - costs are written by the server
                         pass
@@ -486,6 +508,7 @@ class Proposals:
     async def _do(self, proposal: Proposal) -> None:
         if not await asyncio.to_thread(self._still_signed, proposal):  # reading files: not on the event loop
             # A script edited after you approved it, a cart whose total changed: nothing runs.
+            self.not_spent(proposal.id)  # and so nothing was paid
             proposal.status = "failed"
             proposal.result = CHANGED
             self._changed(proposal)
@@ -497,6 +520,7 @@ class Proposals:
                 ok, result = await action()
             except Exception as problem:  # the card says what went wrong instead of hanging
                 ok, result = False, f"Couldn't do it: {problem}"
+            self._spending.discard(proposal.id)
             proposal.status = "done" if ok else "failed"
             proposal.result = result
             self._changed(proposal)
