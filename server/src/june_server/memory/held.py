@@ -123,17 +123,43 @@ class HeldFacts:
             if len(rest) != len(items) or len(left) != len(declined):
                 self._write(rest, left)
 
-    def drop_unsafe(self, safe) -> int:
-        """Drop the waiting facts whose words ``safe(text)`` says are not safe to keep (a rule that masks more than it did
-        when they were held). Returns how many went. What you removed from the list stays removed."""
+    def mask_unsafe(self, mask) -> tuple[int, int]:
+        """Rewrite the waiting facts a rule now masks (made when fewer things were masked): ``mask(text)`` gives the words as they may be
+        kept, or ``None`` when the words are fine as they are, or ``""`` when nothing readable is left. The words, the page title and the
+        source's label are replaced by their masked form; the fact stays on the list with its id and its source, and what you do with it
+        is as before. A fact with nothing readable left goes. Returns (how many were masked, how many went). What you removed from the
+        list stays removed."""
         if not self.path.exists():
-            return 0
+            return 0, 0
+        masked = gone = 0
         with self._locked():
             items, declined = self._load()
-            rest = [item for item in items if isinstance(item.get("text"), str) and safe(item["text"]) and safe(str(item.get("page", "")))]
-            if len(rest) != len(items):
-                self._write(rest, declined)
-            return len(items) - len(rest)
+            kept = []
+            for item in items:
+                if not isinstance(item.get("text"), str):
+                    continue
+                text = mask(item["text"])
+                if text == "":
+                    gone += 1
+                    continue
+                title = mask(str(item.get("page", ""))) if item.get("page") else None
+                source = item.get("source") if isinstance(item.get("source"), dict) else None
+                label = mask(str(source.get("title", ""))) if source and source.get("title") else None
+                if text is None and title is None and label is None:
+                    kept.append(item)
+                    continue
+                changed = dict(item)
+                if text is not None:
+                    changed["text"] = text
+                if title:
+                    changed["page"] = title
+                if label and source is not None:
+                    changed["source"] = {**source, "title": label}
+                kept.append(changed)
+                masked += 1
+            if masked or gone:
+                self._write(kept, declined)
+        return masked, gone
 
     def take(self, ident: str, *, declined: bool = False) -> dict | None:
         """Take one fact off the list and give it back, or None if it is not there (someone else did, or its mail was
