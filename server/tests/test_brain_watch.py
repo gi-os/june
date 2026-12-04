@@ -17,6 +17,7 @@ from june_server import brain_watch, home, probe, selftest
 from june_server.brain import LocalModel
 from june_server.brain_watch import CARD_ID, BrainWatch, said
 from june_server.config import BrainSettings, CheckinSettings, GpuSettings, WorkerSettings
+from june_server.sentinel import LOG_GONE
 from june_server.doctor import Doctor
 from test_chat import send
 from test_gate import FakeRun, tool_call
@@ -533,6 +534,23 @@ def test_a_task_stopped_by_a_log_she_cannot_write_says_so_and_the_card_stays_unt
     assert json.loads((june.data / "brain.json").read_text())["log_problem"] is None
     run, brain = desk_task(june, act=False)  # and a task goes on to its first round again
     assert brain.calls == 1 and run.events[-1] == ("status", {"status": "done"})
+
+
+def test_a_log_file_that_is_gone_stops_a_task_says_so_and_is_not_made_again_empty(june, box):
+    audit = june.data / "audit.jsonl"
+    june.state.gate.sentinel.check_now("file.write", "a.txt")  # the log has a line
+    kept = audit.read_bytes()
+    audit.unlink()  # deleted while June runs
+    run, brain = desk_task(june)
+    assert brain.calls == 0 and not audit.exists()  # nothing was done, and the file did not come back empty
+    assert ("step", {"summary": f"June can't write her log ({LOG_GONE})"}) in run.events
+    assert brain_watch.LOG_CARD in card_ids(june)
+    told = lines(june, "I can talk, but I can't act right now because I can't write my log")
+    assert len(told) == 1 and "the log file is gone" in told[0] and str(june.data) not in told[0]
+    audit.write_bytes(kept)  # put back
+    june.client.portal.call(june.watch.look_at_gate)
+    assert lines(june, "I can write my log again") == ["I can write my log again, so I can act again."]
+    assert brain_watch.LOG_CARD not in card_ids(june)
 
 
 # --- slow after a switch of models ---------------------------------------------------------------------------------

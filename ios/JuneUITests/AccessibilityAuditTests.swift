@@ -74,6 +74,16 @@ final class AccessibilityAuditTests: XCTestCase {
         // Today's cards stay in the accessibility tree under the Reminders sheet, and the audit measures them through
         // the sheet's glass. They are audited on Today.
         ("Reminders", "Show me"), ("Reminders", "Promise"), ("Reminders", "You said you'd reply"),
+        // The place card sits at the bottom of the map and grows upward as the text grows. The Dynamic Type check makes the text
+        // larger and compares the screen before and after, so its two lines no longer line up (the same text styles pass
+        // everywhere else, and the card's own layout is checked at the largest size by a screenshot).
+        ("Place card", "Market hall"), ("Place card", "11 items · seen yesterday"),
+    ]
+
+    /// MapKit's own views on the two map screens, by their whole label: the attribution link ("Legal", too small to hit) and
+    /// the count on a cluster of pins (a fixed-size label on the pin's tint, reported for contrast and Dynamic Type).
+    private let mapKitsOwn: [(screen: String, label: String)] = [
+        ("Places map", "Legal"), ("Places map", "2"), ("Place card", "Legal"), ("Place card", "2"),
     ]
 
     /// Where a long screen is audited: as it opens, or scrolled to the end of its list.
@@ -164,7 +174,10 @@ final class AccessibilityAuditTests: XCTestCase {
     @MainActor
     private func visibleArea(_ app: XCUIApplication, fadedTop: CGFloat) -> CGRect {
         var visible = app.windows.firstMatch.frame
-        let scroll = app.scrollViews.firstMatch.frame
+        // A screen with no list (the map of places) is audited whole: asking for the frame of a scroll view that is not
+        // there fails the test.
+        let list = app.scrollViews.firstMatch
+        let scroll = list.exists ? list.frame : .zero
         visible = scroll.isEmpty ? visible : scroll
         var bottom = visible.maxY
         let tabs = app.tabBars.firstMatch
@@ -233,6 +246,7 @@ final class AccessibilityAuditTests: XCTestCase {
                         if elementMinX >= app.windows.firstMatch.frame.midX { return true }
                     }
                     if self.ignored.contains(where: { $0.screen == screen && label.contains($0.label) }) { return true }
+                    if self.mapKitsOwn.contains(where: { $0.screen == screen && $0.label == label }) { return true }
                     if partial, !onScreen.contains(label) { return true }
                     // Two elements can share a label (two Promise cards), so the one reported is judged by where it is.
                     if partial, let frame = issue.element?.frame, !frame.isEmpty, !area.contains(frame) { return true }
