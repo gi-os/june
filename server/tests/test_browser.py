@@ -943,8 +943,10 @@ def test_the_proxy_refuses_this_machine_and_the_home_network():
 
 
 def test_the_live_view_refuses_plain_http_from_the_network(settings):
-    with TestClient(create_app(settings), client=(ip(192, 168, 1, 20), 50000)) as client:
-        paired = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"})
+    app = create_app(settings)
+    # The phone paired from this machine (pairing needs a private link too) and asks for the live view from the network.
+    paired = TestClient(app, client=("127.0.0.1", 50000)).post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"})
+    with TestClient(app, client=(ip(192, 168, 1, 20), 50000)) as client:
         client.headers["Authorization"] = f"Bearer {paired.json()['token']}"
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect("/v1/browser/live"):

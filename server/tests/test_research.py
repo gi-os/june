@@ -56,6 +56,7 @@ class Web:
         return self
 
     async def read(self, url: str) -> Page:
+        await asyncio.sleep(0)  # a real read waits on a room: this is where a stop or a pause can reach the run
         self.asked.append(url)
         if url.startswith(SEARCH):
             links = [[title, "//duckduckgo.com/l/?uddg=" + quote(address, safe="")] for title, address in self.results]
@@ -501,7 +502,9 @@ def test_a_page_is_read_in_a_room_of_its_own_through_the_gate_with_no_cookies(tm
     fetched = [entry for entry in sentinel.tail(100) if entry.get("kind") == "net.fetch" and entry["ev"] == "check"]
     assert [(entry["target"], entry["detail"], entry["verdict"]) for entry in fetched] == [
         ("pages.example:80/a", "a research task", "allow"), ("pages.example:80/b", "a research task", "allow"),
+        (f"{ip(10, 0, 0, 5)}:80/router", "a research task", "deny"),  # the home network: turned away before the rules, and a line in the log
     ]
+    assert (fetched[2]["rule"], fetched[2]["reason"]) == ("address", "Not a public address")
 
 
 MUTE = "import time; time.sleep(61.25)"  # a marker no other program uses
@@ -733,3 +736,33 @@ def test_it_fails_closed_when_neighbours_only_look_like_a_secret():
     question = f"How do I reset the pairing code? {CLINIC} Does the model 123456 receiver support this?"
     asked = check_question(question, PrivacyStore(1.0))
     assert asked.outcome == "refused" and asked.question == ""
+
+
+def test_a_steer_note_to_a_running_run_is_read_before_its_next_round(tmp_path):
+    state = make_state(tmp_path)
+
+    def steer(call_number):
+        if call_number == 1:
+            state.tasks.get(max(state.tasks._runs)).steer("Please also look for noise levels.")
+
+    brain = Scripted(call("search", query="heat pumps"), call("open_page", url=HEAT), "They work well in the cold [1].", on_call=steer)
+    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "how do heat pumps work in cold climates")
+    assert run.task.status == "done"
+    second = brain.seen[1][0]
+    assert {"role": "user", "content": "Please also look for noise levels."} in second  # the owner's words, read before the next round
+    notes = [data["status"] for name, data in run.events if name == "steer"]
+    assert notes == ["waiting", "read"]
+
+
+def test_stopping_a_research_run_ends_it_failed_and_it_reads_nothing_more(tmp_path):
+    state = make_state(tmp_path)
+
+    def stop(call_number):
+        if call_number == 2:  # after the search, before the page is opened: the owner's request arrives from outside the run
+            asyncio.get_running_loop().call_soon(state.stop_task, max(state.tasks._runs))
+
+    brain = Scripted(call("search", query="heat pumps"), call("open_page", url=HEAT), "They work [1].", on_call=stop)
+    web = Web(PAGES, results=[("Heat pumps", HEAT)])
+    run = research(state, brain, web, "how do heat pumps work in cold climates")
+    assert run.task.status == "failed" and steps(run)[-1] == "You stopped this."
+    assert web.asked and all(address.startswith(SEARCH) for address in web.asked)  # the search was read, no page after the stop

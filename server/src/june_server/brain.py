@@ -466,6 +466,7 @@ AGENT_TOOLS = [
             "subject": {"type": "string", "description": "For an email"},
             "text": {"type": "string", "description": "The words, as they would write them"},
             "id": {"type": "string", "description": "A draft you made earlier, to change it"},
+            "reply_to": {"type": "string", "description": "For an email that answers a mail: the id of its thread, from search_messages or read_message. Its address is then looked up for you and the draft shows as a reply"},
             "save_to_mail": {"type": "boolean", "description": "Also put an email draft in the Drafts folder of their mail app, where they can send it themselves"},
         },
         ["text"],
