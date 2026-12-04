@@ -341,6 +341,33 @@ def test_a_note_from_an_app_is_a_stream_card_that_speaks_as_the_app(real, now):
     ]  # its link, as the notes check let it through; nothing that runs
 
 
+class PlantCare:
+    install_id, name = "app_00000002", "Plant Care"
+
+
+def test_an_apps_name_on_its_card_is_who_speaks_not_a_word_the_items_must_hold(real, now):
+    # Issue 508: the title (the app's name) was checked with the note's text, so "Care" made every such card unchecked.
+    from june_server.app_packages.notes import Item
+
+    now["now"] = at(10)
+    fern = Item("plant:fern", "fern", {"last_watered": "2026-12-06", "every_days": "4"})
+    note = a_note(id="ntf_9", app_id=PlantCare.install_id, key="water-fern", text="The fern was last watered on Dec 6 and wants water every 4 days.",
+                  priority="high", items=[fern], links=[{"label": "Open", "url": "https://plants.example.org/fern"}])
+    raise_note(real, note, PlantCare)
+    (card,) = stream_cards(real, "app")
+    assert card["title"] == "Plant Care" and card["stream"]["checked"] is True
+    assert card["stream"]["priority"] == "high"  # a checked high note can notify
+    assert [a["id"] for a in card["actions"]] == ["act_link_0", "act_keep", "act_not_now"]  # its link is kept
+
+
+def test_the_notes_own_text_is_still_checked_on_its_card(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note(app_id=PlantCare.install_id, text="Dune is due Dec 5, says Margaret", priority="high"), PlantCare)
+    (card,) = stream_cards(real, "app")
+    assert card["stream"]["checked"] is False and card["stream"]["priority"] == "normal"  # a name no item holds
+    assert [a["id"] for a in card["actions"]] == ["act_keep", "act_not_now"]
+
+
 def test_a_note_that_could_not_be_checked_says_so_and_has_no_link(real, now):
     now["now"] = at(10)
     raise_note(real, a_note(checked=False))
