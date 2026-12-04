@@ -2,6 +2,7 @@
 
 Every on/off setting is `true` or `false`. A string such as "false" must never switch a setting on, and a config the
 server can't use should stop it with one plain line that names the setting (as `pay_with_saved_card` already does).
+Fixed in #557; this test failed on the code before it.
 """
 
 from __future__ import annotations
@@ -10,7 +11,6 @@ import pytest
 
 from helpers import fails
 
-from .harness.flows import known_defect
 from .harness.server import JuneServer
 
 # One of each kind (the issue lists eleven; each `june check` costs a Python start). The unit test that loads every switch
@@ -29,7 +29,6 @@ def test_a_switch_written_as_a_real_false_turns_the_source_off(make_server):
         assert said in refused.json()["error"]["message"], source
 
 
-@known_defect(476, "a quoted false counts as true: the config is accepted and the setting does the opposite of what was written")
 @pytest.mark.parametrize(("section", "key"), SWITCHES, ids=[f"{s}.{k}" for s, k in SWITCHES])
 def test_june_check_turns_down_a_switch_written_as_the_word_false_and_names_it(tmp_path, section, key):
     server = JuneServer(tmp_path, config={section: {key: "false"}})
@@ -39,7 +38,6 @@ def test_june_check_turns_down_a_switch_written_as_the_word_false_and_names_it(t
     assert key in said and "Traceback" not in said, said[-600:]
 
 
-@known_defect(476, "the server starts with a quoted false, and with another wrong value it prints a Python traceback")
 @pytest.mark.parametrize("section, key, value", [("privacy", "mail", "false"), ("brain", "provider", "gpt")], ids=["quoted-false", "wrong-provider"])
 def test_the_server_stops_at_start_with_one_plain_line_for_a_config_it_cannot_use(tmp_path, section, key, value):
     server = JuneServer(tmp_path, config={section: {key: value}})
