@@ -437,10 +437,15 @@ class Devices:
         with self._changing():
             record = self._devices.pop(_digest(token), None)
             if record is not None:
-                self._save()
-                if self.on_revoke:
-                    self.on_revoke(token)
-                self._noted("device_removed", record, clean_name(record.get("device_name")) or "itself", record["id"], "forgot itself")
+                saved = False
+                try:
+                    self._save()
+                    saved = True
+                    if self.on_revoke:
+                        self.on_revoke(token)
+                finally:  # it is removed in effect whether or not it could be written yet (saving.py): the log says so either way
+                    how = "forgot itself" if saved else "forgot itself, not saved yet"  # and says which, so nobody takes it for settled
+                    self._noted("device_removed", record, clean_name(record.get("device_name")) or "itself", record["id"], how)
 
     def while_known(self, token: str, work: Callable[[], None]) -> bool:
         """Run ``work`` only if this device is still paired, with revoking held off meanwhile (here and in other
@@ -730,8 +735,12 @@ class Devices:
             for digest, record in self._devices.items():
                 if record["id"] == device_id:
                     del self._devices[digest]
-                    self._save()
-                    self._noted("device_removed", record, by or "server", actor)
+                    saved = False
+                    try:
+                        self._save()
+                        saved = True
+                    finally:  # removed in effect, written or not yet (saving.py): in the log either way, and the line says which
+                        self._noted("device_removed", record, by or "server", actor, "" if saved else "not saved yet")
                     return {**record, "device_name": clean_name(record.get("device_name"))}
         app = next((item for item in self._sign_ins() if item["id"] == device_id), None)
         if app is not None and self._connections().revoke(device_id):

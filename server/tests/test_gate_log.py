@@ -6,7 +6,10 @@ A request out of a room to a private address is a line, with the reason. All of 
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+
+import pytest
 
 from phone import Phone
 from june_server import signing
@@ -16,6 +19,7 @@ from june_server.control import run as control
 from june_server.devices import Devices, open_window
 from june_server.models import Proposal
 from june_server.proposals import Approver, Proposals
+from june_server.saving import NotSaved
 from june_server.sentinel import Sentinel, verify_file
 from test_rooms import play, rig  # noqa: F401 (fixture)
 from test_signed_approvals import finished, pair, server  # noqa: F401 (fixture)
@@ -162,6 +166,54 @@ def test_unpairing_from_a_terminal_is_a_line_by_the_terminal(tmp_path):
     removed = [entry for entry in entries if entry.get("kind") == "device_removed"]
     assert [(entry["target"], entry["by"]) for entry in removed] == [(gone, "terminal")] and "device" not in removed[0]
     assert verify_file(data / "audit.jsonl").ok
+
+
+def full_disk(path, text, mode=0o600):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_removal_that_could_not_be_saved_yet_is_in_the_log_all_the_same(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    registry = Devices(data)
+    registry.note = Sentinel(data).admin
+    registry.pair(open_window(data).code, "iPad", "owner-address")
+    gone = registry.listing()[0]["id"]
+    monkeypatch.setattr("june_server.saving.put", full_disk)  # nothing can be written
+    with pytest.raises(NotSaved) as kept:
+        registry.revoke_id(gone, by="terminal")
+    assert kept.value.kept and registry.listing() == []  # in effect: it stays removed, and is written when it can be
+    removed = [entry for entry in read(data / "audit.jsonl") if entry.get("kind") == "device_removed"]
+    assert [(entry["target"], entry["by"]) for entry in removed] == [(gone, "terminal")]  # and the line is there: the log says what is so
+    assert removed[0]["detail"].endswith(", not saved yet")  # and says it is not settled, so a later reader doesn't take it for settled
+    monkeypatch.undo()  # room is back: the saving helper's retry writes the removal
+    registry.saver.retry()
+    assert not registry.saver.pending and Devices(data).listing() == []  # saved: a restart keeps it
+    after = [entry for entry in read(data / "audit.jsonl") if entry.get("kind") == "device_removed"]
+    assert after == removed  # and the retry wrote no second "removed" line: one line, which said it was not saved yet when it was made
+    assert verify_file(data / "audit.jsonl").ok
+
+
+def test_a_removal_that_was_saved_says_nothing_about_waiting(tmp_path):
+    data = tmp_path / "data"
+    registry = Devices(data)
+    registry.note = Sentinel(data).admin
+    registry.pair(open_window(data).code, "iPad", "owner-address")
+    gone = registry.listing()[0]["id"]
+    registry.revoke_id(gone, by="terminal")
+    removed = [entry for entry in read(data / "audit.jsonl") if entry.get("kind") == "device_removed"]
+    assert len(removed) == 1 and "not saved" not in removed[0]["detail"]
+
+
+def test_a_pairing_or_a_let_in_that_could_not_be_saved_is_not_a_line_in_the_log(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    registry = Devices(data)
+    registry.note = Sentinel(data).admin
+    code = open_window(data).code
+    monkeypatch.setattr("june_server.saving.put", full_disk)
+    with pytest.raises(NotSaved) as refused:
+        registry.pair(code, "iPad", "owner-address")
+    assert not refused.value.kept and registry.listing() == []  # it did not happen
+    assert not [entry for entry in read(data / "audit.jsonl") if str(entry.get("kind", "")).startswith("device_")]  # so there is no line
 
 
 # --- a loosened setting, approved on a phone (#448) -----------------------------------------------------------
