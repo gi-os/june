@@ -13,8 +13,8 @@ enum ServerAddress {
         var message: String {
             switch self {
             case .empty: "Enter your server's address."
-            case .unreadable: "That doesn't look like an address."
-            case .plainHTTP: "Plain http isn't safe here. Use https or a Tailscale address."
+            case .unreadable: "That does not look like an address."
+            case .plainHTTP: "Plain http is not safe here. Use https or a Tailscale address."
             }
         }
     }

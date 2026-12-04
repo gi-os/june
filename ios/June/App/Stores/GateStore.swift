@@ -222,7 +222,7 @@ extension ProposalCheck {
     static func message(forGate error: Error) -> String? {
         guard case JuneAPIError.server(_, let code, _) = error else { return nil }
         switch code {
-        case "wrong_scope": return "This phone's pairing can't change that. Pair it again in Settings."
+        case "wrong_scope": return "This phone's pairing cannot change that. Pair it again in Settings."
         default: return nil
         }
     }

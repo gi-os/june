@@ -196,7 +196,7 @@ struct SettingsView: View {
                     } header: {
                         Text("\(work.label) privacy")
                     } footer: {
-                        Text("These settings apply only to work meetings. Check your company’s rules before connecting a work account.")
+                        Text("These settings apply only to work meetings. Check your company's rules before connecting a work account.")
                     }
                 }
 
@@ -211,7 +211,7 @@ struct SettingsView: View {
                     Toggle("Show call timings", isOn: $showCallTimings)
                         .tint(.clay)
                 } footer: {
-                    Text("Shows how long each step of June’s answer takes during a call.")
+                    Text("Shows how long each step of June's answer takes during a call.")
                 }
 
                 Section {
