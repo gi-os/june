@@ -39,7 +39,7 @@ from pathlib import Path
 from . import clock
 from .memory.pagefile import Source
 from .memory.pagefile import PageFormatError
-from .memory.personal import PLAIN_EVENT, PLAIN_REMINDER, plain_title
+from .memory.personal import PLAIN_EVENT, PLAIN_REMINDER, left_out, plain_title
 from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, Removed, StaysPersonal, WikiError
 from .memory.wiki import WikiMemory
 from .models import IngestItem, iso
@@ -343,6 +343,19 @@ class Importer:
             mode = self._made[PLACES_MODE] = {"one_page": not before}
         return bool(mode.get("one_page"))
 
+    def _place_named(self, source: str, item_id: str, item: dict) -> str:
+        """The place a photo or visit is filed at. No model reads its name first, so a name that says what a visit is for
+        gets the wider floor, as an event's place does (``memory/personal.py``): left out, with no page, counted once
+        for each item, and named nowhere."""
+        named = clean(item.get("place"), 80)
+        place = plain_title(named, "")
+        if named and not place:
+            seen = self._made.setdefault("_left_out", {})
+            if f"{source}:{item_id}" not in seen:
+                seen[f"{source}:{item_id}"] = 1
+                left_out()
+        return place
+
     def _places(self, source: str, kept: dict[str, dict]) -> None:
         if self.one_page_per_place():
             self._places_by_page(source, kept)
@@ -356,14 +369,16 @@ class Importer:
         store = self.wiki.store
         pages: dict[str, object] = {}
         totals: dict[str, list] = {}  # page id -> [place name, how many, newest day]
-        for item in kept.values():
-            place = clean(item.get("place"), 80)
+        for item_id, item in kept.items():
+            place = self._place_named(source, item_id, item)
             moment = _local(item.get("at"))
             if not place or moment is None:
                 continue
             if place not in pages:
                 try:
                     pages[place] = self._page("place", place)
+                except StaysPersonal:
+                    pages[place] = None  # counted where it was refused, and named nowhere: not even in the log
                 except (PageFormatError, WikiError) as problem:
                     log.warning("Skipped photos or visits at %r: %s", place, problem)
                     pages[place] = None
@@ -397,8 +412,8 @@ class Importer:
     def _places_by_day(self, source: str, kept: dict[str, dict]) -> None:
         """One fact per place and day, for the photos or visits there. Only groups whose count changed are rewritten."""
         counts: dict[str, tuple[str, dt.date, int]] = {}
-        for item in kept.values():
-            place = clean(item.get("place"), 80)
+        for item_id, item in kept.items():
+            place = self._place_named(source, item_id, item)
             moment = _local(item.get("at"))
             if not place or moment is None:
                 continue
@@ -415,6 +430,8 @@ class Importer:
             self._forget_group(key)
             try:
                 page = self._page("place", place)
+            except StaysPersonal:
+                continue  # counted where it was refused, and named nowhere: not even in the log
             except (PageFormatError, WikiError) as problem:
                 log.warning("Skipped photos or visits at %r: %s", place, problem)
                 continue
