@@ -88,7 +88,7 @@ Write `~/code/june/config/june.local.toml` with `host = "127.0.0.1"` (only `tail
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.gi-os.june-server.plist
 ```
 
-It starts at login and again if it stops. The log is `~/Library/Logs/june-server.log`. It never holds the pairing code: `june pair` shows that.
+It starts at login and again if it stops. The log is `~/Library/Logs/june-server.log`. It never holds the pairing code: `june pair` shows that. The server moves the file aside at 5 MB (to `june-server.log.1`, the older ones one number up) and keeps the last three, so the log takes at most about 20 MB.
 
 To have June update itself, copy [`deploy/update.example.plist`](../deploy/update.example.plist) the same way, as `io.github.gi-os.june-update`, after you set up signed updates (next section). Every 10 minutes it looks for a new release, which is a tag named `v1.2.3` that you signed. When there is one it installs the locked dependencies, runs the server tests and restarts June, and if the tests fail it stays on the version that was running. Commits on `main` that nobody tagged and signed are never installed. What it did is in `~/Library/Logs/june-update.log`. To update by hand, check out a signed tag, run `uv sync --locked` again, then `launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server`. Turn off sleep in Energy settings so June stays reachable.
 

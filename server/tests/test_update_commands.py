@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from june_server import app as app_module
 from june_server import cli, started
 
 
@@ -200,7 +201,7 @@ def test_the_server_writes_its_stamp_before_it_opens_anything(tmp_path, monkeypa
         seen["stamp"] = started.read(settings.server.data_dir)  # at the moment the app starts to be built
         raise Stopped
 
-    monkeypatch.setattr(cli, "create_app", create_app)
+    monkeypatch.setattr(app_module, "create_app", create_app)
     path = write(tmp_path, f'[server]\ndata_dir = "{tmp_path / "data"}"\n')
     with pytest.raises(Stopped):
         cli.main(["--config", str(path)])
@@ -211,7 +212,7 @@ def test_a_server_that_cannot_write_its_stamp_does_not_start(tmp_path, monkeypat
     def create_app(settings):
         raise AssertionError("the app was built without a stamp")
 
-    monkeypatch.setattr(cli, "create_app", create_app)
+    monkeypatch.setattr(app_module, "create_app", create_app)
     blocked = tmp_path / "data"
     blocked.write_text("a file where the data folder should be")
     path = write(tmp_path, f'[server]\ndata_dir = "{blocked}"\n')
