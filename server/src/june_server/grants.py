@@ -27,13 +27,10 @@ The store is a file only the owner can read: ``<data_dir>/grants.json``.
 
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import json
 import logging
-import os
 import secrets
-import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -43,6 +40,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import clock
+from .saving import NotSaved, Saver
 from .sentinel import KINDS, clean_text
 
 log = logging.getLogger("june.grants")
@@ -194,6 +192,7 @@ class Grants:
         self._note = note  # writes an ``admin`` line in the gate's log
         self._lock = threading.RLock()
         self.device_here: Callable[[str], bool] | None = None  # whether a device is still paired: a grant of one that is not ends
+        self.saver = Saver(path.parent if path is not None else None)  # saving.py: the server gives every store the same one
         self._grants: dict[str, Grant] = {}
         self._holding: dict[str, list[Decimal]] = {}  # amounts being spent right now under each grant
         self._load()
@@ -217,26 +216,22 @@ class Grants:
                 continue
             self._grants[grant.id] = grant
 
-    def _save(self) -> None:
+    def _save(self, *, takes: bool = True, loud: bool = False) -> None:
+        """Write the grants (saving.py). A grant that ends takes power away: it has ended in memory, and if it can't be
+        written it is kept and tried again. A new grant gives power (``takes=False``): written first, and not made if it
+        can't be. ``loud``: say so with ``NotSaved``, a route's 503. The gate's own checks, which end grants too, are quiet:
+        what they ended stays ended, and is written as soon as it can be."""
         if self.path is None:
             return
         cutoff = self._now() - KEEP_ENDED
         kept = [g for g in self._grants.values() if g.ended_at is None or _when(g.ended_at) > cutoff]
         self._grants = {g.id: g for g in kept}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         text = json.dumps({"grants": [asdict(g) for g in kept]}, indent=2, sort_keys=True) + "\n"
-        descriptor, scratch = tempfile.mkstemp(dir=self.path.parent, prefix=".grants.", suffix=".tmp")
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(text)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(scratch, 0o600)
-            os.replace(scratch, self.path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(scratch)
-            raise
+            self.saver.write(self.path, text, takes=takes)
+        except NotSaved:
+            if loud:
+                raise
 
     def _admin(self, what: str, grant: Grant, detail: str = "", by: str = "") -> None:
         if self._note is None:
@@ -308,7 +303,11 @@ class Grants:
             raise GrantError("grant_cap is only for money")
         with self._lock:
             self._grants[grant.id] = grant
-            self._save()
+            try:
+                self._save(takes=False, loud=True)
+            except NotSaved:
+                self._grants.pop(grant.id, None)  # a grant that couldn't be saved is not made
+                raise
         self._admin("grant", grant, f"{grant.id} {mode} until {grant.expires_at[:16]}")
         return grant
 
@@ -319,8 +318,14 @@ class Grants:
             if grant is None or grant.ended_at is not None:
                 return False
             self._end(grant, "revoked")
-            self._save()
+            unsaved: NotSaved | None = None
+            try:
+                self._save(loud=True)
+            except NotSaved as problem:
+                unsaved = problem  # it has ended all the same, and is written as soon as it can be
         self._admin("grant_end", grant, f"{grant.id} revoked", by)
+        if unsaved is not None:
+            raise unsaved
         return True
 
     def _end(self, grant: Grant, why: str) -> None:

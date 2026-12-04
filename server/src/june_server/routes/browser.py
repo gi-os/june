@@ -12,10 +12,11 @@ import logging
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
+from ..browser import BrowserMissing
 from ..deps import OUT, bearer_token, get_state, token_is_known
 from ..models import BrowserStatus
 from ..state import State
-from ..streams import watch
+from ..streams import send_text, watch
 from .proposals import came_privately
 
 log = logging.getLogger("june.browser")
@@ -56,8 +57,9 @@ async def live(socket: WebSocket) -> None:
         queue = await browser.watch()
     except Exception as problem:
         log.warning("The browser didn't start: %s", problem)
+        words = "The browser isn't installed on the home server." if isinstance(problem, BrowserMissing) else "The browser couldn't start."
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
-            await socket.send_text(json.dumps({"type": "error", "code": "unavailable", "message": "The browser couldn't start."}))
+            await send_text(socket, json.dumps({"type": "error", "code": "unavailable", "message": words}))
             await socket.close(code=1011)
         return
 
@@ -75,7 +77,7 @@ async def live(socket: WebSocket) -> None:
                 await signed_out()
                 return
             if message is not None:
-                await socket.send_text(json.dumps(message, ensure_ascii=False))
+                await send_text(socket, json.dumps(message, ensure_ascii=False))
 
     sender = asyncio.create_task(send_changes())
     leaving = await watch(socket, signed_out, apps_only=True)  # and a removed device's view ends at once
