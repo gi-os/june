@@ -159,19 +159,6 @@ def lan_address() -> str | None:
         return None
 
 
-SOUL_URL = "https://raw.githubusercontent.com/gi-os/june/main/SOUL.md"
-
-
-def fetch_soul() -> str:
-    """June's personality file from the project's repository."""
-    request = urllib.request.Request(SOUL_URL, headers={"user-agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=15) as response:
-        text = response.read(200_000).decode("utf-8")
-    if not text.strip():
-        raise ValueError("empty")
-    return text
-
-
 # --- the browser and Bitwarden ------------------------------------------------------------------
 
 
@@ -227,7 +214,6 @@ class Tools:
     which: Callable[[str], str | None] = shutil.which
     sleep: Callable[[float], None] = time.sleep
     lan_address: Callable[[], str | None] = lan_address
-    fetch_soul: Callable[[], str] = fetch_soul
     processes: Callable[[], str] = running_commands
     container: bool = False
     color: bool = False

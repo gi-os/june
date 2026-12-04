@@ -6,7 +6,7 @@ struct DevicesView: View {
     @State private var asking: Device?
 
     var body: some View {
-        List {
+        SheetList {
             ForEach(gate.devices) { device in
                 row(device)
             }
@@ -107,18 +107,20 @@ enum DeviceText {
         return read + (access.write == true ? ". Can add facts." : ".")
     }
 
-    static func warning(_ device: Device) -> String? {
+    /// The word is this device's own: the app cannot know the other device's.
+    static func warning(_ device: Device, biometry: Biometry = .current) -> String? {
         guard device.scope == nil || device.scope == "app" else { return nil }
         if device.canApprove == false { return "Waiting to be allowed on another device" }
         if device.signs == false || (device.signs == nil && device.canApprove == true && device.thisDevice != true) {
-            return "Approves without signing"
+            return "Approves without \(biometry.name)"
         }
         return nil
     }
 
     /// One sentence for VoiceOver.
-    static func spoken(_ device: Device) -> String {
-        [name(device) + (device.thisDevice == true ? ", this phone" : ""), kind(device), seen(device), access(device), warning(device)]
+    static func spoken(_ device: Device, biometry: Biometry = .current) -> String {
+        [name(device) + (device.thisDevice == true ? ", this phone" : ""), kind(device), seen(device), access(device),
+         warning(device, biometry: biometry)]
             .compactMap { $0 }.joined(separator: ". ")
     }
 }
