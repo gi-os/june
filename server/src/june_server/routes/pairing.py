@@ -2,11 +2,11 @@
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from .. import CONTRACT_VERSION, __version__, sample, signing
+from .. import CONTRACT_VERSION, __version__, sample, signing, waiting
 from ..config import Settings
 from ..deps import OUT, bearer_token, get_settings
 from ..errors import ApiError
-from ..models import PairBody, PairResult, Status
+from ..models import PairBody, PairResult, PairStatus, Status
 from ..web import access as web
 
 open_router = APIRouter(tags=["Pairing and status"])
@@ -15,23 +15,27 @@ router = APIRouter(tags=["Pairing and status"])
 
 @open_router.post("/pair", response_model=PairResult, **OUT)
 def pair(body: PairBody, request: Request, response: Response) -> PairResult:
-    """Trade the pairing code for a token. With ``keys``, the device signs its approvals; a new ``app`` device that
-    signs waits for one you already use to let it in, unless none signs yet (then the code is the proof).
-    A browser (``client: web``) gets a session cookie instead of a token, and makes its passkey next."""
+    """Trade the pairing code for a token. With ``keys``, the device signs its approvals. While a device that signs is
+    paired, a new device of any kind waits (``waiting: true``): its token opens nothing but ``GET /pair`` until the owner
+    approves it, and it has no request to follow (the owner's phone gets the request). With no device that signs yet the
+    code is the proof. A browser (``client: web``) gets a session cookie instead of a token, and makes its passkey next."""
     if body.client == "web":
         return _pair_browser(body, request, response)
     keys = signing.keys_from(body.keys)
     devices = request.app.state.devices
     where = request.client.host if request.client else ""
-    token = devices.pair(body.code, body.device_name, where, scope=body.scope, keys=keys)
+    token = devices.pair(body.code, body.device_name, where, scope=body.scope, keys=keys, reached=_reached(request))
     record = devices.record(token)
-    proposal_id = None
-    if record["scope"] == "app" and not record["let_in"]:
-        proposal_id = signing.ask_to_let_in(request.app.state.june.proposals, devices, record).id
+    if record["held"]:
+        signing.ask_to_let_in(request.app.state.june.proposals, devices, record)  # for the owner's phones, not for this device
     return PairResult(
         token=token, device_id=record["id"], scope=record["scope"],
-        can_approve=devices.can_approve(devices.record(token)), proposal_id=proposal_id,
+        can_approve=devices.can_approve(devices.record(token)), waiting=True if record["held"] else None,
     )
+
+
+def _reached(request: Request) -> str:
+    return waiting.reached_by(request.url.scheme, request.client.host if request.client else None)
 
 
 def _pair_browser(body: PairBody, request: Request, response: Response) -> PairResult:
@@ -45,12 +49,45 @@ def _pair_browser(body: PairBody, request: Request, response: Response) -> PairR
         raise ApiError(422, "invalid_request", "A browser has a passkey, not keys")
     devices = request.app.state.devices
     where = request.client.host if request.client else ""
-    token = devices.pair(body.code, body.device_name, where, scope=body.scope, client="web")
+    token = devices.pair(body.code, body.device_name, where, scope=body.scope, client="web", reached=_reached(request))
     record = devices.record(token)
     # The token is never given out: only its hash is kept, and nothing can use it. The browser has the cookie.
     del token
     web.set_cookie(response, request.app.state.web_sessions.start(record["id"]))
-    return PairResult(device_id=record["id"], scope=record["scope"], can_approve=False)
+    return PairResult(device_id=record["id"], scope=record["scope"], can_approve=False, waiting=True if record["held"] else None)
+
+
+@open_router.get("/pair", response_model=PairStatus, **OUT)
+def pair_status(request: Request) -> PairStatus:
+    """The calling device's own status, and nothing else: ``waiting`` until the owner decides (with when the wait ends and
+    its check code), ``approved``, or ``denied`` or ``expired`` for a device that was removed (the last fifty are
+    remembered). The one route a device that waits, or was turned down, may call, whatever its scope. Not behind
+    ``require_device``: that one turns such devices away."""
+    devices = request.app.state.devices
+    token = bearer_token(request.headers.get("authorization"))
+    value = token or web.cookie(request)
+    record = devices.record(token) if token else web.web_device(request)
+    if record is not None:
+        standing = devices.standing_of(record)  # a device whose hour is over is removed here, and told so below
+        if standing != "ended":
+            ends = record["wait_until"] if record["held"] else (record.get("approved_at") or record["paired_at"])
+            return PairStatus(
+                state="waiting" if record["held"] else "approved", ends_at=_moment(ends), name=record["device_name"],
+                check_code=record.get("check_code"),
+            )
+    found = devices.ended(value)
+    if found is None:
+        raise ApiError(401, "unauthorized", "Missing or unknown device token", headers={"WWW-Authenticate": "Bearer"})
+    return PairStatus(state=found["state"], ends_at=_moment(found["at"]), name=found["name"])
+
+
+def _moment(stamp: str):
+    import datetime as dt  # a time that can't be read is now: the status always answers
+
+    try:
+        return dt.datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return dt.datetime.now().astimezone()
 
 
 @router.delete("/pair", status_code=204, response_class=Response)

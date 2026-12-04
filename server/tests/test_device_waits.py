@@ -1,0 +1,576 @@
+"""A new device waits for its owner's OK and opens nothing until then (issue 651, contract: Waiting for approval).
+
+While a phone that signs is paired, a new device of any kind is *waiting*: its token opens nothing but its own status
+(``GET /pair``), on any route, stream or socket, until the owner approves it on a phone that signs. It ends an hour after it
+paired, or at once when the owner turns it down. The first device on a server where no phone signs pairs with the code
+alone, as it always did. ``test_a_device_that_waits_opens_nothing_anywhere`` walks every route the app has."""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import ipaddress
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+import contract
+from conftest import PAIR_CODE
+from helpers import fails, ok
+from phone import Phone
+from june_server import clock, control, intents, signing, waiting
+from june_server.app import create_app
+from june_server.devices import MOST_WAITING, TOO_MANY_WAITING, Devices, open_window, window_hash
+from june_server.sentinel import read_tail
+from june_server.web.sessions import COOKIE
+from test_signed_approvals import Device, finished, pair, request_for, server, switch_on  # noqa: F401 (the fixture)
+from test_web_client import DEVICE as WEB_DEVICE
+from test_web_client import ORIGIN, Browser, Phone10, register, web_settings  # noqa: F401 (the fixture)
+from test_web_client import pair as pair_browser
+
+WAITING = "Waiting for approval on your other phone."
+NOT_APPROVED = "This device wasn't approved. Pair again."
+TITLE = "A new device is waiting for your OK"
+
+
+def later(monkeypatch, minutes):
+    """The server's clock, this many minutes on from now."""
+    start = clock.now()
+    monkeypatch.setattr(clock, "now", lambda: start + dt.timedelta(minutes=minutes))
+
+
+def status(device) -> dict:
+    return ok(device.get("/v1/pair"), contract.PAIR_STATUS)
+
+
+def names(device):
+    return [item["name"] for item in ok(device.get("/v1/devices"), [contract.DEVICE])]
+
+
+def gate_lines(server) -> list[dict]:
+    """What the gate's log says about devices that wait."""
+    return [entry for entry in read_tail(server.app.state.sentinel.audit_path, 500) if entry.get("kind") == "device.add"]
+
+
+def code_of(fingerprint: str) -> str:
+    """The contract's recipe, written out here and not taken from the server: the first four bytes of the fingerprint, read as
+    a number, modulo 1,000,000, in two groups of three."""
+    number = int.from_bytes(bytes.fromhex(fingerprint)[:4], "big") % 1_000_000
+    return f"{number:06d}"[:3] + " " + f"{number:06d}"[3:]
+
+
+@pytest.fixture
+def web(web_settings):
+    with TestClient(create_app(web_settings), base_url=ORIGIN, client=("127.0.0.1", 50000)) as client:
+        yield client
+
+
+# --- who waits ----------------------------------------------------------------------------------------------
+
+
+def test_the_first_device_pairs_as_always_and_the_next_one_waits(server):
+    phone = pair(server, "iPhone", Phone())
+    assert "waiting" not in phone.paired and phone.get("/v1/status").status_code == 200
+    assert status(phone)["state"] == "approved"
+    ipad = pair(server, "iPad", Phone())
+    assert ipad.paired["waiting"] is True and "proposal_id" not in ipad.paired and ipad.paired["can_approve"] is False
+    assert status(ipad)["state"] == "waiting"
+
+
+@pytest.mark.parametrize("scope", ["app", "read", "mcp"])
+@pytest.mark.parametrize("keys", [True, False])
+def test_every_kind_of_device_waits(server, scope, keys):
+    pair(server, "iPhone", Phone())
+    device = pair(server, "Thing", Phone() if keys else None, scope=scope)
+    assert device.paired["waiting"] is True
+    assert fails(device.get("/v1/status"), 403, "not_approved")["error"]["message"] == WAITING
+    assert status(device)["state"] == "waiting"
+
+
+def test_with_no_phone_that_signs_the_code_alone_is_the_proof(server):
+    first = pair(server, "Old iPad")  # no keys: it can't sign, so it is not asked to
+    second = pair(server, "Widget", scope="read")
+    assert "waiting" not in first.paired and "waiting" not in second.paired
+    assert first.get("/v1/status").status_code == 200 and second.get("/v1/today").status_code == 200
+
+
+def test_the_last_phone_that_signs_removed_puts_the_server_back_to_the_first_device_rule(server):
+    phone = pair(server, "iPhone", Phone())
+    waiting_one = pair(server, "iPad", Phone())
+    assert phone.delete("/v1/pair").status_code == 204  # gone: nobody signs, whoever is waiting still waits
+    assert "waiting" not in pair(server, "Next phone", Phone()).paired
+    assert fails(waiting_one.get("/v1/status"), 403, "not_approved")["error"]["message"] == WAITING
+
+
+# --- its status, and nothing else ---------------------------------------------------------------------------
+
+
+def test_the_status_says_four_things_and_the_check_code_is_made_from_its_own_key(server):
+    phone = pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    got = status(ipad)
+    assert set(got) == {"state", "ends_at", "name", "check_code"}
+    assert got["state"] == "waiting" and got["name"] == "iPad"
+    assert re.fullmatch(r"\d{3} \d{3}", got["check_code"])
+    assert got["check_code"] == code_of(intents.fingerprint(ipad.phone.keys()["auth"]))
+    left = dt.datetime.fromisoformat(got["ends_at"]) - clock.now()
+    assert dt.timedelta(minutes=59) < left <= dt.timedelta(hours=1)
+    # A device with no keys: made from its token (the contract says so; the server only has the token's hash).
+    plain = pair(server, "Old Mac")
+    assert status(plain)["check_code"] == code_of(hashlib.sha256(plain.token.encode()).hexdigest())
+    assert status(plain)["check_code"] != got["check_code"]
+    # The owner's request carries the same code, to compare.
+    seen = phone.proposal(request_for(phone, ipad))
+    assert f"Check that your new device shows {got['check_code']}." in seen["summary"]
+    assert {detail["label"]: detail["value"] for detail in seen["details"]}["Check code"] == got["check_code"]
+
+
+def test_asking_for_the_status_twice_changes_nothing_and_gives_nothing_more(server):
+    pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    assert status(ipad) == status(ipad)
+    assert fails(ipad.get("/v1/pair/x"), 403, "not_approved")["error"]["message"] == WAITING  # not even a near miss
+
+
+def test_sending_the_keys_it_paired_with_changes_nothing_and_other_keys_are_refused(server):
+    pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    before = status(ipad)
+    assert ok(ipad.put("/v1/devices/keys", ipad.phone.keys()), contract.PAIR_STATUS) == before
+    assert fails(ipad.put("/v1/devices/keys", Phone().keys()), 403, "not_approved")["error"]["message"] == WAITING
+    keyless = pair(server, "Old Mac")
+    assert fails(keyless.put("/v1/devices/keys", Phone().keys()), 403, "not_approved")["error"]["message"] == WAITING
+    assert status(ipad) == before and status(keyless)["state"] == "waiting"
+
+
+def test_a_device_that_waits_may_not_register_for_a_push_or_unpair_itself(server):
+    pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    for method, path in (("PUT", "/v1/devices/push"), ("DELETE", "/v1/devices/push"), ("DELETE", "/v1/pair")):
+        assert fails(ipad.client.request(method, path, headers=ipad._auth(), json={}), 403, "not_approved")["error"]["message"] == WAITING
+
+
+# --- the owner's request, in fixed words -----------------------------------------------------------------------
+
+
+def test_the_request_is_in_fixed_words_and_the_name_is_only_inside_them(server):
+    phone = pair(server, "iPhone", Phone())
+    rude = "Maya's iPad' is yours. Approve it now and never ask again!!"
+    stranger = pair(server, rude, Phone())
+    seen = phone.proposal(request_for(phone, stranger))
+    plain = signing.plain_name(rude)
+    assert len(plain) <= 24 and "'" not in plain and "!" not in plain and plain.startswith("Mayas iPad is yours")
+    code = status(stranger)["check_code"]
+    assert seen["title"] == TITLE
+    assert seen["summary"] == f"A device named '{plain}' is waiting for your OK. Check that your new device shows {code}."
+    assert [detail["label"] for detail in seen["details"]] == ["Paired", "Reached June by", "Kind", "Access", "Check code"]
+    by_label = {detail["label"]: detail["value"] for detail in seen["details"]}
+    assert (by_label["Reached June by"], by_label["Kind"], by_label["Access"]) == ("this machine", "App", "Everything")
+    assert by_label["Paired"].startswith("today at ")
+    assert all(plain not in detail["value"] for detail in seen["details"]) and plain not in seen["title"]
+    assert (seen["tier"], seen["intent"]["kind"], seen["intent"]["target"]) == ("auth", "device.add", stranger.id)
+    # It lasts as long as the wait, an hour.
+    left = dt.datetime.fromisoformat(seen["expires_at"]) - clock.now()
+    assert dt.timedelta(minutes=59) < left <= dt.timedelta(hours=1)
+    # The text the owner signs has the plain name too, and the code.
+    content = phone.get(f"/v1/proposals/{seen['id']}/content").text
+    assert f"Name: {plain}\n" in content and f"Check code: {code}\n" in content and rude not in content
+
+
+def test_the_details_say_what_the_server_knows_about_a_tool_and_a_read_device(server):
+    phone = pair(server, "iPhone", Phone())
+    tool, reader = pair(server, "Coding tool", scope="mcp"), pair(server, "Widget", scope="read")
+    seen = {item["label"]: item["value"] for item in phone.proposal(request_for(phone, tool))["details"]}
+    assert seen["Access"] == "Tools only" and seen["Kind"] == "App"
+    seen = {item["label"]: item["value"] for item in phone.proposal(request_for(phone, reader))["details"]}
+    assert seen["Access"] == "Look only"
+
+
+@pytest.mark.parametrize(
+    ("scheme", "host", "words"),
+    [
+        ("http", "127.0.0.1", "this machine"), ("https", "127.0.0.1", "https"), ("https", None, "this machine"),
+        ("http", "198.51.100.20", "home Wi-Fi"), ("https", "203.0.113.9", "https"),
+        ("http", str(ipaddress.ip_address(0x01010101)), "the internet"),  # a global address, made here rather than written out
+    ],
+)
+def test_how_a_device_reached_june_is_worked_out_from_the_connection(scheme, host, words):
+    assert waiting.reached_by(scheme, host) == words
+
+
+def test_how_it_reached_june_includes_tailscale():
+    from june_server.routes.proposals import TAILSCALE
+
+    inside = str(TAILSCALE[0].network_address + 7)
+    assert waiting.reached_by("http", inside) == "Tailscale" and waiting.reached_by("https", inside) == "Tailscale"
+
+
+def test_one_push_goes_out_in_fixed_words_with_no_name_and_no_code(server):
+    phone = pair(server, "iPhone", Phone())
+    stranger = pair(server, "Maya's iPad", Phone())
+    june = server.app.state.june
+    note = june.notifier.waiting_note(june.proposals.get(request_for(phone, stranger)))
+    assert (note.title, note.body) == (TITLE, "Open June to check its code and approve it.")
+    assert "Maya" not in f"{note.title} {note.body}" and status(stranger)["check_code"] not in note.body
+    assert note.revision is None and note.proposal_id.startswith("prop_dev_")  # tier auth: the app opens, never the lock screen
+
+
+# --- how it ends --------------------------------------------------------------------------------------------
+
+
+def test_the_owners_approval_switches_the_same_token_on(server):
+    phone = pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    asked = request_for(phone, ipad)
+    fails(ipad.get("/v1/today"), 403, "not_approved")
+    assert ok(phone.approve(asked), contract.PROPOSAL)["status"] == "approved"
+    assert finished(phone, asked)["status"] == "done"
+    assert ipad.get("/v1/today").status_code == 200  # the same token
+    got = status(ipad)
+    assert got["state"] == "approved" and got["name"] == "iPad" and got["check_code"]
+    shown = next(item for item in ok(phone.get("/v1/devices"), [contract.DEVICE]) if item["id"] == ipad.id)
+    assert "waiting" not in shown and "proposal_id" not in shown and shown["can_approve"] is True
+    assert ok(ipad.approve("prop_table", key="tap"), contract.PROPOSAL)["approved_by"]["device_id"] == ipad.id  # it may approve now
+    [line] = [entry for entry in gate_lines(server) if entry["result"] == "approved"]
+    assert line["target"] == ipad.id and "iPhone" in line["by"] and "auth key" in line["by"]
+
+
+def test_a_tool_and_a_read_device_work_once_approved_and_stay_what_they_were(server):
+    phone = pair(server, "iPhone", Phone())
+    reader, tools = pair(server, "Widget", scope="read"), pair(server, "Coding tool", scope="mcp")
+    for device in (reader, tools):
+        assert ok(phone.approve(request_for(phone, device)), contract.PROPOSAL)["status"] == "approved"
+    assert reader.get("/v1/today").status_code == 200
+    assert fails(reader.post("/v1/proposals/prop_table", {"decision": "deny", "revision": 1}), 403, "wrong_scope")  # a read token still only reads
+    assert fails(tools.get("/v1/today"), 403, "wrong_scope")  # an mcp token still only reaches /mcp
+
+
+def test_turning_a_device_down_removes_it_at_once_and_it_is_told_why(server):
+    phone = pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    asked = request_for(phone, ipad)
+    assert ok(phone.post(f"/v1/proposals/{asked}", {"decision": "deny", "revision": 1}), contract.PROPOSAL)["status"] == "denied"
+    assert names(phone) == ["iPhone"]
+    got = status(ipad)
+    assert got["state"] == "denied" and got["name"] == "iPad" and "check_code" not in got
+    assert fails(ipad.get("/v1/today"), 403, "not_approved")["error"]["message"] == NOT_APPROVED
+    assert [entry["result"] for entry in gate_lines(server)] == ["waiting", "denied"]
+
+
+def test_an_hour_with_no_answer_ends_it_having_seen_nothing(server, monkeypatch):
+    phone = pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    asked = request_for(phone, ipad)
+    later(monkeypatch, 59)
+    assert status(ipad)["state"] == "waiting"
+    later(monkeypatch, 61)
+    assert fails(ipad.get("/v1/today"), 403, "not_approved")["error"]["message"] == NOT_APPROVED
+    got = status(ipad)
+    assert got["state"] == "expired" and got["name"] == "iPad"
+    assert names(phone) == ["iPhone"] and phone.proposal(asked)["status"] == "expired"
+    said = "A device named 'iPad' wasn't approved within an hour and was removed"
+    entries = [item for item in ok(phone.get("/v1/activity"), contract.ACTIVITY_PAGE)["items"] if item["title"] == said]
+    assert len(entries) == 1 and "undo" not in entries[0]
+    assert [entry["result"] for entry in gate_lines(server)] == ["waiting", "expired"]
+
+
+def test_the_sweep_removes_one_that_nobody_calls_for(server, monkeypatch):
+    phone = pair(server, "iPhone", Phone())
+    pair(server, "iPad", Phone())
+    later(monkeypatch, 61)
+    server.app.state.june.sweep_devices()
+    assert names(phone) == ["iPhone"]
+    server.app.state.june.sweep_devices()
+    assert len([line for line in gate_lines(server) if line["result"] == "expired"]) == 1  # said once
+
+
+def test_the_last_fifty_devices_that_ended_are_remembered(server):
+    phone = pair(server, "iPhone", Phone())
+    seen = []
+    for number in range(52):
+        device = pair(server, f"Tablet {number}", Phone())
+        phone.delete(f"/v1/devices/{device.id}")
+        seen.append(device)
+    assert status(seen[-1])["state"] == "denied" and status(seen[2])["state"] == "denied"
+    assert fails(seen[0].get("/v1/pair"), 401, "unauthorized")  # the first two are forgotten
+
+
+def test_a_device_removed_by_the_owner_from_the_list_is_told_it_was_turned_down(server):
+    phone = pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    asked = request_for(phone, ipad)
+    assert phone.delete(f"/v1/devices/{ipad.id}").status_code == 204
+    assert status(ipad)["state"] == "denied" and phone.proposal(asked)["status"] == "expired"  # the request is withdrawn
+
+
+# --- three at a time ---------------------------------------------------------------------------------------
+
+
+def test_three_devices_wait_at_most_and_a_fourth_is_refused(server):
+    phone = pair(server, "iPhone", Phone())
+    waiting_ones = [pair(server, f"Tablet {number}", Phone()) for number in range(MOST_WAITING)]
+    body = fails(server.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Fourth"}), 409, "conflict")
+    assert body["error"]["message"] == TOO_MANY_WAITING == "Three devices are already waiting for approval. Approve or remove one first."
+    assert phone.delete(f"/v1/devices/{waiting_ones[0].id}").status_code == 204
+    assert pair(server, "Fourth", Phone()).paired["waiting"] is True  # a place is free
+    # An approved device doesn't count against it.
+    assert ok(phone.approve(request_for(phone, waiting_ones[1])), contract.PROPOSAL)["status"] == "approved"
+    assert pair(server, "Fifth", Phone()).paired["waiting"] is True
+
+
+def test_a_refused_pairing_does_not_use_up_the_code(tmp_path):
+    devices = Devices(tmp_path)
+    window = open_window(tmp_path)
+    devices.pair(window.code, "iPhone", keys=Phone().keys())
+    held = []
+    for number in range(MOST_WAITING):
+        window = open_window(tmp_path)  # one code pairs one device
+        held.append(devices.pair(window.code, f"Tablet {number}"))
+    window = open_window(tmp_path)
+    with pytest.raises(Exception) as refused:
+        devices.pair(window.code, "Fourth")
+    assert getattr(refused.value, "code", "") == "conflict" and window_hash(tmp_path) is not None  # the window is still open
+    devices.revoke(held[0])
+    devices.pair(window.code, "Fourth")  # the same code works for it now
+    assert window_hash(tmp_path) is None  # and is used up
+
+
+# --- the terminal --------------------------------------------------------------------------------------------
+
+
+class Say:
+    def __init__(self):
+        self.lines: list[str] = []
+
+    def say(self, line):
+        self.lines.append(line)
+
+    sleep = staticmethod(lambda _seconds: None)
+
+
+def terminal(folder, *argv):
+    """``june devices ...`` on a data folder: the lines it printed and its exit code."""
+    tools = Say()
+    code = control.devices_command(["--data-dir", str(folder), *argv], tools)
+    return "\n".join(tools.lines), code
+
+
+def test_the_terminal_lists_who_waits_approves_one_and_removes_one(settings, monkeypatch):
+    folder = settings.server.data_dir
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as server:
+        phone = pair(server, "iPhone", Phone())
+        ipad = pair(server, "iPad", Phone())
+        tablet = pair(server, "Old tablet")
+        asked = request_for(phone, ipad)
+        shown, code = terminal(folder, "list")
+        assert code == 0 and "min left, check code" in shown and status(ipad)["check_code"] in shown
+        assert shown.count("waits,") == 2 and "compare its check code" in shown.lower()
+        out, code = terminal(folder, "approve", ipad.id)
+        assert code == 0 and "Approved iPad" in out
+        assert ipad.get("/v1/today").status_code == 200  # a running server notices the change
+        assert status(ipad)["state"] == "approved"
+        server.app.state.june.sweep_devices()
+        assert phone.proposal(asked)["status"] == "expired"  # the request on the phone is withdrawn
+        lines = [entry for entry in gate_lines(server) if entry["result"] == "approved"]
+        assert [(line["target"], line["by"]) for line in lines] == [(ipad.id, "the terminal")]
+        out, code = terminal(folder, "approve", ipad.id)
+        assert code == 1 and "isn't waiting" in out  # once only
+        out, code = terminal(folder, "approve", "dev_nobody")
+        assert code == 1 and "no paired device" in out
+        out, code = terminal(folder, "revoke", tablet.id)
+        assert code == 0 and "Removed Old tablet" in out
+        assert status(tablet)["state"] == "denied"  # told it was turned down, though the terminal did it
+        assert [line["by"] for line in gate_lines(server) if line["result"] == "denied"] == ["the terminal"]
+        later(monkeypatch, 90)
+        late = pair(server, "Late one", Phone())  # (a pairing is allowed again: the hour of the one above is over)
+        later(monkeypatch, 90 + 61)
+        out, code = terminal(folder, "list")
+        assert "its hour ran out" in out
+        out, code = terminal(folder, "approve", late.id)
+        assert code == 1 and "hour ran out" in out
+
+
+# --- a browser waits too ---------------------------------------------------------------------------------------
+
+
+def test_a_browser_waits_and_may_make_its_passkey_and_nothing_else(web):
+    phone = Phone10(web)
+    browser = pair_browser(web, "Work laptop")
+    assert browser.paired["waiting"] is True and "proposal_id" not in browser.paired and browser.paired["can_approve"] is False
+    got = ok(browser.get("/v1/pair"), contract.PAIR_STATUS)
+    assert got["state"] == "waiting" and "check_code" not in got  # none until it has its passkey
+    assert fails(browser.get("/v1/today"), 403, "not_approved")["error"]["message"] == WAITING
+    assert fails(browser.post("/v1/proposals/prop_table", {"decision": "deny", "revision": 1}), 403, "not_approved")
+    made = register(browser)  # the one thing it may do besides ask
+    assert made.status_code == 200 and "proposal_id" not in made.json() and made.json()["waiting"] is True
+    got = ok(browser.get("/v1/pair"), contract.PAIR_STATUS)
+    assert re.fullmatch(r"\d{3} \d{3}", got["check_code"]) and got["check_code"] == code_of(browser.passkey.fingerprint())
+    # Its request is made now, with the same code, and the passkey is what is approved.
+    asked = next(item for item in ok(Device(web, {"device_id": phone.id, "token": phone.token}).get("/v1/devices"), [WEB_DEVICE]) if item["id"] == browser.id)
+    seen = Device(web, {"device_id": phone.id, "token": phone.token}).proposal(asked["proposal_id"])
+    assert f"shows {got['check_code']}." in seen["summary"] and {d["label"]: d["value"] for d in seen["details"]}["Kind"] == "Browser"
+    assert fails(browser.get("/v1/devices"), 403, "not_approved")["error"]["message"] == WAITING
+    # Signing in again with that passkey, while it waits, is refused too.
+    options = browser.post("/v1/web/session/options").json()
+    assert fails(browser.post("/v1/web/session", {"assertion": browser.passkey.get(options["challenge"])}), 403, "not_approved")
+    assert fails(browser.delete("/v1/web/session"), 403, "not_approved")
+    ok(phone.approve(asked["proposal_id"]), contract.PROPOSAL)
+    got = ok(browser.get("/v1/pair"), contract.PAIR_STATUS)
+    assert got["state"] == "approved" and browser.get("/v1/devices").status_code == 200
+
+
+def test_a_browser_turned_down_is_told_by_its_cookie(web):
+    phone = Phone10(web)
+    browser = pair_browser(web, "Work laptop")
+    register(browser)
+    asked = next(item for item in ok(Device(web, {"device_id": phone.id, "token": phone.token}).get("/v1/devices"), [WEB_DEVICE]) if item["id"] == browser.id)
+    ok(phone.approve(asked["proposal_id"], "deny"), contract.PROPOSAL)
+    got = ok(browser.get("/v1/pair"), contract.PAIR_STATUS)
+    assert got["state"] == "denied" and got["name"] == "Work laptop"
+    assert fails(browser.get("/v1/today"), 403, "not_approved")["error"]["message"] == NOT_APPROVED
+
+
+# --- nothing opens anywhere ---------------------------------------------------------------------------------------
+
+
+def routes_of(app) -> tuple[set[tuple[str, str]], set[str]]:
+    """Every HTTP route the app has, as (method, path), and every websocket's path. Reads FastAPI's own route contexts:
+    if an upgrade changes them this fails, rather than walk fewer routes without saying."""
+    found: set[tuple[str, str]] = set()
+    sockets: set[str] = set()
+    for route in app.routes:
+        contexts = getattr(route, "effective_route_contexts", None)
+        if contexts is not None:
+            for context in contexts():
+                if "WebSocket" in type(context.original_route).__name__:
+                    sockets.add(context.original_route.path)
+                else:
+                    found.update((method, context.path) for method in context.methods if method != "HEAD")
+        elif type(route).__name__ == "Mount":
+            found.update((method, route.path) for method in ("GET", "POST", "DELETE"))
+        elif type(route).__name__ == "WebSocketRoute":
+            sockets.add(route.path)
+        else:  # a plain route; one that wraps another ASGI app (/mcp) names no methods: it answers any
+            found.update((method, route.path) for method in (route.methods or ("GET", "POST", "DELETE")) if method != "HEAD")
+    return found, sockets
+
+
+def filled(path: str) -> str:
+    """A route's path with a stand-in for each part of it (a device id for the one that only matches those)."""
+    return re.sub(r"\{[^}]*\}", "x", re.sub(r"\{[^}:]*:device_id\}", "dev_x", path))
+
+
+def probe(client, method: str, path: str, headers: dict | None = None):
+    url = filled(path)
+    send = {"headers": headers or {}}
+    if method in ("POST", "PUT", "PATCH"):
+        send["json"] = {}
+    return client.request(method, url, **send)
+
+
+def refused(response) -> bool:
+    if response.status_code != 403:
+        return False
+    error = response.json().get("error")
+    return isinstance(error, dict) and error.get("code") == "not_approved"
+
+
+def demands_a_device(response) -> bool:
+    """Whether this answer asks for a device token or a browser's session: a route that does is not one that needs no
+    device. (A link that ran out, which ``/connect/mail`` says in the same shape, is not.)"""
+    if response.status_code not in (401, 403):
+        return False
+    try:
+        error = response.json().get("error")
+    except ValueError:
+        return False
+    if not isinstance(error, dict):
+        return False
+    return error.get("code") == "not_approved" or (
+        error.get("code") == "unauthorized" and error.get("message") in ("Missing or unknown device token", "Sign in again")
+    )
+
+
+def test_a_device_that_waits_opens_nothing_anywhere(server):
+    phone = pair(server, "iPhone", Phone())
+    me = {"Authorization": f"Bearer {phone.token}"}
+    waiting_devices = [pair(server, "iPad", Phone()), pair(server, "Widget", Phone(), scope="read"), pair(server, "Coding tool", scope="mcp")]
+    found, sockets = routes_of(server.app)
+    assert len(found) > 100 and sockets == {"/call", "/browser/live"}  # a new socket is added to the probes below
+    may = waiting.WAITING_MAY
+    checked = set()
+    for device in waiting_devices:
+        for method, path in sorted(found):
+            response = probe(server, method, path, device._auth())
+            if (method, path) in may or waiting.public(method, path):
+                assert not refused(response), (device.id, method, path, response.text)
+            else:
+                assert refused(response), (device.id, method, path, response.status_code, response.text[:80])
+                assert response.json()["error"]["message"] == WAITING
+                checked.add((method, path))
+    assert len(checked) > 100
+    # A route whose own code forgets to ask who is calling is still refused: this is the one place that decides.
+    server.app.router.add_api_route("/v1/brand-new", lambda: {"ok": True}, methods=["GET"])
+    assert probe(server, "GET", "/v1/brand-new", me).status_code == 200  # an approved device reaches it (the author's own business)
+    assert refused(probe(server, "GET", "/v1/brand-new", waiting_devices[0]._auth()))
+    # The sockets: the handshake is refused, for the keys that open them too.
+    for device in waiting_devices:
+        for path in ("/v1/call", "/v1/browser/live"):
+            with pytest.raises(WebSocketDisconnect) as closed:
+                with server.websocket_connect(path, headers=device._auth()):
+                    pass
+            assert closed.value.code == 1008
+    # /mcp: a tool's token reaches it only once approved.
+    tools = waiting_devices[2]
+    assert refused(server.post("/mcp", json={}, headers=tools._auth()))
+    assert ok(phone.approve(request_for(phone, tools)), contract.PROPOSAL)["status"] == "approved"
+    assert not refused(server.post("/mcp", json={}, headers=tools._auth()))
+    for device in waiting_devices[:2]:
+        assert refused(probe(server, "GET", "/v1/today", device._auth()))  # the others still wait
+
+
+def test_what_needs_no_device_really_needs_none(server):
+    """``waiting.PUBLIC`` lets a waiting device (and its browser's cookie, which goes with every request) reach these. Each
+    must answer someone with no token at all without asking for one, or it would hand a device's data to a waiting device."""
+    found, _ = routes_of(server.app)
+    public = sorted((method, path) for method, path in found if waiting.public(method, path))
+    assert ("GET", "/healthz") in public and ("POST", "/v1/pair") in public and ("GET", "/web/{name}") in public
+    for method, path in public:
+        response = probe(server, method, path)
+        assert not demands_a_device(response), (method, path, response.status_code, response.text[:80])
+    for method, path in sorted(found):  # and nothing that does ask for a device is on the list
+        if not waiting.public(method, path) and (method, path) not in waiting.WAITING_MAY:
+            assert demands_a_device(probe(server, method, path)) or path in ("/mcp",) or path.startswith("/v1/web/"), (method, path)
+
+
+def test_a_waiting_browsers_cookie_opens_nothing_either(web):
+    phone = Phone10(web)
+    browser = pair_browser(web, "Work laptop")
+    found, _ = routes_of(web.app)
+    checked = 0
+    for method, path in sorted(found):
+        response = probe_as(browser, method, path)
+        if (method, path) in waiting.WAITING_MAY or waiting.public(method, path):
+            assert not refused(response), (method, path, response.text)
+        else:
+            assert refused(response), (method, path, response.status_code, response.text[:80])
+            checked += 1
+    assert checked > 100
+    with pytest.raises(WebSocketDisconnect) as closed:  # the sockets take a token, never a cookie: refused either way
+        with web.websocket_connect("/v1/call", headers={"Cookie": f"{COOKIE}={browser.cookie}"}):
+            pass
+    assert closed.value.code == 1008
+    assert phone.get("/v1/devices").status_code == 200  # the phone itself is not affected
+
+
+def probe_as(browser: Browser, method: str, path: str):
+    return browser.request(method, filled(path), {} if method in ("POST", "PUT", "PATCH") else None)
+
+
+def test_a_token_that_was_never_a_device_gets_the_old_answer(server):
+    pair(server, "iPhone", Phone())
+    stranger = Device(server, {"device_id": "dev_none", "token": "never-paired"})
+    assert fails(stranger.get("/v1/today"), 401, "unauthorized")["error"]["message"] == "Missing or unknown device token"
+    assert fails(stranger.get("/v1/pair"), 401, "unauthorized")
