@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 import contract
 from conftest import PAIR_CODE
-from helpers import fails, ok
+from helpers import approve_waiting, fails, ok, set_privacy
 from june_server.app import create_app
 from june_server.config import McpServerSettings, McpSettings, MeetingServiceSettings, PrivacySettings, YouSettings
 from june_server import notes_service
@@ -157,19 +157,22 @@ def test_work_action_items_are_saved_only_when_you_allow_it(june):
     assert not owed_file.exists()
     fails(june.patch("/v1/settings/privacy", json={"spaces": [{"id": "home", "keep_action_items": True}]}), 422, "invalid_request")
     changed = ok(june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": True}]}), contract.PRIVACY)
+    assert changed["spaces"][0]["keep_action_items"] is False and changed["proposal"]["tier"] == "auth"  # keeping more waits for the key
+    approve_waiting(june, changed["proposal"])
+    changed = ok(june.get("/v1/settings/privacy"), contract.PRIVACY)
     assert changed["spaces"][0]["keep_action_items"] is True and changed["spaces"][0]["cloud"] == "never"
     reconnect(june)  # reads the service again
     saved = owed_file.read_text()
     assert "Send Robin the quote" in saved and "Book the venue" in saved
     assert "Update the pricing page" not in saved and "summary" not in saved and "Two plans" not in saved
 
-    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": False}]})
+    set_privacy(june, {"spaces": [{"id": "work", "keep_action_items": False}]})
     reconnect(june)
     assert not owed_file.exists()
 
 
 def test_signing_out_and_forgetting(june):
-    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": True}]})
+    set_privacy(june, {"spaces": [{"id": "work", "keep_action_items": True}]})
     reconnect(june)
     assert june.delete("/v1/sources/svc_notes", params={"forget": "true"}).status_code == 204
     assert not (june.data_dir / "connectors" / "svc_notes.owed.json").exists()
@@ -237,7 +240,7 @@ def test_a_meeting_deleted_in_the_service_is_gone_here(june, monkeypatch):
 
 
 def test_saved_items_outlast_the_window_june_reads(june):
-    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": True}]})
+    set_privacy(june, {"spaces": [{"id": "work", "keep_action_items": True}]})
     owed_file = june.data_dir / "connectors" / "svc_notes.owed.json"
     old = {"m-1": {"title": "Kickoff", "at": "2020-01-06T10:00:00+00:00", "url": None, "owed": [{"text": "Old promise", "due": None, "to": None}]}}
     owed_file.parent.mkdir(parents=True, exist_ok=True)
@@ -459,7 +462,7 @@ def notes_source(client) -> dict:
 
 
 def test_keeping_your_action_items_outlasts_a_restart(june):
-    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": True, "cloud": "ask"}]})
+    set_privacy(june, {"spaces": [{"id": "work", "keep_action_items": True, "cloud": "ask"}]})
     reconnect(june)
     owed_file = june.data_dir / "connectors" / "svc_notes.owed.json"
     assert owed_file.exists()
@@ -520,7 +523,7 @@ def test_a_list_with_only_summaries_still_gets_decisions_and_action_items(june, 
 def test_signing_out_during_a_read_keeps_nothing_of_it(june, monkeypatch):
     from june_server.notes_service import Service
 
-    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": True}]})
+    set_privacy(june, {"spaces": [{"id": "work", "keep_action_items": True}]})
     services = june.app.state.june.services
     listing = Service.read_list
 
@@ -536,12 +539,12 @@ def test_signing_out_during_a_read_keeps_nothing_of_it(june, monkeypatch):
 
 
 def test_not_keeping_action_items_deletes_them_even_when_signed_out(june):
-    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": True}]})
+    set_privacy(june, {"spaces": [{"id": "work", "keep_action_items": True}]})
     reconnect(june)
     owed_file = june.data_dir / "connectors" / "svc_notes.owed.json"
     assert owed_file.exists()
     assert june.delete("/v1/sources/svc_notes").status_code == 204
-    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": False}]})
+    set_privacy(june, {"spaces": [{"id": "work", "keep_action_items": False}]})
     assert not owed_file.exists()
 
 

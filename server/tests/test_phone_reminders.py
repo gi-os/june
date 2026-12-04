@@ -15,7 +15,7 @@ import pytest
 
 import contract
 from conftest import PAIR_CODE
-from helpers import fails, ok, until
+from helpers import fails, ok, set_privacy, until
 from inbox_rig import rig  # noqa: F401 (fixture)
 from june_server import clock
 from june_server.config import GpuSettings
@@ -451,7 +451,7 @@ def test_claude_can_add_but_cant_see_or_tick_off_reminders_kept_home(on_claude):
     on_claude.get("/v1/phone/tasks")
     turn = {"withheld": state.withheld_for(state.cloud_brain())}
     assert use(on_claude, state, "add_to_reminders", turn, items=[{"title": "Milk"}]).startswith("Asked their phone to add 1")
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "reminders"]})
+    set_privacy(on_claude, {"never_send": ["messages", "health", "money", "location", "reminders"]})
     turn = {"withheld": state.withheld_for(state.cloud_brain())}
     said = use(on_claude, state, "complete_reminder", turn, title="prescription")
     assert "Marigold" not in said and "can't see it here" in said and [t["reminder"]["title"] for t in tasks(on_claude)] == ["Milk"]

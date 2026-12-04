@@ -634,6 +634,7 @@ PRIVACY = {
         "keep_action_items": boolean,
         "sources": [prefixed("svc_")],
     }]),
+    "proposal": Opt(PROPOSAL),
 }
 MEETING = {
     "id": ident,
