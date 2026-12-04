@@ -7,11 +7,14 @@ alone, as it always did. ``test_a_device_that_waits_opens_nothing_anywhere`` wal
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import dataclasses
 import datetime as dt
 import hashlib
 import ipaddress
 import re
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
@@ -845,3 +848,74 @@ def test_a_token_that_was_never_a_device_gets_the_old_answer(server):
     stranger = Device(server, {"device_id": "dev_none", "token": "never-paired"})
     assert fails(stranger.get("/v1/today"), 401, "unauthorized")["error"]["message"] == "Missing or unknown device token"
     assert fails(stranger.get("/v1/pair"), 401, "unauthorized")
+
+
+def test_an_outside_app_has_no_code_and_no_token_until_the_owner_approves_its_sign_in(server):
+    """An outside app (the Claude app over MCP) is not paired with a code, so it is never a device that waits: it has nothing at all
+    until the owner approves its sign-in with Face ID, and its request (a ``device.add``) stands in for the wait. Before that there is
+    no code, no token, no device in the list and no way in to ``/mcp``; a no leaves it with nothing; the approval gives exactly what it
+    asked for."""
+    phone = pair(server, "iPhone", Phone())
+    redirect = "https://claude.ai/api/mcp/auth_callback"
+    verifier = "v" * 50
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+
+    def start(name):
+        server.app.state.connect.store.open_registration()  # closed unless the owner opens it
+        app = server.post("/oauth/register", json={
+            "client_name": name, "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"], "token_endpoint_auth_method": "none",
+        }).json()
+        started = server.get("/oauth/authorize", follow_redirects=False, params={
+            "client_id": app["client_id"], "redirect_uri": redirect, "response_type": "code", "state": "s",
+            "code_challenge": challenge, "code_challenge_method": "S256",
+        })
+        assert started.status_code == 302 and started.headers["location"].startswith("/oauth/approve/")
+        return app, started.headers["location"]
+
+    def exchange(app, code):
+        return server.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": app["client_id"], "code": code, "code_verifier": verifier, "redirect_uri": redirect,
+        })
+
+    def request_of(name):
+        return next(item for item in ok(phone.get("/v1/proposals", params={"status": "waiting"}), [contract.PROPOSAL]) if name in item["title"])
+
+    def answer(page):
+        for _ in range(300):
+            seen = server.get(page + "/status").json()
+            if seen["status"] != "waiting":
+                return seen
+            server.portal.call(asyncio.sleep, 0.01)
+        return seen
+
+    def devices():
+        return [item["name"] for item in ok(phone.get("/v1/devices"), [contract.DEVICE])]
+
+    # Asked and not answered: nothing is issued, whatever the app tries.
+    app, page = start("Claude")
+    asked = request_of("Claude")
+    assert (asked["intent"]["kind"], asked["tier"]) == ("device.add", "auth")
+    assert server.get(page + "/status").json() == {"status": "waiting", "redirect": None}
+    for code in ("made-up-code", asked["id"], app["client_id"]):
+        refusal = exchange(app, code)
+        assert refusal.status_code in (400, 401) and "access_token" not in refusal.text and "refresh_token" not in refusal.text
+    assert server.post("/mcp", json={}, headers={"Authorization": "Bearer made-up"}).status_code == 401
+    assert devices() == ["iPhone"]
+    # A no leaves it with nothing, and nothing it got works.
+    assert phone.post(f"/v1/proposals/{asked['id']}", {"decision": "deny", "revision": asked["revision"]}).status_code == 200
+    seen = answer(page)
+    assert seen["status"] == "denied" and "code=" not in (seen["redirect"] or "")
+    assert exchange(app, "made-up-code").status_code in (400, 401) and devices() == ["iPhone"]
+    # A yes, signed with Face ID, gives it a code and then its tokens; only then does it have a way in.
+    other, page = start("Notes tool")
+    asked = request_of("Notes tool")
+    assert phone.proposal(asked["id"])["status"] == "waiting" and devices() == ["iPhone"]
+    assert ok(phone.approve(asked["id"]), contract.PROPOSAL)["approved_by"]["signed_with"] == "auth"
+    seen = answer(page)
+    assert seen["status"] == "approved"
+    code = parse_qs(urlparse(seen["redirect"]).query)["code"][0]
+    issued = exchange(other, code)
+    assert issued.status_code == 200 and issued.json()["access_token"]
+    assert server.post("/mcp", json={}, headers={"Authorization": f"Bearer {issued.json()['access_token']}"}).status_code != 401
+    assert exchange(other, code).status_code in (400, 401)  # a code buys one set of tokens
