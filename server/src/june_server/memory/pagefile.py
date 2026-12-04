@@ -161,13 +161,46 @@ def _date(text: str, line: int) -> dt.date:
 # --- writing ----------------------------------------------------------------
 
 
+def _one_line(what: str, text: str) -> None:
+    if not text.strip() or text != text.strip() or "\n" in text or "\r" in text:
+        raise PageFormatError(f"{what} must be one line of text with no space at either end")
+
+
+def check_fact(fact: Fact) -> None:
+    """Raise PageFormatError if the fact would not survive being written and read. ``check`` asks it of each fact of a
+    page, and anything that adds several facts at once asks it of each before the page is written, so one odd fact
+    stops alone."""
+    _one_line("A fact", fact.text)
+    if fact.set_by not in WRITERS:
+        raise PageFormatError("set_by must be june or you")
+    if fact.origin is not None and fact.origin not in ORIGINS:
+        raise PageFormatError(f"A fact's origin must be one of {', '.join(ORIGINS)}")
+    if fact.set_by == "you" and fact.origin != "yours":
+        raise PageFormatError("A fact you set is yours")
+    if fact.categories is not None and (
+        not set(fact.categories) <= set(CATEGORIES) or len(set(fact.categories)) != len(fact.categories)
+    ):
+        raise PageFormatError(f"A fact's categories must be from {', '.join(CATEGORIES)}")
+    if fact.kept and fact.origin is None and fact.set_by != "you":
+        raise PageFormatError("Only a fact with an origin can be marked kept")
+    if fact.source and fact.source.kind not in SOURCE_KINDS:
+        raise PageFormatError(f"Unknown kind of source: {fact.source.kind!r}")
+    tail = " " + fact.text
+    # An origin or tags part is read only from the very end of a line, before the id. Words that end like one are
+    # fine whenever something else is written after them (a source, an image, "(you)", the fact's own origin or
+    # tags), as on pages written before origins existed.
+    last = fact.set_by == "june" and fact.origin is None and fact.source is None and fact.image is None
+    bare = last and fact.categories is None
+    if _YOU.search(tail) or (last and _ORIGIN.search(tail)) or (bare and _TAGS.search(tail)) or _SOURCE.search(tail) or _IMAGE.search(tail) or _FACT_ID.search(tail):
+        raise PageFormatError(f"A fact cannot end in something that reads as its own label: {fact.text!r}")
+    if fact.source:
+        _one_line("A source title", fact.source.title)
+    if fact.image and ("\n" in fact.image.alt or fact.image.alt != fact.image.alt.strip()):
+        raise PageFormatError("An image's description must be one line")
+
+
 def check(page: Page) -> None:
     """Raise PageFormatError if the page would not survive being written and read."""
-
-    def one_line(what: str, text: str) -> None:
-        if not text.strip() or text != text.strip() or "\n" in text or "\r" in text:
-            raise PageFormatError(f"{what} must be one line of text with no space at either end")
-
     if page.kind not in KINDS:
         raise PageFormatError(f"kind must be one of {', '.join(KINDS)}")
     if page.summary_by not in WRITERS:
@@ -179,41 +212,15 @@ def check(page: Page) -> None:
     if page.updated.tzinfo is None:
         raise PageFormatError("updated needs a time zone")
     for name in (page.title, *page.aliases, *page.links):
-        one_line("A title", name)
+        _one_line("A title", name)
         if "[" in name or "]" in name:
             raise PageFormatError(f"A title cannot contain square brackets: {name!r}")
     if page.summary != page.summary.strip() or any(line.startswith("#") for line in page.summary.splitlines()):
         raise PageFormatError("The summary cannot contain headings or start or end with blank space")
     for fact in page.facts:
-        one_line("A fact", fact.text)
-        if fact.set_by not in WRITERS:
-            raise PageFormatError("set_by must be june or you")
-        if fact.origin is not None and fact.origin not in ORIGINS:
-            raise PageFormatError(f"A fact's origin must be one of {', '.join(ORIGINS)}")
-        if fact.set_by == "you" and fact.origin != "yours":
-            raise PageFormatError("A fact you set is yours")
-        if fact.categories is not None and (
-            not set(fact.categories) <= set(CATEGORIES) or len(set(fact.categories)) != len(fact.categories)
-        ):
-            raise PageFormatError(f"A fact's categories must be from {', '.join(CATEGORIES)}")
-        if fact.kept and fact.origin is None and fact.set_by != "you":
-            raise PageFormatError("Only a fact with an origin can be marked kept")
-        if fact.source and fact.source.kind not in SOURCE_KINDS:
-            raise PageFormatError(f"Unknown kind of source: {fact.source.kind!r}")
-        tail = " " + fact.text
-        # An origin or tags part is read only from the very end of a line, before the id. Words that end like one are
-        # fine whenever something else is written after them (a source, an image, "(you)", the fact's own origin or
-        # tags), as on pages written before origins existed.
-        last = fact.set_by == "june" and fact.origin is None and fact.source is None and fact.image is None
-        bare = last and fact.categories is None
-        if _YOU.search(tail) or (last and _ORIGIN.search(tail)) or (bare and _TAGS.search(tail)) or _SOURCE.search(tail) or _IMAGE.search(tail) or _FACT_ID.search(tail):
-            raise PageFormatError(f"A fact cannot end in something that reads as its own label: {fact.text!r}")
-        if fact.source:
-            one_line("A source title", fact.source.title)
-        if fact.image and ("\n" in fact.image.alt or fact.image.alt != fact.image.alt.strip()):
-            raise PageFormatError("An image's description must be one line")
+        check_fact(fact)
     for past in page.history:
-        one_line("A line of history", past.text)
+        _one_line("A line of history", past.text)
         if _REPLACED.search(" " + past.text):
             raise PageFormatError(f"A line of history cannot end in an arrow to a fact: {past.text!r}")
     ids = [fact.id for fact in page.facts]
