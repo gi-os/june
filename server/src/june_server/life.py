@@ -63,7 +63,10 @@ def _when(item: dict) -> dt.datetime | None:
         return None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=dt.timezone.utc)
-    return moment.astimezone(clock.now().tzinfo).replace(microsecond=0)
+    try:
+        return moment.astimezone(clock.now().tzinfo).replace(microsecond=0)
+    except (OverflowError, ValueError):
+        return None  # a date at the edge of what a date can hold, in this zone: it can't be shown, so it is left out, and the rest still shows
 
 
 def _hhmm(moment: dt.datetime) -> str:
