@@ -47,9 +47,15 @@ final class DeskStore {
     var errorMessage: String?
 
     @ObservationIgnored private unowned let app: AppStore
+    /// Which reading of a task's stream is the current one. A reading that finds it is not the current one stops, so two
+    /// of them at once (the page made anew while the first is still running) never add each line twice.
+    @ObservationIgnored private var followTokens: [String: Int] = [:]
     init(app: AppStore) { self.app = app }
 
-    func reset() { tasks = []; agents = []; threads = [:]; deciding = []; errorMessage = nil }
+    func reset() {
+        tasks = []; agents = []; threads = [:]; deciding = []; errorMessage = nil
+        followTokens = followTokens.mapValues { $0 + 1 }   // a reading still running belongs to the old connection
+    }
 
     private func client() throws -> any JuneAPI {
         guard let api = app.api else { throw JuneAPIError.notConfigured }
@@ -93,16 +99,21 @@ final class DeskStore {
         threads[id, default: TaskThread()].status = status
     }
 
-    /// Reads the task's stream from the start (the server replays it) until it ends or the view goes away.
+    /// Reads the task's stream from the start (the server replays it) until it ends, the view goes away, or another
+    /// reading of the same task starts.
     func follow(_ id: String) async {
+        let token = (followTokens[id] ?? 0) + 1
+        followTokens[id] = token
+        func current() -> Bool { followTokens[id] == token && !Task.isCancelled }
         let known = threads[id]?.answers ?? [:]
         threads[id] = TaskThread(answers: known)
         do {
             for try await event in try client().taskEvents(id: id) {
+                guard current() else { return }
                 apply(event, to: id)
             }
         } catch {
-            if error.isCancellation { return }
+            if error.isCancellation || !current() { return }
             threads[id, default: TaskThread()].failure = "Could not load this task."
         }
     }
