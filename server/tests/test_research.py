@@ -724,3 +724,33 @@ def test_it_fails_closed_when_neighbours_only_look_like_a_secret():
     question = f"How do I reset the pairing code? {CLINIC} Does the model 123456 receiver support this?"
     asked = check_question(question, PrivacyStore(1.0))
     assert asked.outcome == "refused" and asked.question == ""
+
+
+def test_a_steer_note_to_a_running_run_is_read_before_its_next_round(tmp_path):
+    state = make_state(tmp_path)
+
+    def steer(call_number):
+        if call_number == 1:
+            state.tasks.get(max(state.tasks._runs)).steer("Please also look for noise levels.")
+
+    brain = Scripted(call("open_page", url=HEAT), "They work well in the cold [1].", on_call=steer)
+    run = research(state, brain, Web(PAGES), "how do heat pumps work in cold climates")
+    assert run.task.status == "done"
+    second = brain.seen[1][0]
+    assert {"role": "user", "content": "Please also look for noise levels."} in second  # the owner's words, read before the next round
+    notes = [data["status"] for name, data in run.events if name == "steer"]
+    assert notes == ["waiting", "read"]
+
+
+def test_stopping_a_research_run_ends_it_failed_and_it_reads_nothing_more(tmp_path):
+    state = make_state(tmp_path)
+
+    def stop(call_number):
+        if call_number == 1:
+            state.stop_task(max(state.tasks._runs))
+
+    brain = Scripted(call("open_page", url=HEAT), call("open_page", url=COLD), "They work [1].", on_call=stop)
+    web = Web(PAGES)
+    run = research(state, brain, web, "how do heat pumps work in cold climates")
+    assert run.task.status == "failed" and steps(run)[-1] == "You stopped this."
+    assert len(web.asked) <= 1  # nothing was read after the stop

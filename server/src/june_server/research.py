@@ -558,6 +558,8 @@ class Research:
             state.check()
             if state.out_of_time():
                 break
+            for note in state.run.read_steers():  # the owner's own words (contract 0.11): read before the next round, they approve nothing
+                messages.append({"role": "user", "content": note})
             cost = prompt_tokens(messages)
             if state.tokens + cost > state.budget.tokens * 0.85:  # the rest is kept for the write-up
                 state.stopped = "Stopped at the token limit, and wrote up what it had."

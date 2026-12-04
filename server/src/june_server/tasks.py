@@ -294,11 +294,26 @@ class TaskStore:
         run.emit("status", {"status": "failed"})
         return True
 
+    def stop_task(self, task_id: str, why: str = "You stopped this.") -> TaskRun:
+        """The owner stops a task before its next step. It ends as failed, with a last step that says so. A task that has
+        already ended is returned as it is."""
+        run = self.get(task_id)
+        if run.task.status in TERMINAL:
+            return run
+        job = self._running.get(task_id)
+        if job is not None and not job.done():
+            job.cancel()
+        run.emit("step", {"summary": why})
+        run.emit("status", {"status": "failed"})
+        return run
+
     def create(self, title: str, agent_id: str, model: str) -> Task:
         """A new task. The scripted agent starts on it right away."""
         run = self._new(title, agent_id, model)
         run.emit("status", {"status": "working"})
-        self._spawn(self._work(run))
+        job = self._spawn(self._work(run))
+        self._running[run.task.id] = job
+        job.add_done_callback(lambda _, task_id=run.task.id: self._running.pop(task_id, None))
         return run.task
 
     def seed(self, model: str) -> None:
@@ -338,7 +353,9 @@ class TaskStore:
     def start(self) -> None:
         """Begin work on seeded tasks. Needs a running event loop."""
         for run in self._to_start:
-            self._spawn(self._work(run, slow=True))
+            job = self._spawn(self._work(run, slow=True))
+            self._running[run.task.id] = job
+            job.add_done_callback(lambda _, task_id=run.task.id: self._running.pop(task_id, None))
         self._to_start.clear()
 
     async def stop(self) -> None:
