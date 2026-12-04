@@ -2957,8 +2957,8 @@ class State:
         proposal = self._browser_proposal(
             title, why or "June wants to do this", details, act, cost=cost, carry_on=not in_task,
             expires_in=BROWSER_HELP_WAIT if in_task else None, intent=(decision.kind, domain_of(url), origin_of(url)),
-            read_outside=decision.tainted,
             pays_from="A card the site already has on file. The total is what the page says." if site_card else None,
+            read_outside=decision.tainted,
         )
         if in_task:
             # Spending goes through the card in chat, with the spending checks; the task waits for it.
