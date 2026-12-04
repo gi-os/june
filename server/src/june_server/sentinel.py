@@ -43,6 +43,7 @@ A command line comes with it: ``python -m june_server.sentinel status|tail|verif
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
@@ -74,6 +75,7 @@ log = logging.getLogger("june.sentinel")
 Verdict = Literal["allow", "ask", "deny"]
 ORDER: dict[str, int] = {"allow": 0, "ask": 1, "deny": 2}
 GENESIS = "0" * 64
+LOG_GONE = "the log file is gone: put it back, or restart June to start a new one"
 HOUR, DAY = 3600, 86400
 MOST_TARGET, MOST_DETAIL, MOST_RESULT = 300, 600, 300
 
@@ -1159,9 +1161,17 @@ class Sentinel:
         self._log_trouble = ""
         return seq
 
+    def _log_gone(self) -> bool:
+        """Whether the log had lines when this server last looked and the file is not there now: someone deleted or moved it.
+        Writing would start a new chain out of sight (``verify`` of the new file would say all is well), so June stops and
+        says so instead. A server that starts with no file has no lines to lose: that is a new log, not a gone one."""
+        return self._head[2] > 0 and not self.audit_path.exists()
+
     def _write(self, entry: dict[str, Any]) -> int:
         if self._audit_error:
             raise AuditError(self._audit_error)
+        if self._log_gone():
+            raise AuditError("the log file is gone") from FileNotFoundError(errno.ENOENT, LOG_GONE)
         entry = {**entry, "ts": self._now().isoformat()}
         try:
             fd = os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
@@ -1213,6 +1223,9 @@ class Sentinel:
         with self._lock:
             if self._audit_error:
                 return self._log_why()
+            if self._log_gone():  # looking must not bring it back empty and quiet
+                self._log_trouble = LOG_GONE
+                return self._log_trouble
             try:
                 os.close(os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
             except OSError as problem:
