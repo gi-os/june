@@ -120,7 +120,10 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     let items = visible
-                    if items.isEmpty, store.chatLoaded, !searching {
+                    if items.isEmpty, store.chatLoadFailed, !store.chatLoaded, !searching {
+                        LoadFailedLine(text: "Could not load messages") { store.reload() }
+                            .padding(.top, 8)
+                    } else if items.isEmpty, store.chatLoaded, !searching {
                         Text("Say hello, or ask about your day.")
                             .serif(22, italic: true, relativeTo: .title3)
                             .foregroundStyle(Color.ink2)
