@@ -151,7 +151,9 @@ def _things(items, keys: tuple[str, ...], when_key: str, plain: str, verdict: Ve
         if when_key == "by":
             entry["by"] = when
             entry["to"] = clean(item.get("to"), 60) if isinstance(item.get("to"), str) else ""
-            if item.get("done") is True:  # a yes or a no, nothing else is taken from it: a done promise makes no card
+            # A yes or a no, nothing else is taken from it: a done promise makes no card. Not from a reading that says the
+            # messages try to give orders: what they say never closes anything.
+            if item.get("done") is True and not (verdict is not None and verdict.instructs):
                 entry["done"] = True
         else:
             if when is None:

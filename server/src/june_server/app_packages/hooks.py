@@ -9,6 +9,12 @@ from ..models import Action, Card
 from .packages import Hooks
 
 
+def _words(text: str) -> str:
+    """A note's words for telling it from another that says the same: case, spacing and a full stop at the end make no
+    difference. A sign or a decimal mark does (-50 and 50, 1,000 and 1.000), unlike in a stream title."""
+    return " ".join(text.casefold().split()).rstrip(".")
+
+
 class StateHooks(Hooks):
     def __init__(self, state) -> None:
         self.state = state
@@ -44,7 +50,7 @@ class StateHooks(Hooks):
         things = [stream.evidence("app", f"{record.install_id}:{item.id}", item.title, " ".join(item.words()), when, outside=True) for item in note.items]
         # Same words, same card: a note that says again what a card on Today says is that card, whatever key the app gave it. An
         # app whose daily note has the date in its key ("water-fern-2026-12-05") would put a new card up each day.
-        same_words = f"{record.install_id}:{note.account}:{stream.normal(text)}"
+        same_words = f"{record.install_id}:{note.account}:{_words(text)}"
         raised = self.state.stream.offer(
             from_="app", id=card_id, title=record.name, body=text, check_text=text, evidence=things, priority=note.priority, subject=f"{record.install_id}:{note.account}:{note.key}", exact_subject=True, identity=same_words, update=True,
             kind_key=f"app:{record.install_id}", actions=actions, tag=record.name, pebble=pebble, checked=None if note.checked else False,
