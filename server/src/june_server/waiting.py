@@ -16,6 +16,8 @@ lists, so a route can't be added without saying which it is.
 from __future__ import annotations
 
 import ipaddress
+import re
+from urllib.parse import urlsplit
 
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
@@ -28,9 +30,9 @@ from .errors import ApiError, error_body
 from .web import access as web
 
 STATUS = ("GET", "/v1/pair")  # a device's own status: the one thing a device that was turned down may still ask
-# A device that waits may also send the keys it paired with (``PUT /devices/keys``: nothing changes), and a browser makes
-# its passkey (``POST /web/passkey``) before its request can be made.
-WAITING_MAY = frozenset({STATUS, ("PUT", "/v1/devices/keys"), ("POST", "/v1/web/passkey/options"), ("POST", "/v1/web/passkey")})
+# A device that waits may also remove itself (``DELETE /pair``: it only takes power away), send the keys it paired with
+# (``PUT /devices/keys``: nothing changes), and a browser makes its passkey (``POST /web/passkey``) before its request can be made.
+WAITING_MAY = frozenset({STATUS, ("DELETE", "/v1/pair"), ("PUT", "/v1/devices/keys"), ("POST", "/v1/web/passkey/options"), ("POST", "/v1/web/passkey")})
 ENDED_MAY = frozenset({STATUS})
 
 # Routes that need no device and answer the same to anyone (``*``: any method). ``PUBLIC_UNDER`` is for a whole folder.
@@ -106,24 +108,69 @@ class Waiting:
             await JSONResponse(error_body(problem.code, problem.message), status_code=problem.status)(scope, receive, send)
 
 
-def reached_by(scheme: str, host: str | None) -> str:
-    """How a device reached June, in words for the owner, from the connection itself: ``this machine``, ``Tailscale``,
-    ``https`` (an address with a certificate: a tunnel or the owner's own domain), ``home Wi-Fi`` (a private address on
-    the local network), or ``the internet`` (an address from outside, over plain http)."""
+PROXY_HEADERS = (
+    "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "forwarded", "x-real-ip", "cf-connecting-ip", "true-client-ip", "via",
+    "tailscale-user-login", "tailscale-funnel-request",
+)  # a proxy in front of June (a tunnel, Tailscale's own) says so in one of these
+NOT_PUBLIC = (".ts.net", ".local", ".lan", ".home", ".internal", ".localhost")  # names that only the owner's own networks answer to
+
+
+def _address(text: str | None):
+    """An IP address from a header or a socket, or None (a name, nothing, or text that isn't one)."""
+    try:
+        found = ipaddress.ip_address((text or "").strip().strip("[]"))
+    except ValueError:
+        return None
+    return found.ipv4_mapped if found.version == 6 and found.ipv4_mapped else found
+
+
+def forwarded_address(headers) -> object | None:
+    """The address a proxy in front of June says the request came from (the first it names), or None."""
+    for name in ("cf-connecting-ip", "true-client-ip", "x-real-ip"):
+        if (found := _address(headers.get(name))) is not None:
+            return found
+    if (found := _address((headers.get("x-forwarded-for") or "").split(",")[0])) is not None:
+        return found
+    standard = re.search(r'for="?\[?([0-9a-fA-F:.]+)', headers.get("forwarded") or "")
+    return _address(standard.group(1)) if standard else None
+
+
+def public_hosts(settings) -> frozenset[str]:
+    """The names of the server's public address, as the owner set them: ``connect_url`` is a tunnel for the Claude app, public by
+    what it is; ``public_url`` is the phone's address, public unless it is a Tailscale name or one of the owner's own networks."""
+    names = set()
+    for url, always in ((settings.server.connect_url, True), (settings.server.public_url, False)):
+        name = (urlsplit(url).hostname or "").lower() if (url or "").strip() else ""
+        if not name:
+            continue
+        own = name == "localhost" or name.endswith(NOT_PUBLIC) or ((address := _address(name)) is not None and not address.is_global)
+        if always or not own:
+            names.add(name)
+    return frozenset(names)
+
+
+def reached_by(scheme: str, client: str | None, headers, public: frozenset[str] | set[str] = frozenset()) -> str:
+    """How a device reached June, in words for the owner, from the connection itself: ``this machine``, ``Tailscale``, ``home
+    Wi-Fi``, ``https`` (an address that isn't public, over https) or ``the internet``. The last is for a request that came in
+    through the server's public address (a tunnel, or a proxy on this machine that forwards an outside address), whatever the
+    scheme, and for one whose way in the server can't tell: the line that tells the owner that anyone, anywhere, may be behind it."""
     from .routes.proposals import TAILSCALE  # late: the routes import this module; the address ranges are kept in one place
 
-    if host is None:
-        return "this machine"  # a local socket
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return "home Wi-Fi"
-    secure = scheme in ("https", "wss")
-    if address.is_loopback and not secure:
-        return "this machine"
+    outside = forwarded_address(headers)
+    name = (headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
+    if (outside is not None and outside.is_global) or name in public or "tailscale-funnel-request" in headers:
+        return "the internet"
+    address = outside if outside is not None else _address(client)
+    proxied = outside is not None or any(header in headers for header in PROXY_HEADERS)
+    if address is None:
+        return "this machine" if client is None and not proxied else "the internet"  # a local socket; else it can't tell
     if any(address in network for network in TAILSCALE):
         return "Tailscale"
-    if secure:
-        return "https"
-    return "the internet" if address.is_global else "home Wi-Fi"
-
+    if address.is_loopback:
+        if not proxied:
+            return "this machine"
+        # A proxy on this machine that names no outside address: Tailscale's own says so, any other we can't read.
+        return "Tailscale" if "tailscale-user-login" in headers or name.endswith(".ts.net") else "the internet"
+    if address.is_global:
+        return "the internet"
+    return "https" if scheme in ("https", "wss") else "home Wi-Fi"

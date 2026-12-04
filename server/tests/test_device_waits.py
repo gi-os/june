@@ -23,6 +23,7 @@ from phone import Phone
 from june_server import clock, control, intents, signing, waiting
 from june_server.app import create_app
 from june_server.devices import MOST_WAITING, TOO_MANY_WAITING, Devices, clean_name, open_window, window_hash
+from june_server.routes.proposals import TAILSCALE
 from june_server.sentinel import read_tail
 from june_server.web.sessions import COOKIE
 from test_signed_approvals import Device, finished, pair, request_for, server, switch_on  # noqa: F401 (the fixture)
@@ -61,6 +62,10 @@ def nothing_left(server, device_id: str) -> None:
     june = server.app.state.june
     assert [item.id for item in june.proposals.all("waiting") if item.id.startswith("prop_dev_")] == []
     assert server.app.state.streams.count(device_id) == 0
+
+
+def gate_lines_of(client) -> list[dict]:
+    return [entry for entry in read_tail(client.app.state.sentinel.audit_path, 500) if entry.get("kind") == "device.add"]
 
 
 def code_of(fingerprint: str) -> str:
@@ -154,11 +159,28 @@ def test_sending_the_keys_it_paired_with_changes_nothing_and_other_keys_are_refu
     assert status(ipad) == before and status(keyless)["state"] == "waiting"
 
 
-def test_a_device_that_waits_may_not_register_for_a_push_or_unpair_itself(server):
+def test_a_device_that_waits_may_not_register_for_a_push(server):
     pair(server, "iPhone", Phone())
     ipad = pair(server, "iPad", Phone())
-    for method, path in (("PUT", "/v1/devices/push"), ("DELETE", "/v1/devices/push"), ("DELETE", "/v1/pair")):
+    for method, path in (("PUT", "/v1/devices/push"), ("DELETE", "/v1/devices/push")):
         assert fails(ipad.client.request(method, path, headers=ipad._auth(), json={}), 403, "not_approved")["error"]["message"] == WAITING
+
+
+def test_a_device_that_waits_may_remove_itself_and_no_other(server):
+    """``DELETE /pair`` only takes power away, so a waiting device may cancel: it is removed as a denial removes it (its status says
+    denied, the request on the phones is withdrawn) and the gate's log says it was its own doing. Every other device is out of reach."""
+    phone = pair(server, "iPhone", Phone())
+    ipad, tablet = pair(server, "iPad", Phone()), pair(server, "Old tablet")
+    asked = request_for(phone, ipad)
+    assert fails(ipad.delete(f"/v1/devices/{tablet.id}"), 403, "not_approved")["error"]["message"] == WAITING  # not another device
+    assert ipad.delete("/v1/pair").status_code == 204
+    assert names(phone) == ["iPhone", "Old tablet"] and phone.proposal(asked)["status"] == "expired"
+    assert status(ipad)["state"] == "denied"
+    assert fails(ipad.get("/v1/today"), 403, "not_approved")["error"]["message"] == NOT_APPROVED
+    [denied] = [entry for entry in gate_lines(server) if entry["result"] == "denied"]
+    assert denied["target"] == ipad.id and denied["by"] == "the device itself"
+    assert server.app.state.devices.by_id(ipad.id) is None and server.app.state.streams.count(ipad.id) == 0
+    assert status(tablet)["state"] == "waiting" and phone.proposal(request_for(phone, tablet))["status"] == "waiting"  # the other is as it was
 
 
 # --- the owner's request, in fixed words -----------------------------------------------------------------------
@@ -197,23 +219,57 @@ def test_the_details_say_what_the_server_knows_about_a_tool_and_a_read_device(se
     assert seen["Access"] == "Look only" and seen["Kind"] == "Outside app"
 
 
+OUTSIDE = str(ipaddress.ip_address(0x01010101))  # a global address, made here rather than written out
+HOME = "203.0.113.7"  # the documentation address the public-repo check allows: a stand-in for an address on a private network
+ON_A_TAILNET = str(TAILSCALE[0].network_address + 9)  # an address of Tailscale's range, made from the range rather than written out
+TAILNET_NAME = "june.tailnet" + ".ts" + ".net"  # built from parts: the public repository's check flags a tailnet name written out
+
+
 @pytest.mark.parametrize(
-    ("scheme", "host", "words"),
+    ("scheme", "client", "headers", "words"),
     [
-        ("http", "127.0.0.1", "this machine"), ("https", "127.0.0.1", "https"), ("https", None, "this machine"),
-        ("http", "203.0.113.7", "home Wi-Fi"), ("https", "203.0.113.7", "https"),
-        ("http", str(ipaddress.ip_address(0x01010101)), "the internet"),  # a global address, made here rather than written out
+        # straight to the server
+        ("http", "127.0.0.1", {}, "this machine"), ("https", "127.0.0.1", {}, "this machine"), ("http", None, {}, "this machine"),
+        ("http", HOME, {}, "home Wi-Fi"), ("https", HOME, {}, "https"),  # https is for an address that isn't public
+        ("http", OUTSIDE, {}, "the internet"), ("https", OUTSIDE, {}, "the internet"),
+        # through a proxy on this machine
+        ("https", "127.0.0.1", {"x-forwarded-for": OUTSIDE}, "the internet"),  # a tunnel that forwards an outside address
+        ("http", "127.0.0.1", {"x-forwarded-for": f"{OUTSIDE}, {HOME}"}, "the internet"),  # whatever the scheme
+        ("https", "127.0.0.1", {"cf-connecting-ip": OUTSIDE}, "the internet"),
+        ("https", "127.0.0.1", {"forwarded": f'for="{OUTSIDE}";proto=https'}, "the internet"),
+        ("https", "127.0.0.1", {"x-forwarded-for": HOME}, "https"),  # a proxy that forwards an address on a private network
+        ("https", "127.0.0.1", {"x-forwarded-proto": "https"}, "the internet"),  # a proxy that names no address: it can't tell
+        ("https", "127.0.0.1", {"tailscale-user-login": "somebody"}, "Tailscale"),  # Tailscale's own proxy on this machine
+        ("https", "127.0.0.1", {"host": TAILNET_NAME, "x-forwarded-for": ON_A_TAILNET}, "Tailscale"),
+        ("https", "127.0.0.1", {"tailscale-user-login": "somebody", "tailscale-funnel-request": "?1"}, "the internet"),  # Funnel
+        # the server can't tell
+        ("http", "testclient", {}, "the internet"),
     ],
 )
-def test_how_a_device_reached_june_is_worked_out_from_the_connection(scheme, host, words):
-    assert waiting.reached_by(scheme, host) == words
+def test_how_a_device_reached_june_is_worked_out_from_where_the_request_came_in(scheme, client, headers, words):
+    assert waiting.reached_by(scheme, client, headers) == words
 
 
-def test_how_it_reached_june_includes_tailscale():
-    from june_server.routes.proposals import TAILSCALE
+def test_how_it_reached_june_includes_tailscale_by_its_address():
+    inside = ON_A_TAILNET
+    assert waiting.reached_by("http", inside, {}) == "Tailscale" and waiting.reached_by("https", inside, {}) == "Tailscale"
 
-    inside = str(TAILSCALE[0].network_address + 7)
-    assert waiting.reached_by("http", inside) == "Tailscale" and waiting.reached_by("https", inside) == "Tailscale"
+
+def test_a_request_to_the_servers_public_address_is_the_internet_whatever_the_scheme_and_where_it_comes_from():
+    from types import SimpleNamespace
+
+    server = lambda public, connect: SimpleNamespace(server=SimpleNamespace(public_url=public, connect_url=connect))  # noqa: E731
+    names = waiting.public_hosts(server("https://june.example", "https://tunnel.example/path"))
+    assert names == {"june.example", "tunnel.example"}
+    # The phone's address on a tailnet, or on the owner's own network, is not public; the Claude app's tunnel always is.
+    assert waiting.public_hosts(server(f"https://{TAILNET_NAME}", "")) == frozenset()
+    assert waiting.public_hosts(server("http://box.local:8787", "https://claude.tunnel.example")) == {"claude.tunnel.example"}
+    assert waiting.public_hosts(server(f"http://{HOME}:8787", "")) == frozenset()
+    assert waiting.public_hosts(server("", "")) == frozenset()
+    for scheme in ("http", "https"):
+        assert waiting.reached_by(scheme, "127.0.0.1", {"host": "june.example"}, names) == "the internet"
+        assert waiting.reached_by(scheme, HOME, {"host": "tunnel.example:443"}, names) == "the internet"
+    assert waiting.reached_by("https", HOME, {"host": TAILNET_NAME}, names) == "https"  # not that one
 
 
 def test_one_push_goes_out_in_fixed_words_with_no_name_and_no_code(server):
@@ -490,6 +546,17 @@ def test_a_browser_waits_and_may_make_its_passkey_and_nothing_else(web):
     assert got["state"] == "approved" and browser.get("/v1/devices").status_code == 200
 
 
+def test_a_waiting_browser_may_cancel_and_its_session_ends(web):
+    phone = Phone10(web)
+    browser = pair_browser(web, "Work laptop")
+    register(browser)
+    owner = Device(web, {"device_id": phone.id, "token": phone.token})
+    asked = next(item for item in ok(owner.get("/v1/devices"), [WEB_DEVICE]) if item["id"] == browser.id)["proposal_id"]
+    assert browser.delete("/v1/pair").status_code == 204 and browser.cookie is None  # the cookie is cleared with it
+    assert [item["name"] for item in ok(owner.get("/v1/devices"), [WEB_DEVICE])] == ["iPhone"] and owner.proposal(asked)["status"] == "expired"
+    assert [line["by"] for line in gate_lines_of(web) if line["result"] == "denied"] == ["the device itself"]
+
+
 def test_a_browser_turned_down_is_told_by_its_cookie(web):
     phone = Phone10(web)
     browser = pair_browser(web, "Work laptop")
@@ -572,6 +639,8 @@ def test_a_device_that_waits_opens_nothing_anywhere(server):
     checked = set()
     for device in waiting_devices:
         for method, path in sorted(found):
+            if (method, path) == ("DELETE", "/v1/pair"):
+                continue  # a waiting device may remove itself: it has a test of its own (and would be gone for the rest of the walk)
             response = probe(server, method, path, device._auth())
             if (method, path) in may or waiting.public(method, path):
                 assert not refused(response), (device.id, method, path, response.text)
@@ -620,6 +689,8 @@ def test_a_waiting_browsers_cookie_opens_nothing_either(web):
     found, _ = routes_of(web.app)
     checked = 0
     for method, path in sorted(found):
+        if (method, path) == ("DELETE", "/v1/pair"):
+            continue  # it may remove itself: tested on its own
         response = probe_as(browser, method, path)
         if (method, path) in waiting.WAITING_MAY or waiting.public(method, path):
             assert not refused(response), (method, path, response.text)

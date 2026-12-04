@@ -35,7 +35,10 @@ def pair(body: PairBody, request: Request, response: Response) -> PairResult:
 
 
 def _reached(request: Request) -> str:
-    return waiting.reached_by(request.url.scheme, request.client.host if request.client else None)
+    return waiting.reached_by(
+        request.url.scheme, request.client.host if request.client else None, request.headers,
+        waiting.public_hosts(request.app.state.settings),
+    )
 
 
 def _pair_browser(body: PairBody, request: Request, response: Response) -> PairResult:
@@ -93,15 +96,23 @@ def _moment(stamp: str):
 @router.delete("/pair", status_code=204, response_class=Response)
 def unpair(request: Request) -> Response:
     """Forget the token that makes this call. It stops working at once. A browser is unpaired the same way: its
-    session and its passkey end at once."""
+    session and its passkey end at once. A device that waits for its owner's OK may do this too, for itself: it is removed as a
+    denial removes it (its status says ``denied``, the request on the owner's phones is withdrawn), and the gate's log says it
+    was its own doing."""
     token = bearer_token(request.headers.get("authorization"))
     done = Response(status_code=204)
-    if token:
-        request.app.state.devices.revoke(token)
+    devices = request.app.state.devices
+    device = devices.record(token) if token else web.web_device(request)
+    if device is not None and device["held"]:
+        devices.revoke_id(device["id"], because="denied", by="the device itself")
+        if not token:
+            web.clear_cookie(done)
         return done
-    device = web.web_device(request)
+    if token:
+        devices.revoke(token)
+        return done
     if device is not None:
-        request.app.state.devices.revoke_id(device["id"])
+        devices.revoke_id(device["id"])
     web.clear_cookie(done)
     return done
 

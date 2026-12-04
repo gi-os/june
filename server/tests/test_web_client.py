@@ -604,9 +604,10 @@ def test_unpairing_ends_the_session_at_once(server):
     server.cookies.clear()
     assert server.delete(f"/v1/devices/{browser.id}", headers=phone.headers()).status_code == 204
     fails(browser.get("/v1/devices"), 401, "unauthorized")
-    # And a browser can unpair itself: the cookie is cleared and stops working. (One that waits can't: it has its status only.)
+    # And a browser can unpair itself, even while it waits for the phone's OK (it only takes power away): the cookie is cleared and stops working.
+    waiting_one = ready(server, "Waiting")
+    assert waiting_one.delete("/v1/pair").status_code == 204 and waiting_one.cookie is None
     other = ready(server, "Other")
-    fails(other.delete("/v1/pair"), 403, "not_approved")
     let_in(phone, other)
     value = other.cookie
     assert other.delete("/v1/pair").status_code == 204 and other.cookie is None
