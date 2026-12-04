@@ -35,7 +35,7 @@ from typing import Any
 
 from .. import clock, intents
 from ..app_models import clean_blocks
-from ..errors import ApiError
+from ..errors import ApiError, not_found
 from ..sentinel import AuditError
 from ..models import Proposal, ProposalDetail
 from ..redact import contains_secret
@@ -43,7 +43,7 @@ from ..taint import scalars
 from .acting import Acting_, links_of
 from .catalog import Catalog, Index
 from .notes import Note, NoteBook, NotesError, check as check_notes
-from .manifest import Manifest, ManifestError, Package, Tool, card, classify, install_id, more_reach, reach, read
+from .manifest import Manifest, ManifestError, Package, PackageFile, Tool, card, classify, files_of, install_id, more_reach, reach, read
 from .runtime import AppRuntime, Limits, RunFailed, definition, pin
 from .store import MODES, AccountRecord, Record, Store, mode_of
 
@@ -164,8 +164,23 @@ class Hooks:
     def uncard(self, card_id: str) -> None:
         """Take a note's card off Today."""
 
+    def keep_again(self, card_id: str) -> None:
+        """A note's card that was kept comes back kept (its app put back), without counting as a new Keep."""
+
     def push(self, kind: str, text: str, record: Record, note: Note | None) -> None:
         """A notification. Pushes wait until quiet hours end (``Packages.push``)."""
+
+
+
+@dataclass(frozen=True)
+class Shown:
+    """The files an install or update card shows (``GET /proposals/{id}/files``): the staged copy that approving it
+    installs, and for an update the installed version's files as they were when the card was made."""
+
+    staged: Path
+    files: tuple[PackageFile, ...]
+    old: Path | None = None
+    old_files: tuple[PackageFile, ...] = ()
 
 
 class Packages:
@@ -178,6 +193,9 @@ class Packages:
         self.proposals = proposals
         self.grants = grants
         self.store = Store(root, now=now)
+        for gone in self.store.clear_leftovers():  # a server that stopped mid-way: staged copies, half-made apps
+            log.info("app packages: removed %s, left by a server that stopped mid-way", gone)
+        self._staged: dict[str, Path] = {}  # proposal id -> the staged copy its card pins, until the card ends
         self.runtime = AppRuntime(
             gate, self.store, backend=backend, ca_folder=root / ".ca", limits=limits, python=python, connect=connect, upstream=upstream,
             pause=self.june_pauses,
@@ -187,6 +205,7 @@ class Packages:
         self._task: asyncio.Task | None = None
         self.hooks = Hooks()
         self.acting = Acting_(self)
+        self._shown: dict[str, Shown] = {}  # proposal id -> the files its card shows, while its staged copy is kept
 
     # --- the catalog, and packages handed in on the command line ---------------------------------------
 
@@ -324,6 +343,7 @@ class Packages:
                     last_sync = loop.time()
                     await self.sync_catalog()
                 await self.take_inbox()
+                self.tidy_staged()
                 for record in self.store.all():
                     self.review_held(record)  # a held tool's card, back after a restart or an expiry
                 await self.run_due()
@@ -486,7 +506,21 @@ class Packages:
             proposal, action=approved, on_deny=denied, on_changed=denied,
             intent=intents.parts("app.install", manifest.id, text, at_least="auth"),
         )
+        self._staged[proposal.id] = staged
+        self._show(proposal.id, Shown(staged, package.files))
         return proposal
+
+    def tidy_staged(self) -> list[str]:
+        """Remove the staged copy of each card that has ended without running (it ran out, or was withdrawn). A denied
+        card and a finished install remove theirs already. Returns the cards whose copy went."""
+        gone = []
+        for proposal_id, staged in list(self._staged.items()):
+            ended = not self.proposals.has(proposal_id) or self.proposals.get(proposal_id).status in ("expired", "denied", "done", "failed")
+            if ended:
+                shutil.rmtree(staged, ignore_errors=True)
+                del self._staged[proposal_id]
+                gone.append(proposal_id)
+        return gone
 
     def _can_run(self, manifest: Manifest) -> None:
         """What this server can't run is refused before any card, for an install and an update alike."""
@@ -511,16 +545,19 @@ class Packages:
         record = Record(
             install_id=install_id(manifest, set(self.store.ids())), package_id=manifest.id, name=manifest.name, version=manifest.version,
             digest=digest, origin=origin, installed_at=now, updated_at=now, reviewed=reviewed,
-            hosts=[host.host for host in manifest.hosts], reach=reach(manifest, self._skill_text(package)),
+            hosts=[host.host for host in manifest.hosts], reach=reach(manifest, self._skill_text(package)), installing=True,
         )  # fmt: skip
 
         async def install() -> Record:
-            self.store.install(package, record)
+            self.store.install(package, record)  # saved with ``installing``: a server cut off now removes it at start
             try:
                 await self._first_runs(record, manifest)
+                done = self.store.get(record.install_id)  # as the first runs left it
+                done.installing = False
+                self.store.save(done)
             except BaseException:
                 await self.runtime.stop(record.install_id)
-                shutil.rmtree(self.store.folder(record.install_id), ignore_errors=True)
+                self.store.discard(record.install_id)  # with any key an account got during the first runs
                 raise
             return record
 
@@ -586,14 +623,15 @@ class Packages:
             raise ApiError(409, "conflict", "An update must have a higher version")
         self._can_run(manifest)
         new_reach = reach(manifest, self._skill_text(package))
-        more = more_reach(record.reach, new_reach)
+        # The name it has now is the one the owner knows: one saved before names were kept in ``reach`` is the record's.
+        more = more_reach({**record.reach, "name": record.reach.get("name") or record.name}, new_reach)
         if origin == "catalog" and record.origin == "catalog" and not more:
             await self._apply_update(record, package, origin, reviewed, new_reach)
             self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", on_her_own=True,
                            undo_args={"version": manifest.version})
             return {"done": "updated"}
         staged = self.store.stage(package)
-        lines = [f"Update {manifest.name} from {record.version} to {manifest.version}", f"Package: {manifest.id}",
+        lines = [f"Update {record.name} from {record.version} to {manifest.version}", f"Package: {manifest.id}",
                  "From the catalog" if origin == "catalog" else "Not from the catalog: an outside app always asks",
                  *(f"New: it would also {item}" for item in more), f"Digest: {package.digest}",
                  *(f"File: {file.path} {file.sha256}" for file in package.files)]  # fmt: skip
@@ -602,12 +640,14 @@ class Packages:
             shutil.rmtree(staged, ignore_errors=True)
             raise ApiError(403, "forbidden", decision.reason or "June may not update apps now")
         proposal = Proposal(
-            id=f"prop_appup_{package.digest[7:19]}", kind="other", title=f"Update {manifest.name} to {manifest.version}"[:120],
+            id=f"prop_appup_{package.digest[7:19]}", kind="other", title=f"Update {record.name} to {manifest.version}"[:120],
             summary=("It would also " + "; ".join(more))[:200] if more else "An outside app: every update asks",
             details=[ProposalDetail(id=f"new_{n}", label="New", value=item[:200], editable=False) for n, item in enumerate(more)],
             revision=1, can_undo=True, status="waiting",
         )  # fmt: skip
         digest, over = package.digest, record.digest
+        installed = self.store.package_dir(install_id)
+        old_files = tuple(files_of(installed)[0])
 
         async def approved() -> tuple[bool, str]:
             from .. import gate as hands
@@ -635,7 +675,70 @@ class Packages:
             proposal, action=approved, on_deny=lambda: shutil.rmtree(staged, ignore_errors=True),
             intent=intents.parts("app.install", install_id, "".join(f"{line}\n" for line in lines), at_least="auth"),
         )
+        self._staged[proposal.id] = staged
+        self._show(proposal.id, Shown(staged, package.files, installed, old_files))
         return {"done": "asked", "proposal": proposal}
+
+    # --- the files a card shows (contract 0.11: GET /proposals/{id}/files) ----------------------------------------
+
+    def _show(self, proposal_id: str, shown: Shown) -> None:
+        """Keep what this card shows, and forget cards whose staged copy is gone (approved, denied or ended)."""
+        for gone in [key for key, kept in self._shown.items() if not kept.staged.is_dir()]:
+            del self._shown[gone]
+        self._shown[proposal_id] = shown
+
+    def _shown_for(self, proposal_id: str) -> Shown:
+        shown = self._shown.get(proposal_id)
+        if shown is None:
+            raise not_found("Package files")  # not an install or update card, or one from before a restart
+        if not shown.staged.is_dir():
+            del self._shown[proposal_id]
+            raise ApiError(404, "not_found", "This card has ended, so its files aren't kept")
+        return shown
+
+    def files(self, proposal_id: str) -> list[dict]:
+        """The contract's ``[PackageFile]`` for an install or update card. For an update, ``change`` marks each file
+        that is ``added``, ``changed`` (its bytes or its mode) or ``removed``; a file left as it was has none."""
+        shown = self._shown_for(proposal_id)
+
+        def entry(file: PackageFile) -> dict:
+            return {"path": file.path, "size": file.size, "sha256": file.sha256, "text": file.text}
+
+        if shown.old is None:
+            return [entry(file) for file in shown.files]
+        old = {file.path: file for file in shown.old_files}
+        new = {file.path: file for file in shown.files}
+        found = []
+        for path in sorted(old.keys() | new.keys(), key=lambda name: name.encode("utf-8")):
+            if path not in new:
+                found.append(entry(old[path]) | {"change": "removed"})
+            elif path not in old:
+                found.append(entry(new[path]) | {"change": "added"})
+            elif (old[path].sha256, old[path].mode) != (new[path].sha256, new[path].mode):
+                found.append(entry(new[path]) | {"change": "changed"})
+            else:
+                found.append(entry(new[path]))
+        return found
+
+    def file(self, proposal_id: str, path: str, *, old: bool = False) -> bytes:
+        """One file a card lists, as it is in the copy the card pins (``old``: as the installed version had it). Only a
+        path on the card's own list is read, and only a text file; bytes that no longer match the list are ``409``."""
+        shown = self._shown_for(proposal_id)
+        if old and shown.old is None:
+            raise ApiError(404, "not_found", "This is an install, so no file has an old version")
+        listed = {file.path: file for file in (shown.old_files if old else shown.files)}.get(path)
+        if listed is None:
+            raise not_found("File")
+        if not listed.text:
+            raise ApiError(404, "not_found", "This file isn't text, so it isn't shown")
+        folder = shown.old if old else shown.staged
+        try:
+            data = (folder / listed.path).read_bytes()
+        except OSError:
+            data = b""
+        if hashlib.sha256(data).hexdigest() != listed.sha256:
+            raise ApiError(409, "conflict", "The app changed since this card was made" if old else "This file isn't the one the card showed")
+        return data
 
     async def _apply_update(self, record: Record, package: Package, origin: str, reviewed: str, new_reach: dict) -> None:
         manifest = package.manifest
@@ -727,7 +830,8 @@ class Packages:
 
     def can_put_back(self, install_id: str, aside: str) -> bool:
         folder = self.store.root / ".removed" / aside
-        return aside.startswith(f"{install_id}.") and "/" not in aside and folder.is_dir() and not self.store.taken(folder)
+        return (aside.startswith(f"{install_id}.") and "/" not in aside and folder.is_dir() and not self.store.taken(folder)
+                and not self.store.never_installed(folder))  # fmt: skip
 
     async def take_back_update(self, install_id: str, version: str) -> Record:
         """What June Did's Roll back: the version before ``version``, while the app is still on it. Its tools room
@@ -754,10 +858,40 @@ class Packages:
             raise ApiError(409, "conflict", "This can't be put back any more")  # gone after 7 days
         if self.store.taken(folder):
             raise ApiError(409, "conflict", "It's installed again")
+        if self.store.never_installed(folder):
+            raise ApiError(409, "conflict", "It was removed before it finished installing, so it can't be put back")
         try:
-            return self.store.put_back(folder)
+            record = self.store.put_back(folder)
         except FileExistsError:
             raise ApiError(409, "conflict", "It's installed again") from None
+        self._card_again(record)
+        return record
+
+    def _card_again(self, record: Record) -> None:
+        """After Put back: the note cards the app had on Today when it was removed come back, a kept one kept. The cards
+        that asked to use its tools don't: those proposals ended with the remove, and June asks again if it still needs to."""
+        book, now = self.notebook(record.install_id), self._now()
+        for note in book.all(now):
+            if note.card_id and note.status in ("new", "shown", "kept") and note.priority != "low":
+                with contextlib.suppress(Exception):  # the app is back either way; a card that won't come is only a card
+                    self.hooks.card(record, note.text, note)
+                    if note.status == "kept":
+                        self.hooks.keep_again(note.card_id)
+
+    def _cards_of(self, install_id: str) -> list[str]:
+        """The cards an app has on Today: each note's, and the one that says its links paused."""
+        with contextlib.suppress(Exception):
+            book, now = self.notebook(install_id), self._now()
+            return [note.card_id for note in book.all(now) if note.card_id] + [f"card_{install_id}_links"]
+        return [f"card_{install_id}_links"]
+
+    def _let_go(self, install_id: str) -> None:
+        """Withdraw what still waits to act on a removed app: a call of its tools, a link, an update, a mode change.
+        Their cards leave Today with them, and none of them can run."""
+        for proposal in self.proposals.all("waiting"):
+            target = proposal.intent.target if proposal.intent is not None else ""
+            if target == install_id or (target.startswith(install_id) and target[len(install_id) : len(install_id) + 1] in ("/", ":", "@")):
+                self.proposals.expire(proposal.id)
 
     # --- remove ---------------------------------------------------------------------------------------
 
@@ -770,6 +904,7 @@ class Packages:
         if decision.denied:
             raise ApiError(403, "forbidden", decision.reason or "June may not remove apps now")
         holder: dict = {}
+        cards = self._cards_of(install_id)  # read before its notes are put aside
 
         async def go() -> None:
             await self.runtime.stop(install_id)
@@ -783,6 +918,9 @@ class Packages:
             for grant in self.grants.active():
                 if grant.target.startswith(f"{install_id}/"):
                     self.grants.revoke(grant.id, by="app removed")
+        for card_id in cards:  # its note cards leave Today, a kept one too (Put back brings them again)
+            self.hooks.uncard(card_id)
+        self._let_go(install_id)
         until = (self._now() + dt.timedelta(days=7)).isoformat()
         return self.store.did("removed", f"Removed {record.name}", install_id=install_id, undo="Put back", until=until,
                               undo_args={"aside": holder["aside"].name})

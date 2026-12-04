@@ -45,11 +45,12 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from pydantic import Field, field_validator
 
-from . import clock, gate as hands
+from . import clock, gate as hands, signing
 from .config import PrivateFileError, Settings, private_text, under_data_dir
 from .errors import ApiError
 from .models import Body, Model
 from .saving import Saver
+from .memory.personal import stays_personal
 
 log = logging.getLogger("june.push")
 
@@ -58,6 +59,7 @@ GENERIC_TITLE = "June has something for you"
 SET_REMINDER_CARD = "card_reminder_"  # the key prefix of a reminder June set herself (schedule.CARD_PREFIX, which imports this module)
 DESK_PROPOSAL = "prop_apr_"  # the ids of a Desk task's approvals (State._desk_proposal): the model worded them
 COMMAND_PROPOSAL = "prop_cmd_"  # the ids of "Run a command" proposals (see State._run_command)
+DEVICE_PROPOSAL = "prop_dev_"  # the ids of a new device's request (signing.ask_to_let_in): its name is a stranger's text
 
 # Notification categories. The app registers these same ids (see server/docs/notifications.md).
 CATEGORY_APPROVE = "june.needs_you"  # a proposal to approve or deny from the lock screen: Approve, Deny
@@ -756,10 +758,11 @@ class Notifier:
     # --- privacy: nothing that must stay home goes through Apple ---
 
     def blocked(self) -> frozenset[str]:
-        """The privacy categories that never go in a push: never_send, recordings and Money always, and the
-        spaces whose content stays home."""
+        """The privacy categories that never go in a push: never_send, meetings and Money always, and the spaces whose
+        content stays home. Meetings stay out of a push even when they may go to Claude: what the owner's key signs to let
+        them out names Claude, not the push service (issue 763)."""
         privacy = self.state.privacy
-        return frozenset([*privacy.settings.never_send, "recordings", "money", *privacy.kept_spaces()])
+        return frozenset([*privacy.settings.never_send, "meetings", "money", *privacy.kept_spaces()])
 
     def is_private(self, *, categories: tuple[str, ...] = (), text: str = "") -> bool:
         from .brain import SOURCE_CATEGORY
@@ -769,9 +772,11 @@ class Notifier:
         wanted = {SOURCE_CATEGORY.get(kind, kind) for kind in categories}
         return bool(
             wanted & self.blocked()
+            or stays_personal(text)  # a push never carries words that stay personal (#457): only June's generic ones
             or privacy.touches(text)
             or privacy.touches_spaces(text)
             or _TOUCHES["money"].search(text)
+            or _TOUCHES["meetings"].search(text)  # meeting notes or a transcript in words, whatever the list says
         )
 
     def categories_of(self, pages, words: list[str] | None = None) -> set[str]:
@@ -816,6 +821,13 @@ class Notifier:
     def waiting_note(self, proposal) -> Note:
         card = next((card for card in self.state.today.cards.values() if card.proposal_id == proposal.id), None)
         card_id = card.id if card else self.state.life.waiting_card(proposal).id
+        if proposal.id.startswith(DEVICE_PROPOSAL):
+            # A new device waits for the owner's OK: fixed words, never the device's name (a stranger's text) and not its
+            # code. The owner opens the app to compare the code and approve with Face ID (tier auth: never from the lock screen).
+            return Note(
+                kind="needs_you", key=card_id, title=signing.REQUEST_TITLE, body="Open June to check its code and approve it.",
+                card_id=card_id, proposal_id=proposal.id, revision=None, category=CATEGORY_OPEN, expires=proposal.expires_at,
+            )
         suggested = proposal.id in self._suggested
         # A Desk approval is worded by the model, which may have read anything: only the generic words go out. A command's
         # one line is too (it carries no sources to check).

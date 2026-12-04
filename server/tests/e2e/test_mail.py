@@ -65,8 +65,11 @@ def mail_source(device) -> dict:
 
 
 def tool_said(model) -> str:
-    """What the last tool call gave back to the model, in the request it then made."""
-    return "\n".join(str(m["content"]) for m in model.last["messages"] if m["role"] == "tool")
+    """What the last tool call gave back to the model, in the request it then made. Taken from the chat turns' requests (the
+    ones that carry tools), not from the last request of any kind: the mail reader's own asks to the model carry none, and one
+    that lands after a turn, or after ``model.reset()``, must not be taken for it (``model.last`` would be that ask)."""
+    turn = model.turns()[-1]
+    return "\n".join(str(m["content"]) for m in turn["messages"] if m["role"] == "tool")
 
 
 def test_mail_is_read_into_threads_and_found_from_chat(june, phone, model):
@@ -82,7 +85,8 @@ def test_mail_is_read_into_threads_and_found_from_chat(june, phone, model):
 
     model.reset()
     model.script(call("read_message", id=thread), "Saturday, with the tent.")
-    phone.chat("open it")
+    reply = phone.chat("open it")
+    assert reply.error is None and reply.tools, f"the chat did not open the thread: error {reply.error!r}, tools {reply.tools!r}"
     opened = tool_said(model)
     assert "Saturday works. Bring the tent." in opened
     assert opened.index("Shall we go on Saturday?") < opened.index("Saturday works.")  # in the order they were written

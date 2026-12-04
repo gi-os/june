@@ -313,9 +313,9 @@ def test_jobs_run_in_priority_order(june, lm, when):
     june.importer.take(
         "calendar",
         [
-            event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Clinic"),
-            event(2, "Checkup", 16, people=["Robin Vale"], place="Corner Clinic"),
-            event(3, "Dentist follow-up", 9, day=2, people=["Robin Vale"], place="Corner Clinic"),
+            event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Studio"),
+            event(2, "Checkup", 16, people=["Robin Vale"], place="Corner Studio"),
+            event(3, "Dentist follow-up", 9, day=2, people=["Robin Vale"], place="Corner Studio"),
         ],
     )
     june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
@@ -381,55 +381,55 @@ def test_a_reminder_becomes_a_fact_with_its_source(june, lm):
 
 def test_photos_and_places_are_read_as_groups(june, lm, when):
     when(18, 0)
-    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Clinic")])
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic", hour=16)])
-    june.importer.take("location", [visit(1, "Corner Clinic")])
-    answering(lm, **{"New items from": lambda body: finds(lm, about="Corner Clinic", kind="place", fact="Took photos while at the dentist", item=1)})
+    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Studio")])
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio"), photo(3, "Corner Studio", hour=16)])
+    june.importer.take("location", [visit(1, "Corner Studio")])
+    answering(lm, **{"New items from": lambda body: finds(lm, about="Corner Studio", kind="place", fact="Took photos while at the dentist", item=1)})
     assert step(june) == "import"
     first = prompt_text({"messages": lm.calls[0]["messages"]})
-    assert "3 photos taken at Corner Clinic on 2026-12-01" in first  # one group, not three items
+    assert "3 photos taken at Corner Studio on 2026-12-01" in first  # one group, not three items
     assert "Same day, on the calendar" in first and "15:00 Dentist" in first
-    assert "Took photos while at the dentist" in facts_on(june, "Corner Clinic")
+    assert "Took photos while at the dentist" in facts_on(june, "Corner Studio")
 
 
 def test_a_group_of_photos_with_nothing_on_the_calendar_is_not_read_by_a_model(june, lm, when):
     when(18, 0)
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])
-    answering(lm, **{"New items from": finds(lm, about="Corner Clinic", kind="place", fact="Took photos while at the dentist")})
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio")])
+    answering(lm, **{"New items from": finds(lm, about="Corner Studio", kind="place", fact="Took photos while at the dentist")})
     assert june.worker.status()["queued"] == 2
     steps(june)
     assert asked(lm, "New items from") == []  # a model was not asked: the page's own count says how many
     assert june.worker.status()["queued"] == 0
-    assert facts_on(june, "Corner Clinic") == ["Took 2 photos"]
+    assert facts_on(june, "Corner Studio") == ["Took 2 photos"]
 
 
 def test_what_a_calendar_event_made_of_photos_goes_when_the_event_does(june, lm, when):
     when(18, 0)
-    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Clinic")])
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])
-    answering(lm, **{"New items from": finds(lm, about="Corner Clinic", kind="place", fact="Took photos while at the dentist", item=1)})
+    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Studio")])
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio")])
+    answering(lm, **{"New items from": finds(lm, about="Corner Studio", kind="place", fact="Took photos while at the dentist", item=1)})
     assert step(june) == "import"
-    assert "Took photos while at the dentist" in facts_on(june, "Corner Clinic")
+    assert "Took photos while at the dentist" in facts_on(june, "Corner Studio")
     asks = len(asked(lm, "New items from"))
     june.importer.take("calendar", [IngestItem(id="e1", kind="event", deleted=True)])  # the appointment is deleted
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])  # the same photos arrive again
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio")])  # the same photos arrive again
     steps(june)
-    assert "Took photos while at the dentist" not in facts_on(june, "Corner Clinic")  # the note about the appointment goes
+    assert "Took photos while at the dentist" not in facts_on(june, "Corner Studio")  # the note about the appointment goes
     assert len(asked(lm, "New items from")) == asks  # and no model was asked
     assert june.worker.status()["queued"] == 0
 
 
 def test_withholding_the_calendar_does_not_unlearn_what_the_photos_said(june, lm, when, monkeypatch):
     when(18, 0)
-    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Clinic")])
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])
-    answering(lm, **{"New items from": finds(lm, about="Corner Clinic", kind="place", fact="Took photos while at the dentist", item=1)})
+    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Studio")])
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio")])
+    answering(lm, **{"New items from": finds(lm, about="Corner Studio", kind="place", fact="Took photos while at the dentist", item=1)})
     assert step(june) == "import"
     monkeypatch.setattr(june.worker, "_withheld", lambda: {"calendar"})  # the calendar stays home from a cloud model
     asks = len(asked(lm, "New items from"))
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])  # the same photos again, event still there
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio")])  # the same photos again, event still there
     steps(june)
-    assert "Took photos while at the dentist" in facts_on(june, "Corner Clinic")  # no calendar to read is not no event
+    assert "Took photos while at the dentist" in facts_on(june, "Corner Studio")  # no calendar to read is not no event
     assert len(asked(lm, "New items from")) == asks
     assert june.worker.status()["queued"] == 0
 
@@ -454,21 +454,21 @@ def test_a_name_or_time_the_items_dont_have_is_refused(june, lm):
 
 
 def test_links_need_an_item_that_names_both_pages(june, lm):
-    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Clinic")])
-    june.importer.take("reminders", [reminder(1, "Ask Robin Vale about Corner Clinic"), reminder(2, "Pay rent")])
-    link = json.dumps({"facts": [], "links": [{"from": "Robin Vale", "to": "Corner Clinic"}]})
+    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Studio")])
+    june.importer.take("reminders", [reminder(1, "Ask Robin Vale about Corner Studio"), reminder(2, "Pay rent")])
+    link = json.dumps({"facts": [], "links": [{"from": "Robin Vale", "to": "Corner Studio"}]})
     lm.answer = lambda body: link if "New items from" in prompt_text(body) else "ok"
     assert step(june) == "import"
     store = june.mine.store
-    assert "Corner Clinic" in store.find("Robin Vale").linked_titles()
-    assert "Robin Vale" in store.find("Corner Clinic").linked_titles()  # both ways
+    assert "Corner Studio" in store.find("Robin Vale").linked_titles()
+    assert "Robin Vale" in store.find("Corner Studio").linked_titles()  # both ways
     # Pay rent doesn't name either, so the same link from it is refused.
     june.importer.take("reminders", [reminder(2, "Pay rent now")])
     june.worker.queue("reminders", ["r2"])
     store.link(store.find("Robin Vale").id, "Mara")  # something else on the page, so it changes
-    before = store.get(store.find("Corner Clinic").id).links
+    before = store.get(store.find("Corner Studio").id).links
     assert step(june) == "import"
-    assert store.get(store.find("Corner Clinic").id).links == before
+    assert store.get(store.find("Corner Studio").id).links == before
 
 
 def test_an_unusable_answer_is_tried_once_more_then_dropped(june, lm, caplog):
@@ -1204,7 +1204,7 @@ def test_on_a_cloud_brain_work_stops_at_the_daily_budget(tmp_path, lm, when, mon
 def test_what_you_keep_at_home_stays_out_of_cloud_calls(tmp_path, lm, when):
     state = build(tmp_path, lm.url)
     state.brain = Cloud()
-    assert state.privacy.settings.never_send == ["mail", "messages", "health", "money", "location"]
+    assert state.privacy.settings.never_send == ["mail", "messages", "meetings", "health", "money", "location"]
     state.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
     state.importer.take("location", [visit(1, "Harbor Cafe"), visit(2, "Harbor Cafe", day=2), visit(3, "Harbor Cafe", day=3)])
     state.importer.take("calendar", [event(1, "Dentist", 9, day=2)])
@@ -1528,17 +1528,17 @@ def test_an_item_edited_while_the_model_is_reading_it_is_read_again(june, lm):
 
 def test_a_photo_group_is_read_again_without_the_photo_that_was_deleted(june, lm, when):
     when(18, 0)
-    june.importer.take("calendar", [event(9, "Dentist", 15, place="Corner Clinic")])  # a group is read when the calendar has something to add
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic")])
-    answering(lm, **{"New items from": finds(lm, about="Corner Clinic", kind="place", fact="Took photos while at the dentist")})
+    june.importer.take("calendar", [event(9, "Dentist", 15, place="Corner Studio")])  # a group is read when the calendar has something to add
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio"), photo(3, "Corner Studio")])
+    answering(lm, **{"New items from": finds(lm, about="Corner Studio", kind="place", fact="Took photos while at the dentist")})
     step(june)
-    assert "Took photos while at the dentist" in facts_on(june, "Corner Clinic")
+    assert "Took photos while at the dentist" in facts_on(june, "Corner Studio")
     june.importer.take("photos", [IngestItem(id="p2", kind="photo", deleted=True)])  # not the first of the three
-    assert "Took photos while at the dentist" not in facts_on(june, "Corner Clinic")  # it counted three, so it went
+    assert "Took photos while at the dentist" not in facts_on(june, "Corner Studio")  # it counted three, so it went
     assert june.worker.status()["queued"] == 2  # the other two are read again
     step(june)
-    assert "2 photos taken at Corner Clinic" in prompt_text({"messages": asked(lm, "New items from")[-1]["messages"]})
-    assert "Took photos while at the dentist" in facts_on(june, "Corner Clinic")
+    assert "2 photos taken at Corner Studio" in prompt_text({"messages": asked(lm, "New items from")[-1]["messages"]})
+    assert "Took photos while at the dentist" in facts_on(june, "Corner Studio")
 
 
 def test_forgetting_a_source_leaves_nothing_the_worker_read_from_it(june, lm):
@@ -1742,37 +1742,37 @@ def test_the_digest_of_pages_ignores_fact_ids_and_sees_every_word():
 
 def test_a_group_of_photos_that_grew_is_read_again_and_the_smaller_reading_goes(june, lm, when):
     when(18, 0)
-    june.importer.take("calendar", [event(9, "Dentist", 15, place="Corner Clinic")])  # a group is read when the calendar has something to add
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])
+    june.importer.take("calendar", [event(9, "Dentist", 15, place="Corner Studio")])  # a group is read when the calendar has something to add
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio")])
 
     def answer(body):
         text = prompt_text(body)
         if "New items from" not in text:
             return "ok"
-        return finds(lm, about="Corner Clinic", kind="place", fact="Took 3 photos during the visit" if "3 photos" in text else "Took 2 photos during the visit")
+        return finds(lm, about="Corner Studio", kind="place", fact="Took 3 photos during the visit" if "3 photos" in text else "Took 2 photos during the visit")
 
     lm.answer = answer
     step(june)
-    assert "Took 2 photos during the visit" in facts_on(june, "Corner Clinic")
-    june.importer.take("photos", [photo(1, "Corner Clinic")])  # sent again: nothing new, nothing to read
+    assert "Took 2 photos during the visit" in facts_on(june, "Corner Studio")
+    june.importer.take("photos", [photo(1, "Corner Studio")])  # sent again: nothing new, nothing to read
     steps(june)
     assert len(asked(lm, "New items from")) == 1
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic")])  # one more
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio"), photo(3, "Corner Studio")])  # one more
     steps(june)
-    facts = [text for text in facts_on(june, "Corner Clinic") if "during the visit" in text]
+    facts = [text for text in facts_on(june, "Corner Studio") if "during the visit" in text]
     assert facts == ["Took 3 photos during the visit"]  # not both
     assert len(asked(lm, "New items from")) == 2
 
 
 def test_a_new_first_photo_also_replaces_the_older_reading(june, lm, when):
     when(18, 0)
-    june.importer.take("calendar", [event(9, "Dentist", 15, place="Corner Clinic")])  # a group is read when the calendar has something to add
-    june.importer.take("photos", [photo(2, "Corner Clinic", hour=15), photo(3, "Corner Clinic", hour=16)])
-    lm.answer = lambda body: finds(lm, about="Corner Clinic", kind="place", fact="Took 3 photos during the visit" if "3 photos" in prompt_text(body) else "Took 2 photos during the visit") if "New items from" in prompt_text(body) else "ok"
+    june.importer.take("calendar", [event(9, "Dentist", 15, place="Corner Studio")])  # a group is read when the calendar has something to add
+    june.importer.take("photos", [photo(2, "Corner Studio", hour=15), photo(3, "Corner Studio", hour=16)])
+    lm.answer = lambda body: finds(lm, about="Corner Studio", kind="place", fact="Took 3 photos during the visit" if "3 photos" in prompt_text(body) else "Took 2 photos during the visit") if "New items from" in prompt_text(body) else "ok"
     step(june)
-    june.importer.take("photos", [photo(1, "Corner Clinic", hour=13), photo(2, "Corner Clinic", hour=15), photo(3, "Corner Clinic", hour=16)])
+    june.importer.take("photos", [photo(1, "Corner Studio", hour=13), photo(2, "Corner Studio", hour=15), photo(3, "Corner Studio", hour=16)])
     steps(june)
-    assert [t for t in facts_on(june, "Corner Clinic") if "during the visit" in t] == ["Took 3 photos during the visit"]
+    assert [t for t in facts_on(june, "Corner Studio") if "during the visit" in t] == ["Took 3 photos during the visit"]
     assert len([k for k in june.worker.kept["seen"] if k.startswith("photos:")]) == 1  # one reading of the group, not two
 
 
@@ -1789,21 +1789,21 @@ def cleanup_items(june):
 
 def two_days_read(june, lm, when):
     when(18, 0)
-    june.importer.take("calendar", [event(1, "Dentist", 15, place="Corner Clinic"), event(2, "Dentist", 15, day=2, place="Corner Clinic")])
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic", day=2)])
+    june.importer.take("calendar", [event(1, "Dentist", 15, place="Corner Studio"), event(2, "Dentist", 15, day=2, place="Corner Studio")])
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio"), photo(3, "Corner Studio", day=2)])
     both = json.dumps({"facts": [
-        {"item": 1, "about": "Corner Clinic", "kind": "place", "fact": "Took photos while at the dentist"},
-        {"item": 2, "about": "Corner Clinic", "kind": "place", "fact": "Took a photo at the dentist the next day"},
+        {"item": 1, "about": "Corner Studio", "kind": "place", "fact": "Took photos while at the dentist"},
+        {"item": 2, "about": "Corner Studio", "kind": "place", "fact": "Took a photo at the dentist the next day"},
     ], "links": []})
     answering(lm, **{"New items from": both})
     steps(june)
-    assert sorted(t for t in facts_on(june, "Corner Clinic") if "dentist" in t) == ["Took a photo at the dentist the next day", "Took photos while at the dentist"]
+    assert sorted(t for t in facts_on(june, "Corner Studio") if "dentist" in t) == ["Took a photo at the dentist the next day", "Took photos while at the dentist"]
     assert [line.text for line in photo_lines(june)] == ["Added 2 facts from your photos."]
 
 
 def event_gone_and_photos_again(june, *event_ids):
     june.importer.take("calendar", [IngestItem(id=i, kind="event", deleted=True) for i in event_ids])
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic", day=2)])  # the phone sends them again
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio"), photo(3, "Corner Studio", day=2)])  # the phone sends them again
     steps(june)
 
 
@@ -1813,28 +1813,28 @@ def test_taking_back_what_photos_said_is_in_what_june_did_and_learned_follows(ju
     (item,) = cleanup_items(june)
     assert item.undo.label == "Undo" and item.on_her_own and "Nothing on your calendar" in item.why
     assert item.title == "Took back what I'd read from 1 day of photos" and "1 note removed" in item.detail
-    assert [t for t in facts_on(june, "Corner Clinic") if "dentist" in t] == ["Took photos while at the dentist"]
+    assert [t for t in facts_on(june, "Corner Studio") if "dentist" in t] == ["Took photos while at the dentist"]
     assert [line.text for line in photo_lines(june)] == ["Added 1 fact from your photos."]  # it counts what is left
     # The old line's Remove takes what is left, and does not answer 409.
     june.undo(photo_lines(june)[0].id)
-    assert [t for t in facts_on(june, "Corner Clinic") if "dentist" in t] == []
+    assert [t for t in facts_on(june, "Corner Studio") if "dentist" in t] == []
     assert photo_lines(june) == []
 
 
 def test_the_undo_puts_back_what_was_taken_back(june, lm, when):
     two_days_read(june, lm, when)
     event_gone_and_photos_again(june, "e1", "e2")
-    assert [t for t in facts_on(june, "Corner Clinic") if "dentist" in t] == []
+    assert [t for t in facts_on(june, "Corner Studio") if "dentist" in t] == []
     assert photo_lines(june) == []  # nothing left for the old line to remove: it is not offered
     (item,) = cleanup_items(june)
     assert "2 notes removed" in item.detail
     done = asyncio.run(june.activity.undo(item.id))
     assert done.undone_at is not None
-    assert sorted(t for t in facts_on(june, "Corner Clinic") if "dentist" in t) == ["Took a photo at the dentist the next day", "Took photos while at the dentist"]
+    assert sorted(t for t in facts_on(june, "Corner Studio") if "dentist" in t) == ["Took a photo at the dentist the next day", "Took photos while at the dentist"]
     assert [line.text for line in photo_lines(june)] == ["Added 2 facts from your photos."]  # and the Learned line is back
     asyncio.run(june.activity.undo(item.id))  # again: nothing changes
     # The phone sends the photos once more: what came back stays, and it is not taken back a second time.
-    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic", day=2)])
+    june.importer.take("photos", [photo(1, "Corner Studio"), photo(2, "Corner Studio"), photo(3, "Corner Studio", day=2)])
     steps(june)
-    assert len([t for t in facts_on(june, "Corner Clinic") if "dentist" in t]) == 2
+    assert len([t for t in facts_on(june, "Corner Studio") if "dentist" in t]) == 2
     assert len(cleanup_items(june)) == 1

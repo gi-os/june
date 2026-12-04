@@ -601,6 +601,8 @@ class AutonomyService:
         for key, value in changes.items():
             shown = SHOWN_AS.get(value) if key.startswith("group:") else ("on" if value is True else "off" if value is False else "none" if value is None else plain(value))
             self.sentinel.admin("autonomy", key.removeprefix("group:"), f"{how}: {shown}", by=by)
+        if money or "signed_only" in changes:
+            self.sentinel.changed()  # the gate shows the caps and signed only: its watchers look again
         if unsaved is not None:
             raise unsaved
 
@@ -703,7 +705,8 @@ class AutonomyService:
                 for key, value in still.items():  # the floors, once more: a setting a newer server tightened can't be passed
                     if key.startswith("group:") and ORDER[value] < ORDER[BY_ID[key.removeprefix("group:")].floor]:
                         return False, "That is looser than this group is allowed to be."
-                self._apply(still, "app", "approved")
+                who = self.proposals.get(proposal_id).approved_by  # the phone that said yes, by the name it was given
+                self._apply(still, (who.name if who and who.name else "app"), "approved")
             except ApiError as problem:
                 return False, problem.message
             return True, "Done. June's settings are changed."

@@ -16,8 +16,16 @@ from .models import Action, Card, Proposal, dump
 
 KEEP_ALIVE_SECONDS = 15.0
 POLL_SECONDS = 1.0  # how often a quiet stream checks whether the server is stopping
+GATE_LOOK_SECONDS = 15.0  # how often an open stream looks at the gate, for what the terminal or the gate herself changed
+# What a change of the gate is, for the stream: not how much was spent or how long the log is (those move all the time).
+GATE_KEYS = ("paused", "since", "why", "by", "caps", "signed_only", "unsigned_approvers", "problem")
 
 Event = tuple[str, dict]
+
+
+def _gate_key(gate: dict) -> tuple:
+    """The part of a ``Gate`` whose change is news (see ``GATE_KEYS``)."""
+    return tuple(repr(gate.get(name)) for name in GATE_KEYS)
 
 
 class TodayCards:
@@ -32,6 +40,8 @@ class TodayCards:
         self._delay = delay
         self._jobs: set[asyncio.Task] = set()
         self.stream = None  # stream.Stream: Keep and Not now on the cards June brings up herself
+        self.gate_look: Callable[[], dict] | None = None  # the gate as ``GET /gate`` shows it, for the ``gate`` event
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._track = 0
         self._place = 0
 
@@ -66,6 +76,26 @@ class TodayCards:
         for watcher in self._watchers:
             watcher.put_nowait(event)
 
+    def gate_changed(self, gate: dict | None = None) -> None:
+        """Tell every open stream the gate changed (a pause, a resume, a cap): ``gate`` is the gate as ``GET /gate`` shows it. Safe
+        from any thread: what comes from a thread goes to the loop the streams run on."""
+        if not self._watchers:
+            return
+        try:
+            gate = gate if gate is not None else self.gate_look() if self.gate_look is not None else None
+        except Exception:  # noqa: BLE001 - telling is a bonus
+            return
+        if gate is None:
+            return
+        try:
+            on_loop = asyncio.get_running_loop() is self._loop
+        except RuntimeError:
+            on_loop = False
+        if on_loop or self._loop is None:
+            self._tell(("gate", gate))
+        else:
+            self._loop.call_soon_threadsafe(self._tell, ("gate", gate))
+
     def show(self, card: Card) -> None:
         """Send a card that lives elsewhere (Today's own, like "Waiting on you") to the app, without keeping it."""
         self._tell(("card", dump(card)))
@@ -81,27 +111,52 @@ class TodayCards:
         the server shuts down.
         """
         mine: asyncio.Queue = asyncio.Queue()
+        self._loop = asyncio.get_running_loop()
         # Listen before sending the current cards, so no change slips between.
         self._watchers.add(mine)
         try:
+            opened = await self._gate_now()  # what the gate was when this stream opened: only a change after it is news
+            known = _gate_key(opened) if opened is not None else None
             for card in list(self.cards.values()) if first is None else first:
                 yield "card", dump(card)
             # Everything before this is Today as it stands; everything after is news.
             yield "ready", {}
-            quiet = 0.0
+            quiet = looked = 0.0
             while not self.closing:
                 try:
                     event = await asyncio.wait_for(mine.get(), POLL_SECONDS)
                 except TimeoutError:
                     quiet += POLL_SECONDS
+                    looked += POLL_SECONDS
+                    if looked >= GATE_LOOK_SECONDS:
+                        looked = 0.0
+                        found = await self._gate_now()
+                        if found is not None and _gate_key(found) != known:
+                            known = _gate_key(found)
+                            quiet = 0.0
+                            yield "gate", found
+                            continue
                     if quiet >= KEEP_ALIVE_SECONDS:
                         quiet = 0.0
                         yield None
                     continue
                 quiet = 0.0
+                if event[0] == "gate":
+                    if _gate_key(event[1]) == known:
+                        continue  # the look got there first: this stream was told already
+                    known = _gate_key(event[1])  # and now the look doesn't tell it again
                 yield event
         finally:
             self._watchers.discard(mine)
+
+    async def _gate_now(self) -> dict | None:
+        """The gate as ``GET /gate`` shows it now, or None when there is nothing to look at."""
+        if self.gate_look is None:
+            return None
+        try:
+            return await asyncio.to_thread(self.gate_look)
+        except Exception:  # noqa: BLE001 - a stream that can't look still carries everything else
+            return None
 
     async def stop(self) -> None:
         self.closing = True

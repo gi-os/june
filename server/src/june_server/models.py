@@ -302,7 +302,17 @@ class PairResult(Model):
     device_id: str
     scope: Scope
     can_approve: bool
-    proposal_id: str | None = None  # the device.add proposal it waits on
+    proposal_id: str | None = None  # the device.add proposal it waits on (never given to a device that waits: it follows nothing)
+    waiting: bool | None = None  # true: its token opens nothing but GET /pair until the owner approves it (left out otherwise)
+
+
+class PairStatus(Model):
+    """``GET /pair``: a device's own status, and nothing else (no version, no owner, no other device)."""
+
+    state: Literal["waiting", "approved", "denied", "expired"]
+    ends_at: IsoTime  # while it waits, when the wait ends; after, when it ended
+    name: str  # as the device sent it
+    check_code: str | None = None  # six digits in two groups, made from its own key; a browser has none until it has a passkey
 
 
 class DevicePasskey(Model):
@@ -322,6 +332,7 @@ class Device(Model):
     can_approve: bool
     this_device: bool | None = None
     proposal_id: str | None = None
+    waiting: bool | None = None  # waiting for your OK; the app shows Approve (this proposal) and Remove
     client: Client | None = None  # left out: ios (contract 0.11)
     passkey: DevicePasskey | None = None
 
@@ -1123,6 +1134,7 @@ class Privacy(Model):
     never_send: list[str]
     remembered: list[Remembered]
     spaces: list[Space] | None = None
+    proposal: Proposal | None = None  # in the answer to a change: the part of it that waits for your key
 
 
 class SpacePatch(Body):

@@ -3,11 +3,12 @@
 import datetime as dt
 
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
 from starlette.convertors import Convertor, register_url_convertor
 
 from .. import signing
 from ..devices import signs
-from ..deps import OUT, calling_device
+from ..deps import OUT, bearer_token, calling_device
 from ..errors import ApiError, not_found
 from ..models import Device, DeviceKeys, DevicePasskey
 
@@ -31,7 +32,8 @@ register_url_convertor("device_id", DeviceId())
 
 
 def shown(devices, record: dict, me: dict | None) -> Device:
-    """A device as the app sees it: never its keys or its token."""
+    """A device as the app sees it: never its keys or its token. A device that waits shows ``waiting``, and its request
+    only to the owner's other devices (``me`` is who asks): it follows nothing itself."""
     return Device(
         id=record["id"],
         name=record["device_name"] or "Device",
@@ -41,7 +43,8 @@ def shown(devices, record: dict, me: dict | None) -> Device:
         signs=bool(record.get("keys")) or (record.get("client") == "web" and signs(record)),  # a browser: its passkey
         can_approve=devices.can_approve(record),
         this_device=True if me and me["id"] == record["id"] else None,
-        proposal_id=record.get("waiting_on") if not record.get("let_in") else None,
+        proposal_id=None if me and me["id"] == record["id"] and record["held"] else (record.get("waiting_on") if not record.get("let_in") else None),
+        waiting=True if record["held"] else None,
         client="web" if record.get("client") == "web" else None,  # left out: ios
         passkey=_passkey(record.get("passkey")),
     )
@@ -70,12 +73,19 @@ def devices(request: Request) -> list[Device]:
 @router.put("/devices/keys", response_model=Device, **OUT)
 def add_keys(body: DeviceKeys, request: Request) -> Device:
     """Keys for a device that has none, sent once. Taken at once if no device signs yet; otherwise the
-    device waits for one that signs to let it in."""
+    device waits for one that signs to let it in. A device that waits for its owner's OK may send only the keys it paired
+    with: that changes nothing, and the answer is its status (``GET /pair``). Other keys are refused like any route."""
     registry = request.app.state.devices
     if (calling_device(request) or {}).get("client") == "web":
         raise ApiError(409, "conflict", "A browser's passkey is its key.")
     keys = signing.keys_from(body)
-    token = request.headers.get("authorization", "").partition(" ")[2].strip()
+    token = bearer_token(request.headers.get("authorization")) or ""
+    if registry.is_waiting(token):
+        if (registry.record(token) or {}).get("keys") != keys:
+            raise ApiError(403, "not_approved", signing.WAITING)
+        from .pairing import pair_status  # the same answer as GET /pair
+
+        return JSONResponse(pair_status(request).model_dump(mode="json", exclude_none=True))  # type: ignore[return-value]
     waiting = (registry.record(token) or {}).get("waiting_on")
     record = registry.set_keys(token, keys)
     if waiting:  # a let-in asked without keys: the new one shows them, so the old one can't be approved
@@ -89,8 +99,6 @@ def add_keys(body: DeviceKeys, request: Request) -> Device:
 @router.delete("/devices/{device_id:device_id}", status_code=204, response_class=Response)
 def unpair(device_id: str, request: Request) -> None:
     """Unpair a device. It only takes power away, so any app device may unpair any other."""
-    if request.app.state.devices.revoke_id(device_id) is None:
+    me = calling_device(request) or {}  # who asked: its name and id go in the gate's log
+    if request.app.state.devices.revoke_id(device_id, by=me.get("device_name") or "app", actor=me.get("id") or "") is None:
         raise not_found("Device")
-    sessions = getattr(request.app.state, "web_sessions", None)
-    if sessions is not None:
-        sessions.end_device(device_id)  # a browser's sign-ins end with it

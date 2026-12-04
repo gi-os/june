@@ -286,7 +286,8 @@ def write_file(workspace, path: str, content: str, *, first: Callable[[], Any] |
 
 
 def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None, asked_for: bool = False) -> Hand:
-    """``origin`` ``outside`` for a fact noted after outside text (see ``State.remember``). ``asked_for``: they asked."""
+    """``origin``: ``outside`` for a fact noted after outside text, ``yours`` for one of whole sentences of theirs that they
+    approved with their key (see ``State.remember``). ``asked_for``: they asked."""
     more = {"origin": origin} if origin else {}
     if asked_for:
         more["asked_for"] = True
@@ -400,9 +401,13 @@ def fill_card(backend, card: dict, origin: str, may=None) -> Hand:
     return Hand("fill the card", lambda: backend.fill_card(card, origin, may=may), str)
 
 
-def draft_to_mail(writer, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace=None) -> Hand:
-    """Put an email draft in the owner's Drafts folder (``inbox/drafts_folder.py``). Returns the ``Copy`` that was made."""
-    return Hand("save a draft", lambda: asyncio.to_thread(writer.file_draft, draft_id, to, subject, text, account=account, replace=replace), lambda copy: "ok")
+def draft_to_mail(writer, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace=None, reply: str | None = None) -> Hand:
+    """Put an email draft in the owner's Drafts folder (``inbox/drafts_folder.py``). Returns the ``Copy`` that was made.
+    ``reply`` is the Message-ID of the mail it answers, so the copy shows in their mail app as a reply."""
+    return Hand(
+        "save a draft", lambda: asyncio.to_thread(writer.file_draft, draft_id, to, subject, text, account=account, replace=replace, reply=reply),
+        lambda copy: "ok",
+    )
 
 
 def draft_taken_back(writer, copy) -> Hand:

@@ -26,6 +26,7 @@ KINDS = {
     "photos": "photo",
     "calendar": "calendar",
     "reminders": "task",
+    "meetings": "meeting",
 }
 
 

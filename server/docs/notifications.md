@@ -57,17 +57,18 @@ by a hash of the device's own token. Unpairing a phone drops its push token.
 
 (This is how a push is worded with `private` off. With it on, see above: no words go to Apple at all.)
 
-Nothing from a `never_send` source, a space whose cloud is not `allowed`, a recording or Money goes in a push.
+Nothing from a `never_send` source, a meeting, a space whose cloud is not `allowed`, or Money goes in a push.
 Those say only "June has something for you". A private push has no revision and no Approve/Deny.
 
 How it is decided (`Notifier.is_private`):
 - A card is private when a source of it is in a withheld category (`mail`, `messages`, … from `never_send`,
-  `recordings`, the kept spaces) or the card is a `money` card.
+  `meetings`, the kept spaces) or the card is a `money` card.
 - A proposal is private by its kind (`email` is mail, `message` is messages, `payment` and `purchase` are Money,
   `calendar`, `reminder`) and always when it has a `cost`.
 - Any title or line that is about a never-send category in words (`privacy.touches`), about a kept space, or
   about money in words ("balance", "paid") is private too.
-- Money is withheld always, even when `money` is not in `never_send`.
+- Money and meetings are withheld always, even when they are not in `never_send`: letting meetings go to Claude
+  doesn't let their words into a push. Words about meeting notes or a transcript count as about meetings.
 
 A `done` push has no words of its own at all, so it can't carry anything that has no source to check (the last line an approved command printed, say).
 
