@@ -384,6 +384,7 @@ Some servers offer two more sources in Setup, `docs` (Documents) and `chat` (Cha
 
 - `next` tells the app what to do: `open_url` opens the sign-in page (server-side accounts like mail), `on_phone` asks for the phone permission and sends items with `POST /ingest`, `on_mac` means the Mac reads it (Messages, Notes) once given Full Disk Access.
 - Phone items are sent in batches; resending an item with the same `id` updates it.
+- `data.shared` on a `reminder` (new in the next contract version): `false` when the reminder's list is yours alone, `true` when it is shared. Leave it out when the app can't tell. When June recalls a reminder by herself, only one whose list is yours alone counts as yours; any other may hold someone else's words (see `outside_note` under Actions).
 - `at` is the time the item happened. Leave it out where there is none (a contact).
 - `"deleted": true` says the item was deleted on the phone. The server drops it and what it learned only from it. Other fields may be left out.
 - `accepted` counts the items kept. `refused` lists the others by `id`, each with a short `reason` (`invalid`, `too_big`, `unknown_image`). It is left out when nothing was refused. The whole request is `422` only when the body itself is bad.
@@ -468,17 +469,19 @@ Anything that spends money, sends something as you, books something, or can't be
 ```jsonc
 Proposal { "id", "kind": "order|booking|purchase|email|message|calendar|reminder|payment|other",
            "title": "Order a latte", "summary": "From Blue Bottle, ready at 8:10",
-           "details": [ { "id": "pickup", "label": "Pickup", "value": "8:10", "editable": true, "choices": ["8:10", "8:30"]? } ],
+           "details": [ { "id": "pickup", "label": "Pickup", "value": "8:10", "editable": true, "choices": ["8:10", "8:30"]?, "from_note": "mail"? } ],
            "revision": 1, "cost": Money?, "pays_from": "Card ending 4242"?, "can_undo": false,
            "expires_at", "image": ImageRef?,
            "status": "waiting|approved|denied|done|failed|expired", "result": "Order 1234 placed"?,
-           "tier": "tap|auth"?, "intent": Intent?, "grant_options": ["once", "task", "until"]?, "read_outside": true?,
+           "tier": "tap|auth"?, "intent": Intent?, "grant_options": ["once", "task", "until"]?, "read_outside": true?, "outside_note": "mail"?,
            "approved_by": { "device_id": "dev_…", "name": "iPhone", "signed_with": "tap|auth|none", "at" }?,
            "grant_can_open": ["loan_id"]?, "payment": Payment? }
 ```
 
 - Proposals show up on Today cards (`proposal_id`, plus an `approve` action), in chat (`proposals` on June's message and a `proposal` stream event), and in Desk.
 - Every proposal from a 0.10 server has `tier` and `intent` (see Signed approvals). The app asks for Face ID before every `auth` proposal and shows `tap` ones with a plain Approve. Without `tier` (an older server), it keeps the 0.9 rule: Face ID before anything with a `cost`. New kinds of action (a command, a sign-in, a new device, a settings change) use `kind` `other`; `intent.kind` says which. `read_outside` (new in 0.10) is there when June raised the proposal because the task read outside text (the gate's `taint` rule); see Notifications.
+- `outside_note` (new in the next contract version) is there when June raised the proposal only because a note of hers from outside came up by itself (she recalled it, or found it looking in her notes), and the turn read nothing else from outside. It says where the note came from: your mail (`mail`), your Messages (`messages`), your calendar (`calendar`), the web (`web`), Claude (`claude`), your reminders (`reminders`), your notes (`notes`), your photos (`photos`), a meeting (`meetings`), a file (`files`) or an app (`apps`). Like `read_outside`, it is approved in the app, never from a notification (see Notifications). The card says "A note from your mail came up in this chat.", naming where the note came from as above. Its `tier` goes by what the action is, from a closed list of what stays at home and can be undone: `memory.write` (keep a note), `reminders.add` and `reminders.done` (add or finish a reminder), `file.write` (file something in June's workspace) and `job.create` (plan a job) keep the tier they would have without the note, so a card that is `auth` on its own stays `auth`; every other kind is `auth`, as after outside text read in the turn. A reminder added to a list June names is `auth` too: others see a shared list at once, and the phone doesn't say which list a reminder of yours is in, so no named list counts as yours alone. A card raised after the turn read outside text has `read_outside` instead, and is `auth`.
+- `from_note` on a detail (new in the next contract version) is there when the detail's value holds a number, an address, a link or a full name that is in such a note and not in what you wrote. It says where that note came from, as `outside_note` does, and the card says so next to the value: "This account number is from a note that came from your mail." (the detail's `label`, in lower case). It can be there with or without `outside_note`.
 - Every proposal has `expires_at` (since 0.10). A server sets it at most 24 hours ahead, and at most 1 hour ahead for anything with a `cost`. Editing doesn't extend it.
 - `PATCH` changes details (time, quantity) before you approve, by `detail_id`. Only details with `editable: true` can change; any other `detail_id` is `422`, and then nothing changes. Edits are a learning signal. Each change that alters the proposal adds 1 to `revision`, and the new revision has a new intent.
 - `POST` only decides. It sends the `revision` you saw. If the proposal has changed since, it is `409 conflict`: show it again, with the new cost.
@@ -1073,6 +1076,7 @@ NotificationSettings { "on": true,
 - **What's in a notification.** The title and one line, as on the Today card. Nothing from a `never_send` source, a space whose `cloud` is not `allowed`, or Money goes in a notification. Those say only "June has something for you". Pushes go through Apple, so they carry nothing that must stay home.
 - The payload's `june` object tells the app what to open: `{ "card_id"?, "proposal_id"?, "revision"?, "read_outside": true?, "notification_id"?, "link": "june://…" }`. A proposal can be denied from the notification. Since 0.10 only a `tap` proposal can be approved there: the action needs the phone unlocked, fetches the proposal, checks its `revision` against the payload's, and signs the intent with the `tap` key (`POST /proposals/{id}`, as usual). An `auth` proposal opens the app, for Face ID.
 - **After outside text, open the app.** A proposal with `read_outside` (June raised it because the task read outside text) can't be approved from the notification, even a `tap` one: the notification offers Deny and Open only, and the app's card shows the full address, text or arguments. The server can't tell a notification approval from one given in the app, so this is a rule the app keeps. For a device that doesn't sign (an older app, which doesn't know the field), the server leaves `proposal_id` and `revision` out of such a push, so the notification can only open the app.
+- **A note from outside, open the app (new in the next contract version).** A proposal with `outside_note` is sent as one with `read_outside` is: the payload's `june` object carries `"outside_note": "mail"`, there is no `revision`, and the notification only opens the app. The app keeps it off the lock screen as it does `read_outside`.
 - **Private notifications (new in 0.10).** With `private` on, a push carries no words: the alert says "June has something for you", and `june` carries the same ids as always and `notification_id`, with a `link` of `june://today`. It carries no `revision`, and its category is the one that only opens the app, so a notification with no words never offers Approve or Deny. The app's notification extension fetches the words with `GET /notifications/{id}` from the home server and puts them in, and with them the real `category`, the `revision` and the `june` object with the real `link`. So Approve and Deny appear on the lock screen only once the words have been fetched and are showing, and Approve checks the fetched `revision` as above. If the extension can't reach the server in time, the plain alert stays and only opens the app. Apple sees ids, nothing else. Only a paired device with a push registration (`PUT /devices/push`) may fetch; for anything else, an unknown id or one older than 24 hours, the answer is `404`. `fetches: true` in `PUT /devices/push` says the app can do this; a device whose app didn't send it gets the plain alert, with no words and no `notification_id`, while `private` is on. `private` is on for a new setup. A server set up before 0.10 keeps its current setting (off). Turn it off in the app's notification settings (`PATCH /notifications` with `"private": false`).
 - The server sends at most one notification per card. A card that changes doesn't notify again, except when it starts needing you.
 
@@ -1480,6 +1484,15 @@ Research is June looking something up on the open web, apart from everything els
 - It stops after 30 minutes or 100 pages, unless the server's config says less, and when June is paused.
 
 ## Changes
+
+### Next version (the number is set when this merges)
+
+Notes from outside that come up by themselves.
+
+- **New: `outside_note` on proposals and in the push payload.** A card raised only because a note from outside came up says where it came from, and is approved in the app, never from a notification. A card for one of a closed list of kinds that stay at home and can be undone (keep a note, add or finish a reminder, file something, plan a job) keeps the tier it would have without the note; anything else is `auth`, and so is a reminder added to a list June names.
+- **New: `from_note` on proposal details.** A value that came from such a note, and not from you, says so.
+- **New: `data.shared` on reminder items.** Whether the reminder's list is yours alone.
+- **Nothing else changes.** An older app shows such a card as before, and its notification only opens the app.
 
 ### 0.12
 
