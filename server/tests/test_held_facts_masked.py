@@ -181,3 +181,18 @@ def test_the_name_of_the_sender_is_masked_like_the_label_and_the_address_stays(r
     again = held(rig).path.read_bytes()
     rig.inbox._mask_unsafe_held()
     assert held(rig).path.read_bytes() == again
+
+
+def test_a_long_number_in_a_waiting_fact_is_masked_and_the_fact_stays(rig):
+    start_with(rig, ["The account 123456789012345 is the one for rent.", "Order 1234567890 arrives Monday.", "Call 555 123 4567 after nine."])
+    rig.inbox._mask_unsafe_held()
+    raw = held(rig).path.read_text(encoding="utf-8")
+    assert not any(number in raw for number in ("123456789012345", "1234567890", "555 123 4567"))
+    texts = [item["text"] for item in held(rig).all() if item["id"].startswith("hld_old")]
+    assert texts == ["The account (number) is the one for rent.", "Order (number) arrives Monday.", "Call (number) after nine."]
+    first = held(rig).path.read_bytes()
+    for _ in range(2):
+        rig.inbox._mask_unsafe_held()
+        assert held(rig).path.read_bytes() == first
+    told = [i for i in rig.state.activity.page().items if "waiting for your review" in i.title]
+    assert [i.title for i in told] == ["Masked 3 facts waiting for your review"]

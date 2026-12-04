@@ -313,9 +313,12 @@ class Inbox:
         def mask(text: str) -> str | None:
             if learn._clean_of_secrets(text) and take_out_secrets(text) == text:
                 return None  # as it is
-            masked = clean(text, 300)
+            def look(words: str) -> str:
+                return learn._LONG_NUMBER.sub("(number)", clean(words, 300))  # a long number is not a secret to the cleaner: the learner's check refuses it
+
+            masked = look(text)
             for _ in range(3):  # a mask can change how the words around it read: go on until a second look changes nothing
-                again = clean(masked, 300)
+                again = look(masked)
                 if again == masked:
                     break
                 masked = again
