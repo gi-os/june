@@ -4,7 +4,7 @@ A June release is a **signed tag** named `v1.2.3` on a commit of `main`. It is t
 
 Cutting a release takes four steps, from your own computer:
 
-1. Merge a small release pull request (the version, the changelog).
+1. Merge a small release pull request (the version, the changelog, and the app catalog's signature when the catalog changed).
 2. Run `tools/release-check`.
 3. Sign and push the tag with the commands it prints.
 4. Read the draft release GitHub makes, and publish it.
@@ -15,7 +15,7 @@ There is **one release number for the whole repository**: `MAJOR.MINOR.PATCH`, a
 
 - **Plain digits only.** No `-rc1`, no `+build`. The updater picks the newest `v*` tag by sorting the names, and `v0.7.0-rc1` sorts above `v0.7.0`.
 - **The server's version is the release number.** It is written in three places that must say the same thing: `version` in `server/pyproject.toml`, `__version__` in `server/src/june_server/__init__.py`, and the `june-server` entry in `server/uv.lock` (`uv lock` updates that one). The server reports it at `GET /status`, so the number you tag is the number the phone shows.
-- **The contract has its own number** (`docs/api.md`, `CONTRACT_VERSION` in the server, currently 0.8). It only moves in a pull request labeled `contract`. Each release says which contract it speaks. A release that changes the contract in a way the app can't ignore needs a new minor number (or a major one after 1.0).
+- **The contract has its own number** (the first line of `docs/api.md`, and `CONTRACT_VERSION` in the server). It only moves in a pull request labeled `contract`. Each release says which contract it speaks. A release that changes the contract in a way the app can't ignore needs a new minor number (or a major one after 1.0).
 - **The iPhone app has its own number** too: `MARKETING_VERSION` in `ios/Config/June.xcconfig`, and a build number from `ios/release.sh`. It is not a release tag, and `tools/release-check` shows it but doesn't check it. App and server are matched by the contract version, not by the release number.
 - **Which number to pick.** Before 1.0: a new feature or a contract change raises the minor number (`0.6.0` to `0.7.0`), a fix raises the patch number (`0.6.0` to `0.6.1`). June is 1.0.0 when you decide it is ready for other people. Never reuse a number, and never go down: home servers only move forward.
 
@@ -31,6 +31,27 @@ So the release pull request for 0.6.0 does these small things:
 4. Renames `## Unreleased` in `CHANGELOG.md` to `## 0.6.0 (date)` and adds a new empty `## Unreleased` above it.
 
 `server/` belongs to pond, so that pull request can be one from pond, or one you approve as the owner. After the first release is out, also change the line in [`SECURITY.md`](../SECURITY.md) that says June has no releases yet, so it says which versions get fixes. How to report a problem in a release is in that file, and how to send a change is in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
+
+## Sign the app catalog
+
+The apps that come with June are listed in `server/src/june_server/app_catalog/index.toml`. A home server uses that list only when the file next to it, `index.toml.sig`, is a signature from the release key. With no signature, or one that no longer fits, the catalog counts as empty and `june app catalog` says why. The signature is a file in the repository, so it goes into the release pull request, before the tag.
+
+Sign when `index.toml` changed since the last release or has no signature yet, and sign last: any later change to `index.toml`, even to a comment, makes the signature wrong.
+
+On the release branch, on your own computer:
+
+```bash
+ssh-keygen -Y sign -f ~/.ssh/june_release -n june-catalog server/src/june_server/app_catalog/index.toml
+```
+
+```bash
+ssh-keygen -Y verify -f <your copy of allowed_signers> -I <the name on its line> -n june-catalog -s server/src/june_server/app_catalog/index.toml.sig < server/src/june_server/app_catalog/index.toml
+```
+
+The first writes `index.toml.sig`; if it asks to write over an old one, answer `y`. The second must say `Good "june-catalog" signature`. Then commit `index.toml.sig` to the release pull request.
+
+- **The signer line must allow it.** It reads `namespaces="git,june-catalog"`, in your copy and on each home server ("Signed updates" in [`server/docs/deploy.md`](../server/docs/deploy.md)). A home server whose line says only `namespaces="git"` still takes the tags, and its catalog stays empty until you change the line.
+- **Check again on `main`.** `tools/release-check` doesn't look at this signature yet ([#839](https://github.com/gi-os/june/issues/839)). After the release pull request is merged, run the second command once more before you tag.
 
 ## Before you tag
 
