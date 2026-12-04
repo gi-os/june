@@ -22,6 +22,7 @@ For a kind in a group, the gate's answer is the group's choice, under the group'
 - A server that already has a policy file keeps what it had. The first time the settings open, each group takes the strictest of what its kinds were set to (and a `strict` profile), the caps and the Just do it limit move over, those entries come out of the file, and the file as it was stays next to it as `sentinel.json.before-autonomy`. Rules and limits stay in the file. A group takes the strictest of its kinds, so a kind can only get stricter this way.
 - Changing a group in the app also takes that group's entries out of the file, so what the app shows is what holds.
 - `june doctor` lists anything in the file that the settings override or that makes them stricter.
+- Going back to 0.6.0 or earlier: 0.6.0 doesn't read `autonomy.json`, so the profile, caps and verdicts come back only if `sentinel.json.before-autonomy` is put back as `sentinel.json` first, and what you changed under Autonomy since is not carried back. `june doctor` shows a "Rollback" line on a server that has the kept file. The steps are in `server/docs/deploy.md`.
 
 ## Money
 

@@ -53,9 +53,12 @@ struct StreamNoteTests {
         #expect(StreamNote.text(stream, sources: []) == "")
     }
 
-    @Test func aCardJuneCouldNotCheckSaysSo() {
-        #expect(StreamNote.text(StreamInfo(from: .overnight, checked: false), sources: [mail]) == "Could not check this")
-        #expect(StreamNote.text(StreamInfo(from: .overnight), sources: []) == "Could not check this")
+    @Test func aCardThatWasNotCheckedSaysSoWithoutSoundingLikeAnError() {
+        let unchecked = StreamNote.text(StreamInfo(from: .overnight, checked: false), sources: [mail])
+        #expect(unchecked == "Not checked")
+        #expect(StreamNote.text(StreamInfo(from: .overnight), sources: []) == "Not checked")
+        // "Could not …" is how a failure is said; the UI tests take any line that begins so for an error on screen.
+        #expect(!unchecked.hasPrefix("Could not"))
     }
 
     @Test func aNoteFromAnAppNamesTheAppAndAKeptCardSaysSo() {

@@ -5,7 +5,7 @@ struct GateView: View {
     @Environment(GateStore.self) private var gate
 
     var body: some View {
-        Form {
+        SheetForm {
             if let current = gate.gate {
                 statusSection(current)
                 if let count = current.unsignedApprovers, count > 0 { unsignedSection(count) }
@@ -17,15 +17,17 @@ struct GateView: View {
                 NavigationLink("Devices") { DevicesView() }
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("openDevices")
-                NavigationLink("What June does on her own") { AutonomyView() }
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("openAutonomy")
+                if gate.autonomyAvailable != false {
+                    NavigationLink("What June may do on her own") { AutonomyView() }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("openAutonomy")
+                }
             }
             if let message = gate.errorMessage {
                 Section { Text(message).foregroundStyle(Color.clayText).accessibilityIdentifier("gateError") }
             }
         }
-        .navigationTitle("June's gate")
+        .navigationTitle("Safety")
         .navigationBarTitleDisplayMode(.inline)
         .task { await gate.load() }
         .refreshable { await gate.load() }
@@ -48,7 +50,10 @@ struct GateView: View {
                     .foregroundStyle(Color.clayText)
                     .accessibilityIdentifier("gateProblem")
             }
-            if current.paused {
+            if gate.canPause == false {
+                // This server has the gate but no pause or resume: nothing to press.
+                EmptyView()
+            } else if current.paused {
                 Button {
                     Task { await gate.resume() }
                 } label: {
@@ -74,9 +79,11 @@ struct GateView: View {
                 .accessibilityIdentifier("pauseJune")
             }
         } footer: {
-            Text(current.paused
-                 ? "June will not act until you resume. Chat and reading still work."
-                 : "Pausing stops June at once. Resuming asks for Face ID.")
+            if gate.canPause == false {
+                if current.paused { Text("June will not act until she is resumed on the server. Chat and reading still work.") }
+            } else {
+                Text(GateText.pauseFooter(paused: current.paused))
+            }
         }
     }
 
@@ -116,19 +123,26 @@ enum GateText {
         return line.isEmpty ? nil : line
     }
 
-    static func unsignedLine(_ count: Int) -> String {
-        count == 1 ? "1 device can approve without signing. Update June on it."
-                   : "\(count) devices can approve without signing. Update June on them."
+    /// Under the pause button: what pausing and resuming do.
+    static func pauseFooter(paused: Bool, biometry: Biometry = .current) -> String {
+        paused ? "June will not act until you resume. Chat and reading still work."
+               : "Pausing stops June at once. Resuming asks for \(biometry.name)."
+    }
+
+    /// Devices that approve without checking it is you. The word is this device's own: the app cannot know another one's.
+    static func unsignedLine(_ count: Int, biometry: Biometry = .current) -> String {
+        count == 1 ? "1 device can approve without \(biometry.name). Update June on it."
+                   : "\(count) devices can approve without \(biometry.name). Update June on them."
     }
 
     struct Row { var label: String; var value: String }
 
-    static func limitRows(_ gate: Gate) -> [Row] {
+    static func limitRows(_ gate: Gate, biometry: Biometry = .current) -> [Row] {
         var rows: [Row] = []
         if let spent = gate.spentToday { rows.append(.init(label: "Spent today", value: spent.formatted)) }
         if let cap = gate.caps?.perDay { rows.append(.init(label: "Daily limit", value: cap.formatted)) }
         if let cap = gate.caps?.perPurchase { rows.append(.init(label: "Per purchase", value: cap.formatted)) }
-        if let on = gate.signedOnly { rows.append(.init(label: "Signed approvals only", value: on ? "On" : "Off")) }
+        if let on = gate.signedOnly { rows.append(.init(label: AutonomyText.signedOnlyTitle(biometry), value: on ? "On" : "Off")) }
         if let entries = gate.log?.entries { rows.append(.init(label: "Decisions logged", value: entries.formatted())) }
         return rows
     }
@@ -138,5 +152,60 @@ enum GateText {
         f.locale = locale
         f.unitsStyle = .full
         return f.localizedString(for: date, relativeTo: now)
+    }
+}
+
+/// Where a link to the gate or Autonomy goes.
+enum GateRoute: Equatable, Hashable {
+    case gate, autonomy
+
+    enum Screen: Equatable { case loading, gate, autonomy, nothing }
+
+    /// What to show, from what the server has answered so far. `june://gate` on a server with no gate opens Autonomy.
+    func screen(gateAvailable: Bool?, autonomyAvailable: Bool?) -> Screen {
+        switch self {
+        case .gate:
+            if gateAvailable == true { return .gate }
+            if gateAvailable == nil { return .loading }
+            return autonomyAvailable == true ? .autonomy : (autonomyAvailable == nil ? .loading : .nothing)
+        case .autonomy:
+            if autonomyAvailable == true { return .autonomy }
+            return autonomyAvailable == nil ? .loading : .nothing
+        }
+    }
+}
+
+/// A sheet over whatever is showing, for a `june://gate` or `june://settings/autonomy` link.
+struct GateRouteSheet: View {
+    @Environment(GateStore.self) private var gate
+    @Environment(\.dismiss) private var dismiss
+    let route: GateRoute
+
+    var body: some View {
+        NavigationStack {
+            content
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.frame(minHeight: 44) }
+                }
+        }
+        .task { await gate.load() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch route.screen(gateAvailable: gate.available, autonomyAvailable: gate.autonomyAvailable) {
+        case .gate: GateView()
+        case .autonomy: AutonomyView()
+        case .loading:
+            if !gate.isLoading, let message = gate.errorMessage {
+                Text(message).foregroundStyle(Color.clayText).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        case .nothing:
+            Text("This server does not have that.")
+                .foregroundStyle(Color.ink3)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }

@@ -165,7 +165,7 @@ struct ProposalSheet: View {
     /// What it does, and to whom or where, straight from the intent. The total, also from the intent, is in the cost card.
     private func intentCard(_ intent: Intent) -> some View {
         var rows: [(String, String)] = [("Action", IntentWords.action(intent.kind))]
-        if !intent.target.isEmpty { rows.append((IntentWords.targetLabel(intent.kind), intent.target)) }
+        if !intent.target.isEmpty { rows.append((IntentWords.targetLabel(intent.kind), IntentWords.target(intent.kind, intent.target))) }
         if let origin = intent.origin { rows.append((intent.kind == "device.add" ? "Returns to" : "Site", origin)) }
         if let started = IntentWords.trigger(intent.trigger) { rows.append(("Started by", started)) }
         return rowsCard(rows)
@@ -485,7 +485,7 @@ struct ProposalSheet: View {
         } catch {
             working = false
             confirming = false
-            message = (error as? PhoneKeys.Failure).map(ProposalCheck.message(for:)) ?? "Could not sign this."
+            message = (error as? PhoneKeys.Failure).map(ProposalCheck.message(for:)) ?? "Could not approve this."
         }
     }
 
@@ -569,6 +569,17 @@ enum IntentWords {
         case "device.add": "Device"
         case "policy.change": "Setting"
         default: kind.hasPrefix("command.") ? "Folder" : "On"
+        }
+    }
+
+    /// What the row names. A setting is named as its screen is, not by the key the signed message carries (what is signed
+    /// stays as it is); a key this app does not know is shown as it came.
+    static func target(_ kind: String, _ target: String) -> String {
+        guard kind == "policy.change" else { return target }
+        switch target {
+        case "autonomy": return "What June may do on her own"
+        case "gate": return "Safety"
+        default: return target
         }
     }
 
