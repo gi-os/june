@@ -176,6 +176,7 @@ MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
 # What the model hears when it tries to note something that stays personal (memory/personal.py).
 NOT_KEPT = "Not saved: you don't keep anything sexual or deeply personal. Tell them in one line that you don't keep that kind of thing, and offer nothing more."
 NOT_OFFERED = "Not offered: their profile holds nothing sexual or deeply personal. Leave it out, and say nothing about it."
+_HAS_ADDRESS = re.compile(r"[^\s<>@,;]+@[^\s<>@,;]+")  # a recipient that is an email address, with or without a name before it
 MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
 DISK_CARD = "card_disk_full"  # a change couldn't be saved, or there is no room left to save one (saving.py)
@@ -455,6 +456,7 @@ class State:
         self.today = TodayCards(sample_cards, settings.sample_delay, review=self.voice.review)
         self.trace = Trace(settings.server.data_dir if self.real else None)  # what the loop does, for `june trace`
         self.proposals = Proposals(settings.sample_delay, self._proposal_changed, settings.server.data_dir / "proposals.json" if self.real else None)
+        self.proposals.on_decided = self._answer_logged  # every yes and no goes in the gate's log
         # App packages (app_packages/): installed apps, their rooms in the workroom and their tools through the gate.
         self.packages = Packages(
             self.gate, self.proposals, root=settings.server.data_dir / "packages", backend=self.rooms.backend if self.rooms.on else None,
@@ -806,9 +808,10 @@ class State:
                 return draft, "There is no copy in the Drafts folder."
             hand = hands.draft_taken_back(self.mail_drafts, Copy(**copy))
         else:
+            to, reply = self._addressed(draft)
             hand = hands.draft_to_mail(
-                self.mail_drafts, draft.id, draft.to or [], draft.subject or "", draft.text,
-                account=copy["account"] if copy else None, replace=Copy(**copy) if copy else None,
+                self.mail_drafts, draft.id, to, draft.subject or "", draft.text,
+                account=copy["account"] if copy else None, replace=Copy(**copy) if copy else None, reply=reply,
             )
 
         async def tap(decision) -> str | None:
@@ -819,13 +822,36 @@ class State:
         except MailError as problem:
             raise ApiError(503, "unavailable", str(problem)) from None
         if acted.waiting:
-            return await self._offer_save(draft, hand, acted, target, turn if turn is not None else {}, approver, cards, replaced=copy is not None)
+            return await self._offer_save(draft, hand, acted, target, turn if turn is not None else {}, approver, cards, replaced=copy is not None, to=None if undo else to)
         if not acted.ran:
             code = "paused" if acted.decision.rule == "paused" else "conflict"
             raise ApiError(409, code, acted.why_not or "Saving drafts isn't allowed right now")
         if undo:
             return self._taken_out(draft, acted.value, owner)
         return self._filed(draft, acted.value, by_owner=owner, replaced=copy is not None), "Saved in their Drafts folder, not sent."
+
+    def _addressed(self, draft: Draft) -> tuple[list[str], str | None]:
+        """Who a copy in the Drafts folder is written to, and the Message-ID of the mail it answers (``Drafts.answers``).
+        A recipient is an address, or a name that was matched to one among the people of that mail. A name with no address
+        stops the save (422), with the words for whoever asked: a copy written to a name alone can't be sent from their
+        mail app."""
+        answered = self.drafts.reply_of(draft.id) or {}
+        known = answered.get("addresses") or {}
+        found, missing = [], []
+        for recipient in draft.to or []:
+            if _HAS_ADDRESS.search(recipient):
+                found.extend(_HAS_ADDRESS.findall(recipient))  # the address alone, whatever name came with it
+            elif recipient in known:
+                found.append(known[recipient])
+            else:
+                missing.append(recipient)
+        if missing:
+            who = " and ".join(missing) if len(missing) < 3 else f"{', '.join(missing[:-1])} and {missing[-1]}"
+            raise ApiError(
+                422, "invalid_request",
+                f"{who} {'has' if len(missing) == 1 else 'have'} no email address in this draft, so it can't go in your Drafts folder yet. Add the address to the draft first.",
+            )
+        return found, answered.get("thread") or None
 
     @staticmethod
     def _say(write, *args, **fields) -> None:
@@ -862,13 +888,14 @@ class State:
 
     async def _offer_save(
         self, draft: Draft, hand, acted, target: str, turn: dict, approver, cards: list[Proposal] | None, *, replaced: bool,
+        to: list[str] | None = None,
     ) -> tuple[Draft, str]:
         """June's own save, held by the gate (the Save drafts group says ask, or the turn read outside text). The owner is
         offered it on a card in the chat (added to ``cards``), or asked in a Desk task. Nothing is filed until they say yes,
         and what they say yes to is what is filed: an edit of the draft, a save by hand or taking the draft away withdraws the
         card (``Drafts.offer_save``)."""
         card_id = f"prop_keep_{secrets.token_hex(6)}"
-        to = draft.to or []  # what the card shows
+        to = draft.to or [] if to is None else to  # what the card shows: where the copy is addressed
 
         def done(copy: Copy) -> tuple[bool, str]:
             self._filed(self.drafts.get(draft.id), copy, by_owner=True, replaced=replaced, key=f"proposal:{card_id}")
@@ -1823,6 +1850,8 @@ class State:
                 if not acted.ran:
                     return self._held(acted, turn)
                 said, line = acted.value
+                if name == "read_message" and line is not None and turn is not None:
+                    turn.setdefault("read_mail", []).append(str(args.get("id") or "").strip())  # a draft written after this reply answers it
                 made = turn.pop("draft_id", None) if turn is not None else None  # taken out, so a later call can't reuse it
                 card = None
                 if name == "draft" and args.get("save_to_mail") and made:
@@ -2327,6 +2356,14 @@ class State:
             self.changes.task_done(task)
         if (jobs := getattr(self, "jobs", None)) is not None:
             jobs.task_ended(task)  # a run of a job that failed after it started
+
+    def _answer_logged(self, proposal: Proposal, result: str, who) -> None:
+        """A yes or no to a proposal, in the gate's log: which one, and from which device and with which key."""
+        intent = proposal.intent
+        self.gate.sentinel.approval(
+            intent.kind if intent else proposal.kind, intent.target if intent else proposal.title, result, proposal=proposal.id,
+            device=(who.device_id or "") if who else "", by=(who.name or "") if who else "", signed_with=who.signed_with if who else "",
+        )
 
     async def _keep_trying(self) -> None:
         """What couldn't be written is tried again every couple of seconds while any of it waits, so it is saved by itself once
