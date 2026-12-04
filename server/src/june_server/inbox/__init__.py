@@ -109,9 +109,16 @@ class Inbox:
 
     @property
     def store(self) -> InboxStore:
-        if self._store is None:
-            self._store = InboxStore(self.folder / "inbox.sqlite")
-        return self._store
+        store = self._store
+        if store is None:
+            # Made once, under the lock: the request thread behind /setup and the thread that reads a new account both
+            # ask at once, and two stores on one file make the second one's CREATE TABLE fail. ``stop`` swaps it under
+            # the same lock, so a store is never made while another is being closed.
+            with self._guard:
+                if self._store is None:
+                    self._store = InboxStore(self.folder / "inbox.sqlite")
+                store = self._store
+        return store
 
     def router(self):
         return make_router(self)
