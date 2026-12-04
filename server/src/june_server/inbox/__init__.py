@@ -586,7 +586,8 @@ class Inbox:
                     facts = self.held.allowed(thread.key, self._facts(thread, verdict, owner))  # not what the owner removed
                     if thread.source == "mail" and self.store.first_time(thread.key):
                         # Someone the owner never wrote to: nothing goes into the wiki until the owner keeps it.
-                        self.held.hold(thread.key, facts[: learn.MOST_FIRST_TIME_FACTS])
+                        senders = [(clean(name, 60), address) for name, address in self.store.senders(thread.key)]
+                        self.held.hold(thread.key, facts[: learn.MOST_FIRST_TIME_FACTS], senders)  # who wrote it is kept with each
                         facts = []
                     else:
                         self.held.hold(thread.key, [])

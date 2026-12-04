@@ -166,6 +166,18 @@ class InboxStore:
         names = [a.strip() for me, addr in rows for a in (addr.split(",") if me else [addr])]
         return not any(a.lower() in wrote for a in names)
 
+    def senders(self, key: str) -> list[tuple[str, str]]:
+        """Who wrote the messages of a thread that are not yours, as (name as sent, address), each address once, the newest
+        first. Only mail has addresses: a thread with none comes back empty."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT sender, addr FROM messages WHERE thread = ? AND me = 0 AND addr != '' ORDER BY at DESC, id DESC", (key,)
+            ).fetchall()
+        found: dict[str, tuple[str, str]] = {}
+        for name, addr in rows:
+            found.setdefault(addr.casefold(), (name, addr))
+        return list(found.values())
+
     # --- taking in and dropping ---
 
     def known_ids(self, source: str, account: str, folder: str) -> dict[str, tuple[str, str]]:

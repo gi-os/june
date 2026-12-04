@@ -46,7 +46,7 @@ USAGE = """june: set up and run June, your home AI.
   june serve             run the server in this window
   june check             look at the config and the home machines
   june connections       list the Claude apps signed in to MCP (open lets a new one in, revoke <id> ends one)
-  june memory review     facts from outside that read like an order, to keep or remove
+  june memory review     facts from outside waiting for you, from people you never wrote to or reading like an order
   june places plan       look at the place pages and print counts; apply and undo clean them up (june places --help)
   june app               make, check, run and install app packages (june app --help)
 
