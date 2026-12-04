@@ -59,8 +59,12 @@ struct LearnedView: View {
             Text("Learned").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
             Text("While you slept").font(.footnote).foregroundStyle(Color.ink3)
             HStack(spacing: 12) {
-                Text(Self.changesLine(count))
-                    .font(.footnote).foregroundStyle(Color.ink3)
+                if nights.isEmpty, store.nightsLoadFailed {
+                    LoadFailedLine(text: "Could not load changes") { Task { await store.refreshNights() } }
+                } else {
+                    Text(Self.changesLine(count))
+                        .font(.footnote).foregroundStyle(Color.ink3)
+                }
                 Spacer(minLength: 0)
                 NavigationLink {
                     WritingStyleView()

@@ -144,6 +144,10 @@ final class AppStore {
     var messages: [Message] = []
     /// True once the chat history has come in, so an empty chat is a new one and not one still loading.
     private(set) var chatLoaded = false
+    /// What could not be loaded, so a screen says so instead of looking empty (or spinning for good).
+    private(set) var chatLoadFailed = false
+    private(set) var nightsLoadFailed = false
+    private(set) var dayLoadFailed: Set<String> = []
     /// The same for the Map's boards.
     private(set) var boardsLoaded = false
     /// Your messages that didn't get a reply. Chat shows "Not sent" and Try again under them.
@@ -514,7 +518,7 @@ final class AppStore {
         // Clear first, so data from the previous source (sample data or another server) never lingers.
         today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; steerError = nil; queuedIDs = [:]; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
-        chatLoaded = false; boardsLoaded = false
+        chatLoaded = false; boardsLoaded = false; chatLoadFailed = false; nightsLoadFailed = false; dayLoadFailed = []
         unsentPhotos = [:]
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
@@ -535,9 +539,9 @@ final class AppStore {
             let v = try await chatHistory(from: api); guard current() else { return }
             messages = v; chatSeenUpTo = v.last?.createdAt ?? .distantPast
             chatLoaded = true
-        } catch { if current() { fail(error) } }
+        } catch { if current() { chatLoadFailed = true; fail(error) } }
         do { let v = try await api.map().boards; guard current() else { return }; boards = v; boardsLoaded = true } catch { if current() { fail(error) } }
-        do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
+        do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { nightsLoadFailed = true; fail(error) } }
         do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
         guard current() else { return }
         await loadDay(todayKey)
@@ -561,7 +565,10 @@ final class AppStore {
             let page = try await api.day(key)
             guard version == apiVersion else { return }   // another server took over meanwhile
             if dayPages[key] != page { dayPages[key] = page }
-        } catch { if version == apiVersion, dayPages[key] == nil { fail(error) } }
+            dayLoadFailed.remove(key)
+        } catch {
+            if version == apiVersion, dayPages[key] == nil { dayLoadFailed.insert(key); fail(error) }
+        }
     }
     @ObservationIgnored private var loadingDays: Set<String> = []
 
@@ -775,9 +782,13 @@ final class AppStore {
         guard let api else { return }
         let version = apiVersion
         await loadTask?.value
-        guard !Task.isCancelled, version == apiVersion,
-              let loaded = try? await api.nights(limit: 7), !Task.isCancelled, version == apiVersion else { return }
+        guard !Task.isCancelled, version == apiVersion else { return }
+        guard let loaded = try? await api.nights(limit: 7), !Task.isCancelled, version == apiVersion else {
+            if nights.isEmpty, !Task.isCancelled, version == apiVersion { nightsLoadFailed = true }   // what is shown stays if there is any
+            return
+        }
         nights = loaded
+        nightsLoadFailed = false
     }
 
     /// The ids of what June says by herself, not as the reply to a message sent from here (the server's
