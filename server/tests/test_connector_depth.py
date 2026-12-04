@@ -204,8 +204,8 @@ def test_removing_an_account_signs_it_out_and_ends_its_grants_only(home, acme):
     import datetime as dt
 
     later = dt.datetime.now().astimezone() + dt.timedelta(hours=2)
-    mine = state.grants.add(kind="mcp.call", target=f"{ACME}/create_page@{work}", mode="until", until=later)
-    main = state.grants.add(kind="mcp.call", target=f"{ACME}/create_page@main", mode="until", until=later)
+    mine = state.grants.add(made_by="terminal", kind="mcp.call", target=f"{ACME}/create_page@{work}", mode="until", until=later)
+    main = state.grants.add(made_by="terminal", kind="mcp.call", target=f"{ACME}/create_page@main", mode="until", until=later)
     assert home.delete(f"/v1/sources/{ACME}/accounts/{work}").status_code == 204
     until(lambda: not state.grants.get(mine.id).active)
     assert state.grants.get(main.id).active and "accounts" not in source(home)
@@ -368,7 +368,7 @@ def test_finishing_a_sign_in_for_more_scopes_is_a_new_sign_in_that_asks_again(re
     try:
         sign_in(client, acme, allow_changes=False)
         state = client.app.state.june
-        grant = state.grants.add(kind="mcp.call", target=f"{ACME}/get_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
+        grant = state.grants.add(made_by="terminal", kind="mcp.call", target=f"{ACME}/get_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
         proposal = client.patch(f"/v1/sources/{ACME}/accounts/main", json={"mode": "ask"}).json()
         before = state.connectors.items[ACME].sign_in_id()
         query = query_of(acme.page(proposal["url"]))
@@ -399,7 +399,7 @@ def test_after_a_cancelled_upgrade_the_grants_stay_and_the_same_mode_request_ope
     try:
         sign_in(client, acme, allow_changes=False)
         state = client.app.state.june
-        grant = state.grants.add(kind="mcp.call", target=f"{ACME}/get_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
+        grant = state.grants.add(made_by="terminal", kind="mcp.call", target=f"{ACME}/get_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
         first = client.patch(f"/v1/sources/{ACME}/accounts/main", json={"mode": "ask"}).json()
         decide(client, first["proposal"])  # the owner says yes to changes, then cancels the page
         until(lambda: state.connectors.items[ACME].mode == "ask")

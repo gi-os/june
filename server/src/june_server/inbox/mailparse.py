@@ -59,6 +59,7 @@ class Mail:
 class _Text(HTMLParser):
     SKIP = {"script", "style", "head", "title"}
     BREAK = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "table", "blockquote"}
+    CELL = {"td", "th"}
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -70,12 +71,16 @@ class _Text(HTMLParser):
             self._skip += 1
         elif tag in self.BREAK:
             self.parts.append("\n")
+        elif tag in self.CELL:
+            self.parts.append(" ")
 
     def handle_endtag(self, tag):
         if tag in self.SKIP and self._skip:
             self._skip -= 1
         elif tag in self.BREAK:
             self.parts.append("\n")
+        elif tag in self.CELL:
+            self.parts.append(" ")  # the cells of a table row are not one word
 
     def handle_data(self, data):
         if not self._skip:
