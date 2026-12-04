@@ -20,6 +20,22 @@ final class AccessibilityAuditTests: XCTestCase {
         continueAfterFailure = true
     }
 
+    /// A home model with Claude ready as an agent (the sample server's default) says what can go to Claude too.
+    @MainActor func testLearnedOnAHomeModelWithClaudeReady() throws {
+        let app = launch(["-JuneTab", "learned"])
+        waitForTabs(app)
+        XCTAssertTrue(app.staticTexts["Stays at home, except what June sends to Claude to answer you."].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["Stays on your machines at home."].exists)
+    }
+
+    /// On a server that runs on Claude, the line under Learned says what goes to Claude (`-JuneCloudBrain YES`).
+    @MainActor func testLearnedOnAClaudeServer() throws {
+        let app = launch(["-JuneTab", "learned", "-JuneCloudBrain", "YES"])
+        waitForTabs(app)
+        XCTAssertTrue(app.staticTexts["Stays at home, except what June sends to Claude to answer you."].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["Stays on your machines at home."].exists)
+    }
+
     @MainActor
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
@@ -347,9 +363,9 @@ final class AccessibilityAuditTests: XCTestCase {
         try audit(app, screen: "Place card")
     }
     @MainActor func testLearned() throws {
-        let app = launch(["-JuneTab", "learned"])
+        let app = launch(["-JuneTab", "learned", "-JuneHomeOnly", "YES"])
         waitForTabs(app)
-        let badge = app.staticTexts["All of this stays on your devices"]
+        let badge = app.staticTexts["Stays on your machines at home."]
         XCTAssertTrue(badge.waitForExistence(timeout: 15))
         try audit(app, screen: "Learned", stops: [.start, .end], endMarker: badge)
         let tabs = app.tabBars.firstMatch
