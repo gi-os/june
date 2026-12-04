@@ -104,7 +104,7 @@ final class LinkBehindSheetUITests: XCTestCase {
                                "-JuneTab", "today", "-JuneNoGate", "YES", "-JuneSetup", "YES",
                                "-JuneOpenLink", "june://settings/autonomy"]
         app.launch()
-        let notNow = app.buttons["Not now"]
+        let notNow = app.buttons["setupNotNow"]
         XCTAssertTrue(notNow.waitForExistence(timeout: 15), "Setup didn't show first")
         XCTAssertFalse(app.navigationBars["On her own"].exists, "The link opened over Setup")
         notNow.tap()
