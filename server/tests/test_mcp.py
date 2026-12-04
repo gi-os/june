@@ -235,7 +235,7 @@ def test_the_public_address_comes_from_config(settings):
     from june_server.config import ServerSettings
 
     public = dataclasses.replace(settings, server=ServerSettings(data_dir=settings.server.data_dir, public_url="https://june.example.com/v1/"))
-    with TestClient(create_app(public)) as client:
+    with TestClient(create_app(public), client=("127.0.0.1", 50000)) as client:
         server = client.get("/.well-known/oauth-authorization-server").json()
         assert server["issuer"] == "https://june.example.com"
         assert server["token_endpoint"] == "https://june.example.com/oauth/token"
@@ -249,7 +249,7 @@ def test_the_claude_app_s_own_address_wins_over_the_phone_s(settings):
     from june_server.config import ServerSettings
 
     both = ServerSettings(data_dir=settings.server.data_dir, public_url="https://phone.example-tailnet.test", connect_url="https://june.example.com/")
-    with TestClient(create_app(dataclasses.replace(settings, server=both))) as client:
+    with TestClient(create_app(dataclasses.replace(settings, server=both)), client=("127.0.0.1", 50000)) as client:
         server = client.get("/.well-known/oauth-authorization-server").json()
         assert server["issuer"] == "https://june.example.com"
         resource = client.get("/.well-known/oauth-protected-resource").json()
@@ -260,7 +260,7 @@ def test_a_server_with_only_the_claude_app_s_tunnel_has_no_docs(settings):
     import dataclasses
 
     tunnel = dataclasses.replace(settings, server=dataclasses.replace(settings.server, connect_url="https://june.example.com", docs=True))
-    with TestClient(create_app(tunnel)) as client:
+    with TestClient(create_app(tunnel), client=("127.0.0.1", 50000)) as client:
         for path in ("/docs", "/redoc", "/openapi.json"):
             assert client.get(path).status_code == 404, path
 
@@ -272,7 +272,7 @@ def test_a_client_at_the_phone_s_address_signs_in_there(settings):
     from june_server.config import ServerSettings
 
     both = ServerSettings(data_dir=settings.server.data_dir, public_url="https://phone.example-tailnet.test", connect_url="https://june.example.com")
-    with TestClient(create_app(dataclasses.replace(settings, server=both))) as client:
+    with TestClient(create_app(dataclasses.replace(settings, server=both)), client=("127.0.0.1", 50000)) as client:
         private = {"host": "phone.example-tailnet.test"}
         refusal = client.post("/mcp", headers=private, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).headers["www-authenticate"]
         assert 'resource_metadata="https://phone.example-tailnet.test/.well-known/oauth-protected-resource/mcp"' in refusal
@@ -656,7 +656,7 @@ def test_apps_that_were_never_approved_are_forgotten_when_the_server_starts(sett
     client.__exit__(None, None, None)
     real = clock.now
     monkeypatch.setattr(clock, "now", lambda: real() + dt.timedelta(hours=2))
-    with TestClient(create_app(settings)) as again:
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as again:
         assert again.app.state.connect.store.client_count() == 0
 
 
@@ -725,7 +725,7 @@ def test_refresh_tokens_from_before_are_cut_to_two_weeks_when_the_server_starts(
         item["expires_at"] = int(time.time()) + 60 * 24 * 3600  # what the old lifetime gave
     path.write_text(json.dumps(saved))
     client.__exit__(None, None, None)
-    with TestClient(create_app(settings)) as again:
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as again:
         kept = json.loads(path.read_text())["refresh"].values()
         assert kept and all(item["expires_at"] <= time.time() + 14 * 24 * 3600 + 60 for item in kept)
         assert refreshed(again, app, issued["refresh_token"]).status_code == 200  # cut down, still good today
@@ -862,7 +862,7 @@ def test_connections_from_before_get_device_ids_when_the_server_starts(settings,
             item["connection"] = old
     path.write_text(json.dumps(saved))
     client.__exit__(None, None, None)
-    with TestClient(create_app(settings)) as again:
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as again:
         (connection,) = again.app.state.connect.store.connections()
         assert connection["id"] == key  # the same id, as a device's
         assert rpc(again, issued["access_token"], "tools/list").status_code == 200  # its tokens came along
@@ -883,7 +883,7 @@ def test_tokens_are_kept_as_hashes(client, tokens, settings):
 def test_tokens_and_clients_survive_a_restart(settings, client, tokens):
     app, issued = tokens
     client.__exit__(None, None, None)
-    with TestClient(create_app(settings)) as again:
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as again:
         assert rpc(again, issued["access_token"], "tools/list").status_code == 200
         renewed = again.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": app["client_id"], "refresh_token": issued["refresh_token"]})
         assert renewed.status_code == 200
@@ -975,7 +975,7 @@ def test_learned_remembers_across_a_restart(settings, client, claude_code):
     first = claude_changes(client)
     assert client.post(f"/v1/learned/changes/{first[0]['id']}/undo").status_code == 204
     client.__exit__(None, None, None)
-    with TestClient(create_app(settings)) as again:
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as again:
         token = pair(again)
         again.headers["Authorization"] = f"Bearer {token}"
         shown = claude_changes(again)
@@ -1097,7 +1097,7 @@ def test_when_the_model_is_down_tell_june_says_so_and_saves_nothing(settings):
     import dataclasses
 
     down = dataclasses.replace(settings, gpu=GpuSettings(base_url="http://127.0.0.1:9/v1", main_model="test-model"))
-    with TestClient(create_app(down)) as client:
+    with TestClient(create_app(down), client=("127.0.0.1", 50000)) as client:
         token = pair(client)
         client.headers["Authorization"] = f"Bearer {token}"
         text = refused(client, token, "tell_june", notes="Maya likes tea.")
@@ -1150,7 +1150,7 @@ def test_on_a_real_server_there_are_only_the_owners_own_pages(settings, tmp_path
 
     config = tmp_path / "june.local.toml"
     config.write_text("")
-    with TestClient(create_app(dataclasses.replace(settings, source=config))) as client:
+    with TestClient(create_app(dataclasses.replace(settings, source=config)), client=("127.0.0.1", 50000)) as client:
         token = pair(client)
         client.headers["Authorization"] = f"Bearer {token}"
         assert said(client, token, "list_pages") == "No pages yet."  # no sample pages here

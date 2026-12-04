@@ -88,6 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         told("a device removed earlier", count, stale)
     # An approval from a removed device that hasn't started doesn't run.
     app.state.june.proposals.device_here = lambda device_id: app.state.devices.digest_of(device_id) is not None
+    app.state.devices.note = lambda *what: app.state.june.gate.sentinel.admin(*what)  # a new device, one let in, one removed: the gate's log
     app.state.june.notifier.paired = app.state.devices.paired  # and a phone removed some other way is never pushed to
     app.state.june.notifier.digest_of = app.state.devices.digest_of
     # One way to write a change that matters (saving.py), for each store that writes one: a failed write is a 503 that says so,

@@ -89,5 +89,6 @@ def add_keys(body: DeviceKeys, request: Request) -> Device:
 @router.delete("/devices/{device_id:device_id}", status_code=204, response_class=Response)
 def unpair(device_id: str, request: Request) -> None:
     """Unpair a device. It only takes power away, so any app device may unpair any other."""
-    if request.app.state.devices.revoke_id(device_id) is None:
+    me = calling_device(request) or {}  # who asked: its name and id go in the gate's log
+    if request.app.state.devices.revoke_id(device_id, by=me.get("device_name") or "app", actor=me.get("id") or "") is None:
         raise not_found("Device")

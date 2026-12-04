@@ -66,8 +66,11 @@ def devices_command(argv: list[str], tools: Tools) -> int:
         if not args.device:
             say("Say which one: june devices revoke <id>. The ids are in june devices.")
             return 2
+        from .sentinel import Sentinel  # late: only a removal writes to the log
+
+        devices.note = Sentinel(folder, repair=False).admin  # the gate's log, as the server writes it
         try:
-            removed = devices.revoke_id(args.device)
+            removed = devices.revoke_id(args.device, by="terminal")
         except RemovalNotSaved:  # a full disk: nothing was written, so it is still paired
             say(f"Could not remove {args.device}: the change could not be saved, so nothing was removed and it is still paired. Free some space and run this again.")
             return 1
