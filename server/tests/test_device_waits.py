@@ -22,7 +22,7 @@ from helpers import fails, ok
 from phone import Phone
 from june_server import clock, control, intents, signing, waiting
 from june_server.app import create_app
-from june_server.devices import MOST_WAITING, TOO_MANY_WAITING, Devices, open_window, window_hash
+from june_server.devices import MOST_WAITING, TOO_MANY_WAITING, Devices, clean_name, open_window, window_hash
 from june_server.sentinel import read_tail
 from june_server.web.sessions import COOKIE
 from test_signed_approvals import Device, finished, pair, request_for, server, switch_on  # noqa: F401 (the fixture)
@@ -52,6 +52,15 @@ def names(device):
 def gate_lines(server) -> list[dict]:
     """What the gate's log says about devices that wait."""
     return [entry for entry in read_tail(server.app.state.sentinel.audit_path, 500) if entry.get("kind") == "device.add"]
+
+
+def nothing_left(server, device_id: str) -> None:
+    """A device that was turned down or ran out leaves nothing behind: not in the list, no request waiting for it on the
+    owner's phones, nothing it held open."""
+    assert server.app.state.devices.by_id(device_id) is None
+    june = server.app.state.june
+    assert [item.id for item in june.proposals.all("waiting") if item.id.startswith("prop_dev_")] == []
+    assert server.app.state.streams.count(device_id) == 0
 
 
 def code_of(fingerprint: str) -> str:
@@ -217,6 +226,43 @@ def test_one_push_goes_out_in_fixed_words_with_no_name_and_no_code(server):
     assert note.revision is None and note.proposal_id.startswith("prop_dev_")  # tier auth: the app opens, never the lock screen
 
 
+def test_a_device_that_waits_cannot_get_an_open_stream(server):
+    pair(server, "iPhone", Phone())
+    ipad = pair(server, "iPad", Phone())
+    for path in ("/v1/today/stream", "/v1/stream/learned"):
+        with server.stream("GET", path, headers=ipad._auth()) as response:
+            response.read()
+            assert response.status_code == 403 and response.json()["error"]["code"] == "not_approved"
+    assert server.app.state.streams.count(ipad.id) == 0
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "iPad\u202e\n<b>bold</b> `rm -rf` \U0001F600",  # a right-to-left mark, a line break, markup, backticks, an emoji
+        "Maya\u2019s \"iPad\" '; DROP TABLE devices; --",
+        "\t\x00\x1b[31mred\x1b[0m",
+        "\U0001F600\U0001F600\U0001F600",  # nothing plain at all
+    ],
+)
+def test_a_name_with_odd_characters_shows_only_inside_the_fixed_words(server, name):
+    phone = pair(server, "iPhone", Phone())
+    stranger = pair(server, name, Phone())
+    seen = phone.proposal(request_for(phone, stranger))
+    plain = signing.plain_name(clean_name(name))  # the server first keeps what a terminal can print (devices.clean_name)
+    assert len(plain) <= 24 and all(char.isalnum() or char in " -._" for char in plain) and plain == plain.strip()
+    code = status(stranger)["check_code"]
+    who = f"A device named '{plain}'" if plain else "A device"
+    assert seen["title"] == TITLE and seen["summary"] == f"{who} is waiting for your OK. Check that your new device shows {code}."
+    for detail in seen["details"]:
+        assert plain not in detail["value"] or not plain  # never in a detail of its own
+    text = phone.get(f"/v1/proposals/{seen['id']}/content").text
+    assert all(char not in text for char in ("\u202e", "\x1b", "\x00", "\U0001F600")) and "<b>" not in text
+    june = server.app.state.june
+    note = june.notifier.waiting_note(june.proposals.get(seen["id"]))
+    assert (note.title, note.body) == (TITLE, "Open June to check its code and approve it.")
+
+
 # --- how it ends --------------------------------------------------------------------------------------------
 
 
@@ -257,6 +303,7 @@ def test_turning_a_device_down_removes_it_at_once_and_it_is_told_why(server):
     assert got["state"] == "denied" and got["name"] == "iPad" and "check_code" not in got
     assert fails(ipad.get("/v1/today"), 403, "not_approved")["error"]["message"] == NOT_APPROVED
     assert [entry["result"] for entry in gate_lines(server)] == ["waiting", "denied"]
+    nothing_left(server, ipad.id)
 
 
 def test_an_hour_with_no_answer_ends_it_having_seen_nothing(server, monkeypatch):
@@ -274,6 +321,7 @@ def test_an_hour_with_no_answer_ends_it_having_seen_nothing(server, monkeypatch)
     entries = [item for item in ok(phone.get("/v1/activity"), contract.ACTIVITY_PAGE)["items"] if item["title"] == said]
     assert len(entries) == 1 and "undo" not in entries[0]
     assert [entry["result"] for entry in gate_lines(server)] == ["waiting", "expired"]
+    nothing_left(server, ipad.id)
 
 
 def test_the_sweep_removes_one_that_nobody_calls_for(server, monkeypatch):
