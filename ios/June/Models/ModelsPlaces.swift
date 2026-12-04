@@ -56,8 +56,14 @@ enum PlacesText {
     /// "1 item", "12 items".
     static func count(_ n: Int) -> String { n == 1 ? "1 item" : "\(n) items" }
 
-    /// "3 places".
-    static func summary(_ n: Int) -> String { n == 1 ? "1 place" : "\(n) places" }
+    /// "3 places", and when the map cannot show all of them at once, "3 places · too far apart to show at once".
+    static func summary(_ n: Int, tooFar: Bool = false) -> String {
+        let places = n == 1 ? "1 place" : "\(n) places"
+        return tooFar ? "\(places) · too far apart to show at once" : places
+    }
+
+    /// What "Show everything" says when it cannot show everything.
+    static let tooFar = "These places are too far apart to show at once."
 
     /// The line under a place's name: "12 items · seen 3 days ago".
     static func detail(_ place: MapPlace) -> String {
@@ -67,8 +73,9 @@ enum PlacesText {
 }
 
 enum PlacesRegion {
-    /// A region that holds every place, with room around it. One place, or a few very close ones, gets a close view.
-    static func fit(_ places: [MapPlace]) -> MKCoordinateRegion? {
+    /// A region that holds every place, with room around it (`margin` times what they span). One place, or a few very
+    /// close ones, gets a close view.
+    static func fit(_ places: [MapPlace], margin: Double = 1.4) -> MKCoordinateRegion? {
         let points = places.filter(\.isValid)
         guard let first = points.first else { return nil }
         var minLat = first.latitude, maxLat = first.latitude, minLon = first.longitude, maxLon = first.longitude
@@ -76,9 +83,18 @@ enum PlacesRegion {
             minLat = min(minLat, p.latitude); maxLat = max(maxLat, p.latitude)
             minLon = min(minLon, p.longitude); maxLon = max(maxLon, p.longitude)
         }
-        let latSpan = min(max((maxLat - minLat) * 1.4, 0.02), 170)
-        let lonSpan = min(max((maxLon - minLon) * 1.4, 0.02), 350)
+        let latSpan = min(max((maxLat - minLat) * margin, 0.02), 170)
+        let lonSpan = min(max((maxLon - minLon) * margin, 0.02), 350)
         return MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2, longitude: (minLon + maxLon) / 2),
                                   span: MKCoordinateSpan(latitudeDelta: latSpan, longitudeDelta: lonSpan))
+    }
+
+    /// The places that are not inside `visible`, the area a map shows (it can reach past the 180th meridian).
+    static func outside(_ visible: MKMapRect, of places: [MapPlace]) -> [MapPlace] {
+        let world = MKMapSize.world.width
+        return places.filter(\.isValid).filter { place in
+            let point = MKMapPoint(place.coordinate)
+            return ![0, -world, world].contains { visible.contains(MKMapPoint(x: point.x + $0, y: point.y)) }
+        }
     }
 }

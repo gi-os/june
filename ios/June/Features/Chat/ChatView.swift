@@ -192,23 +192,9 @@ struct ChatView: View {
     // MARK: Composer
 
     private var slashRow: some View {
-        HStack(spacing: 6) {
-            ForEach(["/remember", "/brief", "/map"], id: \.self) { command in
-                Button {
-                    draft = command + " "
-                    composerFocused = true
-                } label: {
-                    Text(command)
-                        .font(.mono())
-                        .foregroundStyle(Color.ink3)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 32)
-                        .background(Color.card.opacity(0.75), in: Capsule())
-                        .overlay(Capsule().stroke(Color.chipLine, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Command \(command)")
-            }
+        SlashChips { command in
+            draft = command + " "
+            composerFocused = true
         }
     }
 
