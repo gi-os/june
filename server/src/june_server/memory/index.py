@@ -15,7 +15,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-from .pagefile import Page
+from .pagefile import Page, source_title
 
 SCHEMA = "1"
 MOST_HITS = 2000  # chunks looked at for one query
@@ -148,13 +148,22 @@ class WikiIndex:
 
     def remember_source(self, source_id: str, kind: str, title: str, at: str) -> None:
         with self._lock, self._db:
-            self._db.execute("INSERT OR REPLACE INTO sources VALUES (?, ?, ?, ?)", (source_id, kind, title, at))
+            self._db.execute("INSERT OR REPLACE INTO sources VALUES (?, ?, ?, ?)", (source_id, kind, source_title(title, kind), at))
 
     def remember_sources(self, rows: list[tuple[str, str, str, str]]) -> None:
         """``remember_source`` for many, as one transaction (one commit, not one for each)."""
         if rows:
             with self._lock, self._db:
-                self._db.executemany("INSERT OR REPLACE INTO sources VALUES (?, ?, ?, ?)", rows)
+                self._db.executemany(
+                    "INSERT OR REPLACE INTO sources VALUES (?, ?, ?, ?)", [(i, kind, source_title(title, kind), at) for i, kind, title, at in rows]
+                )
+
+    def clean_source_titles(self) -> int:
+        """Rewrite the titles kept here that ``source_title`` changes. Returns how many."""
+        with self._lock, self._db:
+            changed = [(source_title(title, kind), i) for i, kind, title in self._db.execute("SELECT id, kind, title FROM sources").fetchall() if source_title(title, kind) != title]
+            self._db.executemany("UPDATE sources SET title = ? WHERE id = ?", changed)
+        return len(changed)
 
     def source_time(self, source_id: str) -> str | None:
         with self._lock:

@@ -155,6 +155,7 @@ from .redact import fence
 from .sentinel import Sentinel
 from .push import Note, Notifier
 from .memory.pagefile import Source as PageSource
+from .memory.pagefile import source_title
 from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
@@ -596,6 +597,7 @@ class State:
         if self.real:
             self.suggestions.resume()
             self.inbox.start()
+            self._clean_source_labels()
         if self.real:
             self._tell_restart()
         self.checkins.start()
@@ -613,6 +615,26 @@ class State:
         if self.real:
             self.saver.start()  # the reserve
             self._saver_job = asyncio.create_task(self._keep_trying())
+
+    def _clean_source_labels(self) -> None:
+        """A source's label is what the owner said or the mail's subject: it is written with codes and numbers taken out now
+        (``pagefile.source_title``). Labels written before that are rewritten here, in the pages and in the index, once;
+        a start with nothing to rewrite writes nothing and says nothing."""
+        try:
+            changed = self.mine.store.clean_source_titles()
+            kept = self.mine.index.clean_source_titles()
+            if changed:
+                self.mine.index.rebuild(self.mine.store.pages(), self.mine.store.head())
+        except Exception as problem:  # the notes are as they were; the next start tries again
+            log.warning("Couldn't clean the source labels of the notes (%s)", type(problem).__name__)
+            return
+        if changed or kept:
+            log.info("Cleaned %s source labels in the notes (%s in the index)", changed, kept)
+            self.record_change(
+                "changed", f"Removed private details from {changed or kept} source label{'s' if (changed or kept) != 1 else ''} in your notes",
+                detail="They quoted a code, a card number or a password. The notes' history still has the old words: june sources plan shows how much.",
+                on_her_own=True,
+            )
 
     _RESTART_WORDS = {
         "failed": "I restarted before that finished. It may or may not have happened. Check before asking again.",
@@ -4145,7 +4167,7 @@ class State:
             return
         page = store.find(about) or store.create(kind, about)
         who = "claude" if cloud else "home"  # the same words noted at home and with Claude are two sources
-        source = PageSource(kind="chat", id="src_" + hashlib.sha256(f"chat:{who}:{page.id}:{said}:{fact}".encode()).hexdigest()[:16], title=" ".join(said.split())[:80].strip() or fact[:80])  # one line, as a source title must be
+        source = PageSource(kind="chat", id="src_" + hashlib.sha256(f"chat:{who}:{page.id}:{said}:{fact}".encode()).hexdigest()[:16], title=source_title(said, "chat") if said.strip() else fact[:80])  # what a title may hold is decided in one place, on the whole text before it is cut
         self.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
         if cloud:
             self._note_cloud_source(source.id)  # before the fact exists: it is never there without its mark

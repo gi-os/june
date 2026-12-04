@@ -49,6 +49,7 @@ from pydantic import ValidationError
 from . import clock
 from .brain import SCHEDULED, SOURCE_CATEGORY, ModelError
 from .errors import ApiError, not_found
+from .memory.pagefile import source_title
 from .models import Card, ImageRef, Message, Proposal, Queue, QueueItem, Steer, Thread, ThreadFrom, ThreadLink, dump, iso
 from .privacy import Route
 
@@ -520,7 +521,7 @@ class Chat:
         if card.body:
             lines.append(card.body)
         if card.sources:
-            lines.append("From: " + "; ".join(source.title for source in card.sources[:8]))
+            lines.append("From: " + "; ".join(source_title(source.title, source.kind) for source in card.sources[:8]))
         return Message(
             id=f"card_{card.id}", role="june", text="\n".join(lines), created_at=card.created_at,
             memory=[], tools=[], skills=[], model="",

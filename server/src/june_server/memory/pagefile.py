@@ -117,6 +117,25 @@ class Page:
         return list(dict.fromkeys([*found, *self.links]))
 
 
+# --- what a source's title may hold ----------------------------------------------
+
+SOURCE_TITLE_MOST = 80
+
+
+def source_title(title: str | None, kind: str = "note", most: int = SOURCE_TITLE_MOST) -> str:
+    """What the title of a source may hold: the words with codes, passwords, card numbers, keys and links that sign in
+    taken out of the *whole* text first (so a number cut in half at ``most`` can't slip by), on one line, no square
+    brackets, at most ``most`` characters. A title with nothing left is the kind of source ("Chat").
+
+    This is the one function that decides it. The page writer (``WikiStore``) and the index call it for every source they
+    keep, and what shows a title to a model (a page read over MCP, the "From:" line of a card thread) calls it again, so
+    a label written before it was this strict reads clean too. Same words in, same words out: ``source_title(x)`` of its
+    own answer is itself."""
+    from ..importer import clean  # here, not at the top: the importer imports this module
+
+    return clean(title, most) or kind.title()
+
+
 # --- the pieces of a line ---------------------------------------------------
 
 WIKI_LINK = re.compile(r"\[\[([^\[\]\n]+)\]\]")
