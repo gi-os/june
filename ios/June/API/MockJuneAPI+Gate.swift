@@ -189,12 +189,24 @@ extension MockJuneAPI {
     private static func nap(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
     private static let gateNotFound = JuneAPIError.server(status: 404, code: "not_found", message: "Not found")
 
-    func gate() async throws -> Gate { await Self.nap(80); return MockGateState.shared.currentGate() }
+    /// `-JuneNoGate YES`: the sample server answers like a 0.7.0 one, with autonomy and devices and no gate (for UI tests).
+    static let noGateDemo = LaunchFlags.bool("JuneNoGate")
 
-    func pauseGate(why: String?) async throws -> Gate { await Self.nap(120); return MockGateState.shared.pause(why: why) }
+    func gate() async throws -> Gate {
+        await Self.nap(80)
+        if Self.noGateDemo { throw Self.gateNotFound }
+        return MockGateState.shared.currentGate()
+    }
+
+    func pauseGate(why: String?) async throws -> Gate {
+        await Self.nap(120)
+        if Self.noGateDemo { throw Self.gateNotFound }
+        return MockGateState.shared.pause(why: why)
+    }
 
     func resumeGate() async throws -> GateResume {
         await Self.nap(120)
+        if Self.noGateDemo { throw Self.gateNotFound }
         if MockGateState.shared.currentGate().hasProblem {
             throw JuneAPIError.server(status: 409, code: "conflict", message: "June can't resume until the problem is fixed")
         }
