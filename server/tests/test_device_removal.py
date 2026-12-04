@@ -382,6 +382,44 @@ def test_a_call_in_flight_ends_when_its_device_is_removed(client, remove, monkey
     until(lambda: cancelled)  # and the answer was cancelled, not left to run
 
 
+@pytest.mark.parametrize("remove", REMOVALS)
+@pytest.mark.parametrize("frame", [{"type": "say", "id": "t1", "text": "tell me something"}, {"type": "image", "id": "img_1"}])
+def test_a_removed_devices_frame_on_an_open_call_is_not_acted_on(client, remove, frame, monkeypatch):
+    """What comes in is checked as what goes out is. The close from ``watch`` is taken away here, so only the check on each
+    received frame stands: the socket closes, no message is kept, no model is asked, no card is made."""
+    acted = []
+
+    async def no_watch(*args, **kwargs):
+        return asyncio.create_task(asyncio.sleep(3600))  # nothing ends the call but the check on what the phone sends
+
+    async def speaking(pause):
+        acted.append("answer")
+        yield "word "
+
+    async def looked(send, socket, image_id, real):
+        acted.append("image")
+
+    monkeypatch.setattr("june_server.routes.call.watch", no_watch)
+    monkeypatch.setattr("june_server.routes.call._sample_words", speaking)
+    monkeypatch.setattr("june_server.routes.call._image", looked)
+    kept = client.app.state.june.messages[:]
+    asked = []
+    original = type(client.app.state.june).add_your_message
+    monkeypatch.setattr(type(client.app.state.june), "add_your_message", lambda self, *a, **k: asked.append(a) or original(self, *a, **k))
+    token, device_id = pair(client)
+    with client.websocket_connect("/v1/call", headers={"Authorization": f"Bearer {token}"}) as socket:
+        assert socket.receive_json() == {"type": "state", "state": "listening"}
+        remove(client, device_id, token)
+        socket.send_json(frame)
+        after = []
+        with pytest.raises(WebSocketDisconnect) as closed:
+            while True:
+                after.append(socket.receive_json())
+    assert closed.value.code == 1008
+    assert after == [] and acted == [] and asked == []  # nothing sent back, nothing started, nothing kept
+    assert client.app.state.june.messages == kept
+
+
 # --- every stream sends through the one helper, and a removed device is sent nothing ---
 
 SSE_ROUTES = ["/v1/today/stream", "/v1/tasks/{task_id}/events", "/v1/chat/messages", "/v1/chat/messages/{message_id}/reply"]

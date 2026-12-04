@@ -24,6 +24,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from .. import clock, sample
 from ..brain import ModelError
 from ..deps import bearer_token, token_is_known
+from ..deps_token import still_here
 from ..errors import ApiError
 from ..models import Card, dump
 from ..streams import send_text, watch
@@ -133,6 +134,11 @@ async def call(socket: WebSocket) -> None:
         while True:
             message = await socket.receive()
             if message["type"] == "websocket.disconnect":
+                return
+            if not still_here(socket, apps_only=True):
+                # Checked on what comes in, as send_text checks what goes out: a removed device's frame is not acted on
+                # (no message kept, no model request), whatever its timing against the close from watch().
+                await signed_out()
                 return
             if message.get("text") is None:
                 # No audio in 0.4: speech stays on the phone. An older app still sends it; say so once.
