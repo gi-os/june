@@ -752,10 +752,11 @@ class Notifier:
     # --- privacy: nothing that must stay home goes through Apple ---
 
     def blocked(self) -> frozenset[str]:
-        """The privacy categories that never go in a push: never_send, recordings and Money always, and the
-        spaces whose content stays home."""
+        """The privacy categories that never go in a push: never_send, meetings and Money always, and the spaces whose
+        content stays home. Meetings stay out of a push even when they may go to Claude: what the owner's key signs to let
+        them out names Claude, not the push service (issue 763)."""
         privacy = self.state.privacy
-        return frozenset([*privacy.settings.never_send, "recordings", "money", *privacy.kept_spaces()])
+        return frozenset([*privacy.settings.never_send, "meetings", "money", *privacy.kept_spaces()])
 
     def is_private(self, *, categories: tuple[str, ...] = (), text: str = "") -> bool:
         from .brain import SOURCE_CATEGORY
@@ -769,6 +770,7 @@ class Notifier:
             or privacy.touches(text)
             or privacy.touches_spaces(text)
             or _TOUCHES["money"].search(text)
+            or _TOUCHES["meetings"].search(text)  # meeting notes or a transcript in words, whatever the list says
         )
 
     def categories_of(self, pages, words: list[str] | None = None) -> set[str]:
