@@ -69,7 +69,6 @@ struct TodayView: View {
         HStack(spacing: 10) {
             Text("june").serif(28, relativeTo: .title)
             Spacer()
-            Text("Awake").font(.caption.weight(.medium))
             PebbleView(pebble: .clay, width: 30, height: 26)
             if wide { settingsButton }
         }
@@ -98,6 +97,11 @@ struct TodayView: View {
                     .padding(.leading, -8)
             } else if let error = store.errorMessage {
                 Text(error).font(.subheadline.weight(.medium)).foregroundStyle(Color.cream)
+            }
+            if live.hasLoaded, live.cards.isEmpty, store.today != nil {
+                Text("Nothing new right now. Cards from June show up here.")
+                    .font(.subheadline).foregroundStyle(Color.cream)
+                    .shadow(color: Color(hex: 0x0A0E16, opacity: 0.5), radius: 3, y: 1)
             }
         }
         .padding(.top, 40)
@@ -129,6 +133,7 @@ struct TodayCardView: View {
     @Environment(LiveCardsStore.self) private var live
     @Environment(ActionsStore.self) private var actions
     @Environment(ThreadsStore.self) private var threads
+    @Environment(\.dynamicTypeSize) private var typeSize
     let card: Card
     var openMoney: () -> Void = {}
     @State private var viewing: ImageRef?
@@ -180,26 +185,29 @@ struct TodayCardView: View {
                         .padding(.top, 10)
                 }
 
-                HStack(alignment: .top, spacing: 4) {
-                    FlowLayout(spacing: 8) {
-                        ForEach(buttonActions) { action in
-                            Button { run(action) } label: {
-                                // Done on a reminder is the card's main action.
-                                if isDone(action) { Label(action.label, systemImage: "checkmark") } else { Text(action.label) }
-                            }
-                            .buttonStyle(PillButtonStyle(fill: action.kind == .approve || isDone(action) ? .ink : .paper,
-                                                         foreground: action.kind == .approve || isDone(action) ? .cream : .ink,
-                                                         height: 44))
-                            .optionalIdentifier(isDone(action) ? "cardDone_\(card.id)" : nil)
-                            .disabled(live.busy.contains(card.id))
+                if typeSize.isAccessibilitySize {
+                    // Beside the buttons there is no room for the three icons at these sizes, and a row that does not fit
+                    // makes the whole page wider than the screen. The buttons take the width and the icons sit under them.
+                    VStack(alignment: .leading, spacing: 4) {
+                        actionButtons
+                        HStack(spacing: 4) {
+                            Spacer(minLength: 0)
+                            askButton
+                            ratingButton(.up, current: rating)
+                            ratingButton(.down, current: rating)
                         }
                     }
-                    Spacer(minLength: 0)
-                    askButton
-                    ratingButton(.up, current: rating)
-                    ratingButton(.down, current: rating)
+                    .padding(.top, 10)
+                } else {
+                    HStack(alignment: .top, spacing: 4) {
+                        actionButtons
+                        Spacer(minLength: 0)
+                        askButton
+                        ratingButton(.up, current: rating)
+                        ratingButton(.down, current: rating)
+                    }
+                    .padding(.top, 10)
                 }
-                .padding(.top, 10)
             }
             .padding(EdgeInsets(top: 14, leading: 16, bottom: 10, trailing: 14))
         }
@@ -207,6 +215,23 @@ struct TodayCardView: View {
         .task(id: card.proposalId) {
             // The badge needs the proposal's real status, which this store may not have seen yet.
             if let id = card.proposalId, actions.proposal(id) == nil { await actions.load(proposal: id) }
+        }
+    }
+
+    private var actionButtons: some View {
+        // At the largest sizes a long label wraps inside its button, so no button is wider than the card.
+        FlowLayout(spacing: 8, fitsWideItems: typeSize.isAccessibilitySize) {
+            ForEach(buttonActions) { action in
+                Button { run(action) } label: {
+                    // Done on a reminder is the card's main action.
+                    if isDone(action) { Label(action.label, systemImage: "checkmark") } else { Text(action.label) }
+                }
+                .buttonStyle(PillButtonStyle(fill: action.kind == .approve || isDone(action) ? .ink : .paper,
+                                             foreground: action.kind == .approve || isDone(action) ? .cream : .ink,
+                                             height: 44))
+                .optionalIdentifier(isDone(action) ? "cardDone_\(card.id)" : nil)
+                .disabled(live.busy.contains(card.id))
+            }
         }
     }
 
@@ -314,12 +339,12 @@ struct StreamNote: View {
         .accessibilityIdentifier("streamNote")
     }
 
-    /// "Couldn't check this", or "Based on Mail and Calendar". A kept card says so, and a note from an app names the app.
+    /// "Could not check this", or "Based on Mail and Calendar". A kept card says so, and a note from an app names the app.
     static func text(_ stream: StreamInfo, sources: [SourceRef]) -> String {
         var parts: [String] = []
         if let app = stream.app { parts.append("From \(app.title)") }
         if !stream.isChecked {
-            parts.append("Couldn't check this")
+            parts.append("Could not check this")
         } else if !sources.isEmpty {
             let names = sources.prefix(3).map(\.title)
             let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]

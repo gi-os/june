@@ -16,10 +16,10 @@ enum QueueText {
         return "\(what). \(position <= 1 ? "Next in line" : "\(ordinal(position)) in line")."
     }
 
-    static func ordinal(_ n: Int) -> String {
+    static func ordinal(_ n: Int, locale: Locale = .autoupdatingCurrent) -> String {
         let formatter = NumberFormatter()
         formatter.numberStyle = .ordinal
-        formatter.locale = Locale(identifier: "en_US")
+        formatter.locale = locale
         return formatter.string(from: NSNumber(value: n)) ?? "\(n)"
     }
 }

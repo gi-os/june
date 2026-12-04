@@ -24,7 +24,7 @@ final class ActivityStore {
     @ObservationIgnored var afterUndo: (@MainActor () async -> Void)?
 
     static let pageSize = 50
-    static let cantUndo = "Can't undo this anymore"
+    static let cantUndo = "This can no longer be undone."
 
     @ObservationIgnored private let resolveAPI: @MainActor () -> (any JuneAPI)?
     @ObservationIgnored private var generation = 0

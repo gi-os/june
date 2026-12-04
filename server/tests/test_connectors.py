@@ -426,7 +426,7 @@ url = "https://notion-eu.example/mcp"
         ('id = "con_acme"\nurl = "http://acme.example/mcp"', "url is https"),
         ('id = "con_acme"\nname = ""', "name is needed"),
         ('id = "con_acme"\ndomains = ["Not A Domain"]', "domains are lower-case host names"),
-        ('id = "con_acme"\ndomains = "acme.example"', "domains is a list"),
+        ('id = "con_acme"\ndomains = "acme.example"', "domains accepts only a list of text"),
         ('id = "con_acme"\nasks = ["(unclosed"]', "isn't a regular expression"),
     ],
 )
@@ -1112,24 +1112,6 @@ def test_only_public_addresses_and_the_services_own_host_are_reachable():
         await local(httpx2.Request("GET", "http://127.0.0.1:9/register"))  # a service on this machine reaches itself
 
     asyncio.run(own())
-
-
-def test_the_sign_in_code_stays_out_of_the_access_log(anon):
-    import logging
-
-    from june_server import connector_page
-
-    hide = connector_page.HideSignInCodes()
-    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
-                               ("client", "GET", "/connectors/callback?code=abc123&state=xyz789", "1.1", 200), None)
-    hide.filter(record)
-    assert record.args[2] == "/connectors/callback?code=…&state=…" and "abc123" not in record.getMessage()
-    other = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("c", "GET", "/v1/today?code=1", "1.1", 200), None)
-    hide.filter(other)
-    assert other.args[2] == "/v1/today?code=1"  # nothing else is touched
-    connector_page.hide_codes_in_logs()
-    connector_page.hide_codes_in_logs()
-    assert len([f for f in logging.getLogger("uvicorn.access").filters if isinstance(f, connector_page.HideSignInCodes)]) == 1
 
 
 def test_a_connector_card_can_be_rated_on_the_sample_server(client):

@@ -22,7 +22,7 @@ from .autonomy import Autonomy
 from .budgets import KEYS, Budgets
 from .brain_watch import SWITCH_FIX, first_words, switch_note
 from .checks import ANTHROPIC_VERSION, Tools, _kind_of, answer, chromium_installed, claude_answers, healthy, playwright_present
-from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
+from .config import ConfigError, KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
 from .pair_page import CANT_APPROVE, plain_http_only
 from .probe import models_at
@@ -347,17 +347,26 @@ class Doctor:
         return ok("Budgets", text)
 
     def autonomy(self) -> list[Line]:
-        """What the policy file says that Settings override, or that makes them stricter (autonomy.py)."""
+        """What the policy file says that Settings override, or that makes them stricter (autonomy.py), and, on a
+        server whose policy settings moved into Autonomy, what going back to 0.6.0 would lose."""
         data = self.settings.server.data_dir
+        lines: list[Line] = []
+        if (data / "sentinel.json.before-autonomy").is_file():
+            lines.append(ok(
+                "Rollback",
+                "going back to 0.6.0 or earlier drops the profile, caps and verdicts you set (they now live in autonomy.json, which "
+                "0.6.0 doesn't read) unless sentinel.json.before-autonomy is put back as sentinel.json first. "
+                "Changes made under Autonomy since the update are not carried back. Steps: server/docs/deploy.md, \"Going back to a version before Autonomy\"",
+            ))
         if not (data / "sentinel.json").is_file():
-            return []
+            return lines
         store = Autonomy.open(data, None, currency=self.settings.actions.currency)
         if store.problem:
-            return [fail("Autonomy", store.problem, "fix or delete autonomy.json in the data folder")]
+            return [fail("Autonomy", store.problem, "fix or delete autonomy.json in the data folder"), *lines]
         notes = store.notes(Sentinel(data, repair=False))
         if not notes:
-            return [ok("Autonomy", "sentinel.json and the settings agree")]
-        return [warn("Autonomy", note, "change it in Settings, or edit sentinel.json") for note in notes]
+            return [ok("Autonomy", "sentinel.json and the settings agree"), *lines]
+        return [*(warn("Autonomy", note, "change it in Settings, or edit sentinel.json") for note in notes), *lines]
 
     def hardening(self) -> list[Line]:
         """File modes, links out of the workspace, synced folders, disk encryption and risky settings (hardening.py)."""
@@ -420,11 +429,17 @@ def run(argv: list[str], tools: Tools | None = None) -> int:
         settings = load_settings(path)
         view = load_view(path)
         settings = dataclasses.replace(settings, server=dataclasses.replace(settings.server, data_dir=view.data_dir))
+    except ConfigError as problem:
+        show(fail("Config", str(problem), f"open {path} and fix what it says"), say)
+        say("1 thing to fix.")
+        return 1
     except (OSError, ValueError, TypeError) as problem:
         show(fail("Config", f"cannot read {path}: {problem}", f"open {path} and fix the line it names"), say)
         say("1 thing to fix.")
         return 1
     show(ok("Config", str(path)), say)
+    for warning in settings.warnings:
+        show(warn("Config", warning, f"fix the spelling in {path}, or take the line out"), say)
 
     problems = 0
     for line in Doctor(view, tools, settings).lines():
