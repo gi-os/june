@@ -110,7 +110,8 @@ On a home network without Tailscale, the server serves `https` with a key of its
 
 **What the server makes.**
 
-- When "Home network only" is picked in `june setup` (or at the first start with no `public_url` and a `host` other than `127.0.0.1`), the server makes a P-256 key and a self-signed certificate for it. The key stays in the server's data folder, readable only by the server's account, and is kept out of backups. It is never sent anywhere.
+- When "Home network only" is picked in `june setup` (it sets `[server] home_wifi`), the server makes a P-256 key and a self-signed certificate for it. Nothing else turns it on: a server updated from an earlier version keeps serving plain `http` on the network until its owner runs `june setup` and picks Home network only, and its phones pair again then.
+- **Never in a container.** Behind published ports the server can't always tell who is calling, so a server in a container doesn't serve home Wi-Fi, and `june setup` doesn't offer it there. Use Tailscale or `https` with a certificate an authority signed. The key stays in the server's data folder, readable only by the server's account, and is kept out of backups. It is never sent anywhere.
 - **A neutral name.** The server makes a name of its own, `june-` and four random characters (for example `june-k7qd`), and answers to `june-k7qd.local` on the network. The machine's own name is never used: not in the certificate, not in the pairing link, not in what the app looks up.
 - The certificate names that name and the machine's current Wi-Fi addresses. It lasts two years and is made again from the same key a month before it runs out. The app checks the key, not the names or the dates, so a new address or a new certificate changes nothing for a paired phone.
 
