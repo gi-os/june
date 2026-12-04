@@ -28,12 +28,13 @@ final class BrowserUITests: XCTestCase {
 
         let state = app.staticTexts["browserState"]
         XCTAssertTrue(state.waitForLabel("June needs you", timeout: 10), "June didn't ask for help")
-        XCTAssertEqual(app.staticTexts["browserNote"].label, "Solve the check on example.com")
+        XCTAssertEqual(app.staticTexts["browserNote"].label, "example.com is checking for a person")
+        XCTAssertEqual(app.staticTexts["browserNoteDetail"].label, "Solve the check on example.com")
         XCTAssertEqual(app.buttons["browserHandBack"].label, "Let June continue")
 
         image.tap()
         XCTAssertTrue(state.waitForLabel("You have it", timeout: 5), "A tap didn't take the browser")
-        XCTAssertEqual(app.staticTexts["browserNote"].label, "Solve the check on example.com", "What June asked should stay while you have it")
+        XCTAssertEqual(app.staticTexts["browserNote"].label, "example.com is checking for a person", "What June asked should stay while you have it")
         XCTAssertEqual(app.buttons["browserHandBack"].label, "Let June continue", "The one button should not change its words")
 
         app.buttons["browserHandBack"].tap()
@@ -56,8 +57,9 @@ final class BrowserUITests: XCTestCase {
         XCTAssertTrue(image.waitForExistence(timeout: 20), "The notification didn't open the browser")
         let banner = app.staticTexts["browserBannerState"]
         XCTAssertTrue(banner.waitForLabel("June needs you", timeout: 10), "No banner")
-        XCTAssertEqual(app.staticTexts["browserNote"].label, "Solve the check on example.com")
+        XCTAssertEqual(app.staticTexts["browserNote"].label, "example.com is checking for a person")
         XCTAssertEqual(app.staticTexts["browserSite"].label, "Site example.com", "Whose page it is should show")
+        XCTAssertFalse(app.staticTexts["browserDone"].exists, "Nothing is done yet")
         let button = app.buttons["browserHandBack"]
         XCTAssertEqual(button.label, "Let June continue")
 
@@ -69,8 +71,10 @@ final class BrowserUITests: XCTestCase {
         image.coordinate(withNormalizedOffset: box).tap()
         XCTAssertTrue(app.staticTexts["browserTitle"].waitForLabel("Checkout, verified", timeout: 5), "The tap didn't land on the box")
         XCTAssertTrue(banner.waitForLabel("You have it", timeout: 5))
-        XCTAssertEqual(app.staticTexts["browserNote"].label, "Solve the check on example.com")
+        XCTAssertEqual(app.staticTexts["browserNote"].label, "example.com is checking for a person")
         XCTAssertEqual(app.staticTexts["browserSite"].label, "Site example.com", "The site stays while you have it")
+        // The box is ticked: the server says the check is gone, and the banner says it looks done.
+        XCTAssertTrue(app.staticTexts["browserDone"].waitForLabel("The check looks done", timeout: 5), "No word that it looks done")
 
         // Giving it back: the line says June goes on, and it goes by itself a few seconds later.
         button.tap()
@@ -98,7 +102,7 @@ final class BrowserUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 2)   // a restart needs a moment to show itself
         XCTAssertEqual(app.staticTexts["browserState"].label, "You have it", "Turning the phone started it over")
         XCTAssertEqual(app.staticTexts["browserTitle"].label, "Checkout, verified")
-        XCTAssertEqual(app.staticTexts["browserNote"].label, "Solve the check on example.com")
+        XCTAssertEqual(app.staticTexts["browserNote"].label, "example.com is checking for a person")
 
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(app.images["browserFrame"].firstMatch.waitForExistence(timeout: 10))
@@ -182,6 +186,24 @@ final class BrowserUITests: XCTestCase {
         app.buttons["browserSend"].tap()
         XCTAssertTrue(address.waitForExistence(timeout: 5), "The address should come back")
         XCTAssertEqual(address.value as? String, draft)
+    }
+
+    /// A page with a password field, reached while June waits on a person check, gets a plain warning that goes when the
+    /// page does.
+    @MainActor
+    func testAPasswordPageGetsAWarning() {
+        let app = launch()
+        app.open(URL(string: "june://browser")!)
+        XCTAssertTrue(app.staticTexts["browserState"].waitForLabel("June needs you", timeout: 10))
+        XCTAssertFalse(app.staticTexts["browserCaution"].exists, "No warning yet")
+        let address = app.textFields["browserAddress"]
+        address.tap()
+        address.typeText("\n")   // goes to the sample's other page
+        let warning = app.staticTexts["browserCaution"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 10), "No warning")
+        XCTAssertEqual(warning.label, "A person check never needs your password.")
+        app.buttons["browserBack"].tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 10), "The warning should go with the page")
     }
 
     @MainActor

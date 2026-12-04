@@ -48,6 +48,48 @@ struct BrowserCodecTests {
         #expect(BrowserCodec.decode(#"{"type":"state","state":"somethingnew"}"#) == .state(.idle, note: nil))
     }
 
+    @Test func decodesWhatJuneAskedWithTheState() {
+        let asked = #"{"type":"state","state":"needs_you","note":"shop.example is checking for a person","help":{"reason":"person_check","site":"shop.example"}}"#
+        #expect(BrowserCodec.decode(asked) == .state(.needsYou, note: "shop.example is checking for a person",
+                                                     help: BrowserHelp(reason: .personCheck, site: "shop.example")))
+        let done = #"{"type":"state","state":"yours","help":{"reason":"person_check","site":"shop.example","done":true}}"#
+        #expect(BrowserCodec.decode(done) == .state(.yours, note: nil,
+                                                    help: BrowserHelp(reason: .personCheck, site: "shop.example", done: true)))
+        // A reason this app doesn't know reads as `other`; a blank page has no site.
+        #expect(BrowserCodec.decode(#"{"type":"state","state":"needs_you","help":{"reason":"something_new"}}"#)
+                == .state(.needsYou, note: nil, help: BrowserHelp(reason: .other)))
+        // A server that sends no help is an older one.
+        #expect(BrowserCodec.decode(#"{"type":"state","state":"needs_you","note":"Enter the code"}"#)
+                == .state(.needsYou, note: "Enter the code", help: nil))
+    }
+
+    @Test func decodesWhereThePageIsAndWhatIsOnItThatACheckHasNoUseFor() {
+        let page = #"{"type":"page","url":"https://login.shop.example/","title":"Sign in","site":"shop.example","host":"login.shop.example"}"#
+        #expect(BrowserCodec.decode(page) == .page(url: "https://login.shop.example/", title: "Sign in", site: "shop.example", host: "login.shop.example"))
+        // An older server says neither.
+        #expect(BrowserCodec.decode(#"{"type":"page","url":"https://example.com","title":"Example"}"#)
+                == .page(url: "https://example.com", title: "Example", site: nil, host: nil))
+        let warned = #"{"type":"state","state":"yours","help":{"reason":"person_check","site":"shop.example","host":"pay.shop.example","warning":"password_field"}}"#
+        #expect(BrowserCodec.decode(warned) == .state(.yours, note: nil,
+                help: BrowserHelp(reason: .personCheck, site: "shop.example", host: "pay.shop.example", warning: .passwordField)))
+        // A warning this app doesn't know is still a warning.
+        let unknown = #"{"type":"state","state":"yours","help":{"reason":"person_check","warning":"something_new"}}"#
+        #expect(BrowserCodec.decode(unknown) == .state(.yours, note: nil, help: BrowserHelp(reason: .personCheck, warning: .other)))
+        #expect(BrowserCodec.decode(#"{"type":"state","state":"yours","help":{"reason":"person_check","warning":"card_field"}}"#)
+                == .state(.yours, note: nil, help: BrowserHelp(reason: .personCheck, warning: .cardField)))
+    }
+
+    @Test func decodesTheStatusWithHelp() throws {
+        let data = Data(#"{"state":"needs_you","url":"https://shop.example/cart","note":"shop.example wants a code","help":{"reason":"one_time_code","site":"shop.example"}}"#.utf8)
+        let status = try JuneCoding.makeDecoder().decode(BrowserStatus.self, from: data)
+        #expect(status.help == BrowserHelp(reason: .oneTimeCode, site: "shop.example"))
+        let older = try JuneCoding.makeDecoder().decode(BrowserStatus.self, from: Data(#"{"state":"idle"}"#.utf8))
+        #expect(older.help == nil && older.site == nil && older.host == nil)
+        let where_ = Data(#"{"state":"yours","url":"https://login.shop.example/","site":"shop.example","host":"login.shop.example"}"#.utf8)
+        let placed = try JuneCoding.makeDecoder().decode(BrowserStatus.self, from: where_)
+        #expect(placed.site == "shop.example" && placed.host == "login.shop.example")
+    }
+
     @Test func ignoresUnknownMessages() {
         #expect(BrowserCodec.decode(#"{"type":"cursor","x":1}"#) == nil)
         #expect(BrowserCodec.decode("nonsense") == nil)
@@ -284,11 +326,61 @@ struct BrowserBannerTests {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     private let asked = BrowserHandoff(note: "Solve the check on example.com")
 
-    private func make(_ state: BrowserState, handoff: BrowserHandoff? = nil, back: TimeInterval? = nil,
-                      input: TimeInterval? = nil, at seconds: TimeInterval = 0, site: String? = nil) -> BrowserBanner? {
-        BrowserBanner.make(state: state, handoff: handoff, handedBackAt: back.map { t0.addingTimeInterval($0) },
+    private func make(_ state: BrowserState, handoff: BrowserHandoff? = nil, help: BrowserHelp? = nil,
+                      back: TimeInterval? = nil, input: TimeInterval? = nil, at seconds: TimeInterval = 0,
+                      place: BrowserPlace? = nil) -> BrowserBanner? {
+        BrowserBanner.make(state: state, handoff: handoff, help: help, handedBackAt: back.map { t0.addingTimeInterval($0) },
                            lastInput: input.map { t0.addingTimeInterval($0) }, now: t0.addingTimeInterval(seconds),
-                           site: site, idleLimit: 120, warning: 30)
+                           place: place, idleLimit: 120, warning: 30)
+    }
+
+    @Test func wordsTheRequestFromWhyAndWhere() {
+        func request(_ reason: BrowserHelpReason, _ site: String?) -> String { BrowserHelp(reason: reason, site: site).request }
+        #expect(request(.personCheck, "shop.example") == "shop.example is checking for a person")
+        #expect(request(.personCheck, nil) == "A page is checking for a person")
+        #expect(request(.oneTimeCode, "shop.example") == "shop.example wants a code")
+        #expect(request(.oneTimeCode, nil) == "A page wants a code")
+        #expect(request(.signIn, "shop.example") == "Finish signing in to shop.example")
+        #expect(request(.signIn, nil) == "Finish signing in")
+        #expect(request(.payment, "shop.example") == "Pay on shop.example")
+        #expect(request(.payment, nil) == "Pay on this page")
+        #expect(request(.other, "shop.example") == "June needs you on shop.example")
+        #expect(request(.other, nil) == "June needs you in the browser")
+    }
+
+    @Test func theRequestLeadsAndHerOwnWordsFollowWhenTheyAddSomething() throws {
+        let help = BrowserHelp(reason: .personCheck, site: "shop.example")
+        let same = try #require(make(.needsYou, handoff: BrowserHandoff(note: "shop.example is checking for a person"), help: help))
+        #expect(same.message == "shop.example is checking for a person")
+        #expect(same.detail == nil)
+        let own = try #require(make(.needsYou, handoff: BrowserHandoff(note: "Slide it all the way across"), help: help))
+        #expect(own.message == "shop.example is checking for a person")
+        #expect(own.detail == "Slide it all the way across")
+        // Through your first tap too: the server's `yours` carries the help, and the note is kept.
+        let yours = try #require(make(.yours, handoff: BrowserHandoff(note: "Slide it all the way across"), help: help, input: 0, at: 5))
+        #expect(yours.message == "shop.example is checking for a person")
+        #expect(yours.detail == "Slide it all the way across")
+        // An older server sends no help: her note is the message, as before, and nothing says "done".
+        let older = try #require(make(.needsYou, handoff: BrowserHandoff(note: "Enter the code")))
+        #expect(older.message == "Enter the code")
+        #expect(older.detail == nil)
+        #expect(older.doneLine == nil)
+        // No words at all: only the heading and the button.
+        #expect(make(.needsYou, handoff: BrowserHandoff(note: nil))?.message == nil)
+    }
+
+    @Test func saysWhenTheCheckLooksDone() throws {
+        var help = BrowserHelp(reason: .personCheck, site: "shop.example", done: true)
+        #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.doneLine == "The check looks done")
+        help.reason = .signIn
+        #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.doneLine == "Looks done")
+        help.done = nil
+        #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.doneLine == nil)
+        // The button is the same: handing back is one tap whether or not the check looks done.
+        help.done = true
+        #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.buttonTitle == "Let June continue")
+        // Once it is handed back, "done" says nothing more.
+        #expect(make(.needsYou, handoff: asked, help: help, back: 100, at: 102)?.doneLine == nil)
     }
 
     @Test func theSiteIsTheHostOfTheAddressAsItIs() {
@@ -342,11 +434,68 @@ struct BrowserBannerTests {
     }
 
     @Test func namesWhosePageItIsWhileYouHaveTheBrowser() {
-        #expect(make(.needsYou, handoff: asked, site: "pay.shop.example")?.site == "pay.shop.example")
-        #expect(make(.yours, handoff: asked, input: 0, at: 5, site: "pay.shop.example")?.site == "pay.shop.example")
-        #expect(make(.yours, input: 0, at: 5, site: "pay.shop.example")?.site == "pay.shop.example")
+        let here = BrowserPlace(site: "shop.example", host: "pay.shop.example")
+        #expect(make(.needsYou, handoff: asked, place: here)?.place == here)
+        #expect(make(.yours, handoff: asked, input: 0, at: 5, place: here)?.place == here)
+        #expect(make(.yours, input: 0, at: 5, place: here)?.place == here)
         // Once you have given it back there is nothing left to name.
-        #expect(make(.needsYou, handoff: asked, back: 100, at: 102, site: "pay.shop.example")?.site == nil)
+        #expect(make(.needsYou, handoff: asked, back: 100, at: 102, place: here)?.place == nil)
+    }
+
+    @Test func showsTheRegisteredDomainAndTheFullHostUnderIt() {
+        let both = BrowserPlace(site: "shop.example", host: "pay.shop.example")
+        #expect(both.headline == "shop.example")
+        #expect(both.detail == "pay.shop.example")
+        // The same, or an older server that says only the host: one line.
+        #expect(BrowserPlace(site: "shop.example", host: "shop.example").detail == nil)
+        let older = BrowserPlace(site: nil, host: "pay.shop.example")
+        #expect(older.headline == "pay.shop.example")
+        #expect(older.detail == nil)
+    }
+
+    @Test func readsWhereThePageIsFromTheServerOrElseFromItsAddress() {
+        #expect(BrowserPlace.make(site: "shop.example", host: "login.shop.example", url: "https://other.test/") ==
+                BrowserPlace(site: "shop.example", host: "login.shop.example"))
+        #expect(BrowserPlace.make(site: nil, host: nil, url: "https://pay.shop.example/cart") ==
+                BrowserPlace(site: nil, host: "pay.shop.example"))
+        #expect(BrowserPlace.make(site: "", host: "", url: "https://pay.shop.example/cart") ==
+                BrowserPlace(site: nil, host: "pay.shop.example"))
+        #expect(BrowserPlace.make(site: nil, host: nil, url: "about:blank") == nil)
+        #expect(BrowserPlace.make(site: nil, host: nil, url: "") == nil)
+    }
+
+    @Test func theServersSiteAndHostShowInASCIIOrNotAtAll() {
+        // The server's names go through the same rule as the address's host: case and a last dot are tidied.
+        #expect(BrowserPlace.make(site: "Shop.Example.", host: "Pay.Shop.Example", url: "https://other.test/") ==
+                BrowserPlace(site: "shop.example", host: "pay.shop.example"))
+        // A name with other letters in it is not shown: the host of the address (in ASCII) takes the host's place,
+        // and without a site the first line is that host.
+        #expect(BrowserPlace.make(site: "sh\u{F6}p.example", host: "pay.sh\u{F6}p.example", url: "https://xn--shp-tna.example/") ==
+                BrowserPlace(site: nil, host: "xn--shp-tna.example"))
+        // Only the site has other letters: the host the server said stays, and it is the first line.
+        #expect(BrowserPlace.make(site: "sh\u{F6}p.example", host: "pay.shop.example", url: "https://other.test/") ==
+                BrowserPlace(site: nil, host: "pay.shop.example"))
+        // The words of the request leave such a site out, and tidy the others.
+        #expect(BrowserHelp(reason: .personCheck, site: "sh\u{F6}p.example").request == "A page is checking for a person")
+        #expect(BrowserHelp(reason: .signIn, site: "shop.example\n").request == "Finish signing in")
+        #expect(BrowserHelp(reason: .personCheck, site: "Shop.Example").request == "shop.example is checking for a person")
+    }
+
+    @Test func warnsPlainlyWhenAPasswordOrCardFieldIsOnACheckPage() throws {
+        var help = BrowserHelp(reason: .personCheck, site: "shop.example")
+        #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.caution == nil)
+        help.warning = .passwordField
+        #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.caution == "A person check never needs your password.")
+        #expect(make(.needsYou, handoff: asked, help: help)?.caution == "A person check never needs your password.")
+        help.warning = .cardField
+        #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.caution == "A person check never needs your card.")
+        // A kind this app doesn't know is a warning all the same.
+        help.warning = .other
+        #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.caution == "A person check never needs a password or a card.")
+        // Only on a person check, and not once it is handed back.
+        let code = BrowserHelp(reason: .oneTimeCode, warning: .passwordField)
+        #expect(make(.yours, handoff: asked, help: code, input: 0, at: 5)?.caution == nil)
+        #expect(make(.needsYou, handoff: asked, help: help, back: 100, at: 102)?.caution == nil)
     }
 
     @Test func saysNothingWhileJuneWorksOrIsIdle() {
@@ -591,23 +740,50 @@ struct BrowserModelTests {
         let model = BrowserModel(retryDelay: fast, idleLimit: 120) { try maker.make() }
         model.start()
         #expect(await eventually { maker.made.count == 1 })
-        maker.made[0].push(.state(.needsYou, note: "Solve the check"))
-        maker.made[0].push(.page(url: "https://pay.shop.example/check?id=7", title: "Check"))
+        maker.made[0].push(.state(.needsYou, note: "Solve the check",
+                                  help: BrowserHelp(reason: .personCheck, site: "shop.example", host: "pay.shop.example")))
+        maker.made[0].push(.page(url: "https://pay.shop.example/check?id=7", title: "Check", site: "shop.example", host: "pay.shop.example"))
         #expect(await eventually { model.url != "" && model.connected })
-        #expect(model.site == "pay.shop.example")
-        #expect(model.banner(at: .now)?.site == "pay.shop.example")
+        #expect(model.place == BrowserPlace(site: "shop.example", host: "pay.shop.example"))
+        #expect(model.banner(at: .now)?.place == model.place)
 
-        // The page moves on while you have the browser: the name moves with it.
+        // The page moves on while you have the browser: the place moves with it, and says where you are now, which is
+        // not where she asked.
         model.send(.tap(x: 1, y: 1))
+        maker.made[0].push(.page(url: "https://login.other.test/", title: "Sign in", site: "other.test", host: "login.other.test"))
+        #expect(await eventually { model.url == "https://login.other.test/" })
+        #expect(model.place == BrowserPlace(site: "other.test", host: "login.other.test"))
+        #expect(model.help?.host == nil || model.help?.host == "pay.shop.example")
+
+        // An older server says neither: the host is read from the address.
         maker.made[0].push(.page(url: "https://shop.example.other.test/login", title: "Sign in"))
         #expect(await eventually { model.url == "https://shop.example.other.test/login" })
-        #expect(model.site == "shop.example.other.test")
-        #expect(model.banner(at: .now)?.site == "shop.example.other.test")
+        #expect(model.place == BrowserPlace(site: nil, host: "shop.example.other.test"))
 
         // June has it again: nothing to name.
         maker.made[0].push(.state(.working, note: nil))
         #expect(await eventually { model.state == .working })
-        #expect(model.site == nil)
+        #expect(model.place == nil)
+        model.stop()
+    }
+
+    @Test func aWarningComesAndGoesWithTheFieldOnThePage() async throws {
+        let maker = Maker()
+        let model = BrowserModel(retryDelay: fast, idleLimit: 120) { try maker.make() }
+        model.start()
+        #expect(await eventually { maker.made.count == 1 })
+        let asked = BrowserHelp(reason: .personCheck, site: "shop.example", host: "pay.shop.example")
+        maker.made[0].push(.state(.yours, note: nil, help: asked))
+        #expect(await eventually { model.connected })
+        #expect(model.caution == nil)
+        var warned = asked
+        warned.warning = .passwordField
+        maker.made[0].push(.state(.yours, note: nil, help: warned))
+        #expect(await eventually { model.caution != nil })
+        #expect(model.caution == "A person check never needs your password.")
+        // The field goes, and so does the warning.
+        maker.made[0].push(.state(.yours, note: nil, help: asked))
+        #expect(await eventually { model.caution == nil })
         model.stop()
     }
 
