@@ -398,12 +398,23 @@ class Doctor:
             lines.append(ok("Hardening", f"{passed} check{'' if passed == 1 else 's'} passed"))
         return lines
 
+    @staticmethod
+    def word_list() -> list[Line]:
+        """The wallet word list the redactor reads to take a recovery phrase out of mail (``redact_text``): a server that lost the file
+        says so, since without it a phrase with no word in front of it is not masked."""
+        from . import redact_text
+
+        if redact_text._wallet():
+            return [ok("Word list", f"{len(redact_text._wallet()):,} words for recovery phrases")]
+        return [warn("Word list", "the word list for recovery phrases cannot be read, so a phrase with no word in front of it is not masked", "reinstall June (june update)")]
+
     def lines(self) -> list[Line]:
         return [
             self.data_folder(),
             self.disk(),
             self.brain(),
             *self.model_speed(),
+            *self.word_list(),
             self.key_file(),
             self.service(),
             self.public_address(),

@@ -326,16 +326,21 @@ def _wallet() -> frozenset[str]:
     return _wallet_words
 
 
+# Between the words of a phrase: spaces and line breaks, and what a wallet or a copy of it adds: a list number ("2." "3)"), a comma or
+# semicolon, a dash or a bullet.
+_PHRASE_GAP = re.compile(r"(?:[\s,;/|]|[-–—•·*]|\d{1,2}[.):]?)+")
+
+
 def _recovery_phrases(text: str) -> str:
-    """Twelve or more words in a row that are all on the wallet word list, in any letter case, with only spaces or line breaks
-    between them, are a recovery phrase: the whole run is masked, label or no label. One pass over the words."""
+    """Twelve or more words in a row that are all on the wallet word list, in any letter case, with only spaces, line breaks, list
+    numbers, commas or dashes between them, are a recovery phrase: the whole run is masked, label or no label. One pass over the words."""
     words = _wallet()
     if not words:
         return text
     out, done, count, start, end, previous = [], 0, 0, 0, 0, None
     for found in _ALPHA.finditer(text):
         on_list = found.group().lower() in words
-        joined = previous is not None and text[previous : found.start()].isspace()
+        joined = previous is not None and _PHRASE_GAP.fullmatch(text, previous, found.start()) is not None
         if on_list and count and joined:
             count, end = count + 1, found.end()
         else:

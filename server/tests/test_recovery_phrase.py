@@ -67,8 +67,7 @@ def test_a_longer_run_is_masked_whole():
     "text",
     [
         phrase(11),  # one word short
-        phrase(11) + ", " + phrase(11),  # two runs, each short, split by punctuation
-        " ".join(f"{i}. {w}" for i, w in enumerate(phrase(12).split(), 1)),  # numbered: the numbers split it
+        phrase(11) + ". Then something else entirely. " + phrase(11),  # two runs, each short, split by a sentence
         phrase(6) + " zzzz " + phrase(6),  # a word that is not on the list in the middle
         "I would like to see the best of all of the about above across the account",
         "Read the manual about the ability to access the account before you accept the offer, then act.",
@@ -105,3 +104,39 @@ def test_without_the_file_the_rule_does_nothing(monkeypatch):
     monkeypatch.setattr(redact_text, "_wallet_words", None)
     monkeypatch.setattr(redact_text, "_WORDS_FILE", Path("/nonexistent/words.txt"))
     assert redact_text._recovery_phrases(phrase(12)) == phrase(12)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1. {w}",  # a wallet's numbered list
+        "{n}) {w}",
+        "{w}, ",
+        "{w}; ",
+        "- {w}\n",
+        "• {w}\n",
+        "{n}: {w} / ",
+    ],
+)
+def test_a_phrase_as_a_numbered_list_or_with_commas_or_dashes_is_masked(text):
+    words = phrase(12).split()
+    written = "".join(text.replace("{n}", str(i)).replace("{w}", w) for i, w in enumerate(words, 1))
+    if "/" in text:
+        written = written.rstrip(" /")
+    out = redact_all(f"Robin wrote: {written}")
+    assert PHRASE in out and not any(w in out.split() for w in words[2:5]), (text, out)
+
+
+def test_the_known_cost_a_list_of_foods_all_on_the_list_is_masked():
+    foods = "\n".join(["apple", "banana", "bread", "butter", "cabbage", "cake", "cheese", "cherry", "chicken", "coconut", "corn", "garlic", "ginger", "lemon", "mango"])
+    assert redact_all(foods) == PHRASE  # fifteen foods in a row that are all on the list read as a phrase: the price of the rule
+
+
+def test_the_doctor_says_when_the_word_list_is_gone(monkeypatch):
+    from june_server import doctor
+
+    assert doctor.Doctor.word_list()[0].state == "ok"
+    monkeypatch.setattr(redact_text, "_wallet_words", None)
+    monkeypatch.setattr(redact_text, "_WORDS_FILE", Path("/nonexistent/words.txt"))
+    line = doctor.Doctor.word_list()[0]
+    assert line.state == "warn" and "recovery phrases" in line.text
