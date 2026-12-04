@@ -43,13 +43,6 @@ ARRIVING_IN_OTHER_PULL_REQUESTS |= {
 }
 
 
-# Documented in the next contract version (the waiting device, issue 651), and served by its server pull request, which merges
-# together with this text. Take it out there.
-ARRIVING_IN_OTHER_PULL_REQUESTS |= {
-    ("GET", "/pair"),
-}
-
-
 # Documented in 0.11 (PR 139), and not in the schema yet. Take each one out when its route is in the schema.
 ARRIVING_IN_OTHER_PULL_REQUESTS |= {
     # Connectors: accounts, read only and sign-in (PR 241).
