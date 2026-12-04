@@ -512,6 +512,16 @@ class PlaywrightBackend(Backend):
         self._private_pages.clear()
 
     async def goto(self, url: str) -> None:
+        if words := cannot_open(url):
+            raise PageProblem(words)
+        try:
+            await self._goto(url)
+        except Exception as problem:
+            if words := failure_words(problem):
+                raise PageProblem(words) from None
+            raise
+
+    async def _goto(self, url: str) -> None:
         page = self._page
         if page in self._private_pages:
             # Explicit navigation starts a new tab, with the same session cookies but no credential history.
@@ -1041,6 +1051,52 @@ def spending_reasons(*, said: bool, signals: dict, signed_in: bool, address: str
 def domain_of(url: str) -> str:
     host = (urlsplit(url).hostname or "").lower()
     return host.removeprefix("www.")
+
+
+class PageProblem(Exception):
+    """A page step that failed for a reason June can say in plain words. The words are ours, never the browser's own:
+    a page can put text in an error, and some quote what was typed."""
+
+    def __init__(self, words: str) -> None:
+        super().__init__(words)
+        self.words = words
+
+
+def cannot_open(url: str) -> str:
+    """Why June's browser won't open this address, in words, or "". The proxy is what refuses a private address
+    (``browser_egress``); this lets June say why at once, instead of after the browser has tried for half a minute."""
+    import ipaddress
+
+    from .browser_egress import _public
+
+    parts = urlsplit(url)
+    if parts.username or parts.password:
+        return "That address has a user name or password in it, so June did not open it. Tell them, and don't try another way."
+    host = (parts.hostname or "").lower().rstrip(".")
+    private = host == "localhost" or host.endswith((".local", ".localhost", ".internal", ".home.arpa")) or ("." not in host and ":" not in host and not host.isdigit())
+    if not private:
+        try:
+            address = ipaddress.ip_address(int(host) if host.isdigit() else host)
+        except ValueError:
+            return ""  # a name: the proxy looks at where it leads
+        private = not _public(str(address))
+    if private:
+        return "June's browser only opens public websites, so it did not open that address. Tell them, and don't try another way."
+    return ""
+
+
+def failure_words(problem: Exception) -> str | None:
+    """What went wrong with a browser step, said from the kind of the error and its code, never in its own words."""
+    kind, said = type(problem).__name__, str(problem)
+    if kind == "TimeoutError":
+        return "That page did not answer in time. It may be slow or down. Tell them, or try again later."
+    if "Download is starting" in said:
+        return "That link downloads a file, and June's browser does not download files. Tell them."
+    if "net::ERR_CERT" in said or "net::ERR_SSL" in said:
+        return "That site's security certificate was not accepted, so June did not open it. Tell them."
+    if "net::ERR_" in said and "ERR_ABORTED" not in said:
+        return "June's browser could not reach that page. It may be down, or not a public website. Tell them, or try another page."
+    return None
 
 
 def web_address(url: str) -> str | None:
