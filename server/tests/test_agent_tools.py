@@ -21,7 +21,7 @@ import pytest
 import contract
 from fake_anthropic import fake_claude, tool_call  # noqa: F401 (fixture)
 from fake_imap import address, make_mail
-from helpers import fails, ok, until
+from helpers import fails, ok, set_privacy, until
 from inbox_rig import rig  # noqa: F401 (fixture)
 from june_server import clock
 from june_server.agent_tools import FROM_INVITES, FROM_OTHERS, HOME_ONLY
@@ -222,6 +222,38 @@ def test_read_a_short_thread_whole(home):
     assert "Dana Reyes: Hi, the lease renews on January first." in said and "You: Will do, signing this week." in said
     assert said.index("Hi, the lease") < said.index("Will do")  # oldest first
     assert "Only part" not in said
+
+
+def test_a_chat_read_never_holds_a_password_a_list_of_codes_or_a_code_in_other_words(home):
+    state = seeded(home)
+    values = ["tango-61-lemon-zebra", "ABCD-EFGH-IJKL", "1234-5678-9012", "482913", "582913", "Sonnenblume42"]
+    body = (
+        "Your temporary password is: tango-61-lemon-zebra\n\nKeep these backup codes safe: ABCD-EFGH-IJKL, 1234-5678-9012\n\n"
+        "Ihr Bestätigungscode lautet 482913.\n\n您的验证码是 582913，10分钟内有效。\n\nIhr Passwort lautet Sonnenblume42\n\nSee you Saturday."
+    )
+    seed(state, mail_entry(30, 7, "Your account", "Cedar and Co", 1, body))
+    for said in (
+        use(home, state, "read_message", id=thread_id(state, "mail", "Your account")),
+        use(home, state, "search_messages", query="account"),
+    ):
+        for value in values:
+            assert value not in said, value
+    assert "See you Saturday." in use(home, state, "read_message", id=thread_id(state, "mail", "Your account"))
+
+
+def test_a_fact_stored_when_less_was_masked_comes_back_masked_when_recalled(home):
+    state = seeded(home)
+    store = state.mine.store
+    page = store.create("person", "Dana Reyes")
+    old = "Her temporary password is: tango-61-lemon-zebra"  # written straight to the page: as a fact stored under older rules is
+    store.add_fact(page.id, old, by="you")
+    store.add_fact(page.id, "Keep these backup codes safe: ABCD-EFGH-IJKL, 1234-5678-9012", by="you")
+    store.add_fact(page.id, "Dana likes the blue mug.", by="you")
+    state.mine.index.rebuild(store.pages(), store.head())
+    said = use(home, state, "search_memory", query="Dana password codes mug")
+    for value in ("tango-61-lemon-zebra", "ABCD-EFGH-IJKL", "1234-5678-9012"):
+        assert value not in said, value
+    assert "Dana likes the blue mug." in said
 
 
 def test_an_unknown_id_is_not_a_thread(home):
@@ -443,7 +475,7 @@ def test_a_chat_turn_that_reads_mail_with_orders_in_it_follows_none_of_them(home
 
 def test_claude_gets_no_messages_while_messages_stay_home(on_claude):
     state = seeded(on_claude)
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location"]})  # mail may go: the default before 0.11
+    set_privacy(on_claude, {"never_send": ["messages", "health", "money", "location"]})  # mail may go: the default before 0.11
     turn = on_cloud(state)
     assert "messages" in turn["withheld"] and "mail" not in turn["withheld"]
     found = use(on_claude, state, "search_messages", turn, person="Robin")  # only mail is looked in, and Robin isn't there
@@ -461,7 +493,7 @@ def test_claude_gets_no_messages_while_messages_stay_home(on_claude):
 
 def test_claude_gets_no_mail_either_once_mail_is_kept_home_too(on_claude):
     state = seeded(on_claude)
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "mail"]})
+    set_privacy(on_claude, {"never_send": ["messages", "health", "money", "location", "mail"]})
     for args in ({"query": "lease"}, {"person": "Dana"}, {"source": "mail"}, {}):
         assert use(on_claude, state, "search_messages", on_cloud(state), **args) == HOME_ONLY
     for source, title in (("mail", "Lease renewal"), ("messages", "Robin Vale")):
@@ -493,7 +525,7 @@ def test_claude_gets_no_calendar_when_the_calendar_stays_home(on_claude):
     send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": f"Dentist {SECRET}"})
     state.services.on = lambda day: [work_meeting(day)] if day == clock.today() else []
     assert f"Dentist {SECRET}" in use(on_claude, state, "calendar", on_cloud(state), **{"from": "2026-12-01"})  # not kept home: it comes
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "calendar"]})
+    set_privacy(on_claude, {"never_send": ["messages", "health", "money", "location", "calendar"]})
     said = use(on_claude, state, "calendar", on_cloud(state), **{"from": "2026-12-01", "to": "2026-12-05"})
     assert said == HOME_ONLY and SECRET not in said
     assert "Dentist" in use(on_claude, state, "calendar", {"withheld": frozenset()}, **{"from": "2026-12-01"})  # at home it is all there
@@ -514,13 +546,16 @@ def test_claude_gets_no_work_meetings_and_never_a_meeting_s_notes(on_claude):
     state.services.on = lambda day: [work_meeting(day, notes), work_meeting(day, notes, space=None)] if day == clock.today() else []
     state.services.work_sources = lambda: ["notes_work"]
     said = use(on_claude, state, "calendar", on_cloud(state), **{"from": "2026-12-01"})
-    assert "Lunch with Sam" in said and "Budget review" not in said and SECRET not in said
+    assert "Lunch with Sam" not in said and "Budget review" not in said and SECRET not in said  # meetings stay home (#763)
     assert "(Work meetings are kept at home, so left out, and so are events at the same time.)" in said
+    set_privacy(on_claude, {"never_send": [c for c in state.privacy.settings.never_send if c != "meetings"]})  # out, with the key: the work space's rule still holds
+    said = use(on_claude, state, "calendar", on_cloud(state), **{"from": "2026-12-01"})
+    assert "Lunch with Sam" in said and "Budget review" not in said and SECRET not in said
     home_said = use(on_claude, state, "calendar", {"withheld": frozenset()}, **{"from": "2026-12-01"})
     assert f"Budget review {SECRET}" in home_said and "Lunch with Sam" in home_said
     assert "decided" not in home_said  # notes come from recordings: no model gets them from this tool
     # A recording is a withheld category for every cloud brain, whatever the settings.
-    on_claude.patch("/v1/settings/privacy", json={"never_send": []})
+    set_privacy(on_claude, {"never_send": []})
     assert "recordings" in state.withheld_for(state.cloud_brain())
 
 
@@ -845,7 +880,7 @@ def test_a_task_for_the_cloud_isnt_started_once_the_cloud_is_turned_off(both, fa
     assert use(both, state, "schedule_task", on_cloud(state), title="Summarize", instructions="Summarize my week", when="in 1 hour").startswith("Scheduled for")
     item = state.schedule.items[0]
     assert (item.agent, item.where) == ("claude", "cloud") and "messages" in item.kept
-    both.patch("/v1/settings/privacy", json={"cloud": "never"})  # the cloud is turned off before it is time
+    set_privacy(both, {"cloud": "never"})  # the cloud is turned off before it is time
     later = clock.now() + dt.timedelta(hours=2)
     assert tick(both, later) == []  # what Claude wrote under looser settings isn't started under stricter ones
     assert both.get("/v1/tasks").json() == [] and fake_claude.calls == [] and state.schedule.items == []
@@ -854,10 +889,10 @@ def test_a_task_for_the_cloud_isnt_started_once_the_cloud_is_turned_off(both, fa
 
 def test_what_claude_scheduled_goes_home_when_your_settings_get_stricter(on_claude):
     state = june(on_claude)
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location"]})  # mail may go, for now
+    set_privacy(on_claude, {"never_send": ["messages", "health", "money", "location"]})  # mail may go, for now
     use(on_claude, state, "remind_me", on_cloud(state), text="Reply to Dana about the lease", when="in 1 hour")
     assert "Reply to Dana" in use(on_claude, state, "scheduled", on_cloud(state))
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "mail"]})  # mail moves home
+    set_privacy(on_claude, {"never_send": ["messages", "health", "money", "location", "mail"]})  # mail moves home
     now = on_cloud(state)
     assert use(on_claude, state, "scheduled", now) == "Nothing is scheduled."  # what Claude wrote before is Claude's no longer
     ident = state.schedule.items[0].id
@@ -869,7 +904,7 @@ def test_what_claude_scheduled_goes_home_when_your_settings_get_stricter(on_clau
     assert "reminder: Reply to Dana about the lease" not in [m.text for m in state.history_for(state.cloud_brain(), state.messages)]
     # Looser settings change nothing: Claude already had it.
     use(on_claude, state, "remind_me", on_cloud(state), text="Water the plants", when="in 3 hours")
-    on_claude.patch("/v1/settings/privacy", json={"never_send": []})
+    set_privacy(on_claude, {"never_send": []})
     assert "Water the plants" in use(on_claude, state, "scheduled", on_cloud(state))
 
 
@@ -1099,7 +1134,7 @@ def test_the_send_approval_shows_the_whole_text_and_every_recipient(home):
 def test_a_source_a_kept_space_lists_stays_home_from_claude(on_claude):
     state = seeded(on_claude)
     state.privacy.settings.spaces = [Space(id="work", label="Work", cloud="never", keep_action_items=False, sources=["mail"])]
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["health", "money", "location"]})  # not kept home by never_send
+    set_privacy(on_claude, {"never_send": ["health", "money", "location"]})  # not kept home by never_send
     assert "mail" not in state.withheld_for(state.cloud_brain()) and "work" in state.withheld_for(state.cloud_brain())
     searched = use(on_claude, state, "search_messages", on_cloud(state), query="lease")  # Messages are still looked in, and say nothing
     assert searched.startswith("Nothing matched.") and "Lease" not in searched and searched.endswith("(Mail is kept at home, so left out.)")

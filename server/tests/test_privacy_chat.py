@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 import contract
 from conftest import PAIR_CODE
-from helpers import empty, fails, live, ok
+from helpers import approve_privacy_requests, approve_waiting, empty, fails, live, loosen_privacy, ok, set_privacy
 from june_server.app import create_app
 from test_real_server import real_settings  # noqa: F401 (fixture)
 
@@ -32,15 +32,20 @@ def names(events):
 
 def test_privacy_starts_careful(client):
     privacy = ok(client.get("/v1/settings/privacy"), contract.PRIVACY)
-    assert privacy == {"cloud": "ask", "never_send": ["mail", "messages", "health", "money", "location"], "remembered": []}
+    assert privacy == {"cloud": "ask", "never_send": ["mail", "messages", "meetings", "health", "money", "location"], "remembered": []}
 
 
 def test_changing_privacy(client):
     changed = ok(client.patch("/v1/settings/privacy", json={"cloud": "allowed"}), contract.PRIVACY)
-    assert changed["cloud"] == "allowed" and len(changed["never_send"]) == 5 and changed["remembered"] == []
-    changed = ok(client.patch("/v1/settings/privacy", json={"never_send": ["money", "mail"]}), contract.PRIVACY)
-    assert (changed["cloud"], sorted(changed["never_send"])) == ("allowed", ["mail", "money"])
-    assert client.get("/v1/settings/privacy").json() == changed
+    assert changed["cloud"] == "ask" and changed["proposal"]["tier"] == "auth"  # letting more through waits for the key
+    approve_waiting(client, changed["proposal"])
+    changed = ok(client.get("/v1/settings/privacy"), contract.PRIVACY)
+    assert changed["cloud"] == "allowed" and len(changed["never_send"]) == 6 and changed["remembered"] == []
+    changed = ok(client.patch("/v1/settings/privacy", json={"never_send": ["money", "mail", "meetings"]}), contract.PRIVACY)
+    assert len(changed["never_send"]) == 6 and changed["proposal"]["summary"] == "3 settings that send more to cloud models."
+    approve_waiting(client, changed["proposal"])
+    changed = ok(client.get("/v1/settings/privacy"), contract.PRIVACY)
+    assert (changed["cloud"], sorted(changed["never_send"])) == ("allowed", ["mail", "meetings", "money"])
 
     fails(client.patch("/v1/settings/privacy", json={"never_send": ["shoes"]}), 422, "invalid_request")
     fails(client.patch("/v1/settings/privacy", json={"cloud": "sometimes"}), 422, "invalid_request")
@@ -82,7 +87,7 @@ def test_saying_no_keeps_it_local(client):
 
 def test_no_answer_in_time_means_no(settings):
     impatient = dataclasses.replace(settings, consent_seconds=1)
-    with TestClient(create_app(impatient)) as client:
+    with TestClient(create_app(impatient), client=("127.0.0.1", 50000)) as client:
         token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
         client.headers["Authorization"] = f"Bearer {token}"
         events = chat(client, text=WEB, agent="auto")
@@ -93,6 +98,9 @@ def test_no_answer_in_time_means_no(settings):
 
 def test_remember_stops_the_asking_until_you_take_it_back(client):
     asked = chat(client, answer={"allow": True, "remember": True}, text=WEB, agent="auto")[0][1]
+    # "Don't ask again" lets more through for good, so it waits for the key, and until then June asks as before.
+    assert "consent" in names(chat(client, answer={"allow": False}, text=WEB, agent="auto"))
+    assert approve_privacy_requests(client) == 1
     events = chat(client, text=WEB, agent="auto")
     assert "consent" not in names(events) and events[-1][1]["where"] == "cloud"
 
@@ -111,12 +119,13 @@ def test_remember_stops_the_asking_until_you_take_it_back(client):
 
 def test_a_remembered_yes_ends_when_the_rule_changes_and_never_beats_never_send(client):
     chat(client, answer={"allow": True, "remember": True}, text=WEB, agent="auto")
+    assert approve_privacy_requests(client) == 1
     # What you marked never-send stays home even with a remembered yes.
     assert chat(client, text="Search the web for why my bank balance dropped", agent="auto")[-1][1]["where"] == "local"
-    client.patch("/v1/settings/privacy", json={"cloud": "never"})
+    set_privacy(client, {"cloud": "never"})
     assert client.get("/v1/settings/privacy").json()["remembered"] == []
     assert chat(client, text=WEB, agent="auto")[-1][1]["where"] == "local"
-    client.patch("/v1/settings/privacy", json={"cloud": "ask"})
+    set_privacy(client, {"cloud": "ask"})
     assert names(chat(client, answer={"allow": False}, text=WEB, agent="auto"))[0] == "consent"
 
 
@@ -127,11 +136,11 @@ def test_saying_yes_without_remember_is_not_listed(client):
 
 
 def test_allowed_and_never(client):
-    client.patch("/v1/settings/privacy", json={"cloud": "allowed"})
+    set_privacy(client, {"cloud": "allowed"})
     events = chat(client, text=WEB, agent="auto")
     assert "consent" not in names(events) and events[-1][1]["where"] == "cloud"
 
-    client.patch("/v1/settings/privacy", json={"cloud": "never"})
+    set_privacy(client, {"cloud": "never"})
     events = chat(client, text=WEB, agent="auto")
     assert "consent" not in names(events) and events[-1][1]["where"] == "local"
     # Picking the cloud agent yourself does not get around "never".
@@ -141,7 +150,7 @@ def test_allowed_and_never(client):
 
 
 def test_what_you_marked_never_send_stays_home(client):
-    client.patch("/v1/settings/privacy", json={"cloud": "allowed"})
+    set_privacy(client, {"cloud": "allowed"})
     events = chat(client, text="Search the web for why my bank balance dropped", agent="auto")
     assert events[-1][1]["where"] == "local"
 
@@ -200,7 +209,7 @@ def test_a_new_setup_keeps_mail_home_by_default_and_saves_it(real_settings):
     kept = real_settings.server.data_dir / "privacy.json"
     assert "mail" in DEFAULT_NEVER_SEND
     first = PrivacyStore(1, path=kept)
-    assert first.settings.never_send == ["mail", "messages", "health", "money", "location"]
+    assert first.settings.never_send == ["mail", "messages", "meetings", "health", "money", "location"]
     assert json.loads(kept.read_text())["never_send"] == first.settings.never_send  # saved from the first run
 
 
@@ -210,8 +219,9 @@ def test_a_server_that_was_already_set_up_keeps_what_it_had(real_settings):
     folder = real_settings.server.data_dir
     folder.mkdir(parents=True, exist_ok=True)
     old = PrivacyStore(1, path=folder / "privacy.json", set_up_before=True)  # paired devices, no saved privacy settings yet
-    assert old.settings.never_send == ["messages", "health", "money", "location"]
-    assert sorted(PrivacyStore(1, path=folder / "privacy.json").settings.never_send) == sorted(["messages", "health", "money", "location"])  # and it stays so
+    # The older default, and meetings: the one entry a server set up before gets, with a card that says so (issue 763).
+    assert sorted(old.settings.never_send) == sorted(["messages", "health", "money", "location", "meetings"])
+    assert sorted(PrivacyStore(1, path=folder / "privacy.json").settings.never_send) == sorted(["messages", "health", "money", "location", "meetings"])  # and it stays so
 
 
 def test_saved_privacy_settings_are_never_replaced_by_a_new_default(real_settings):
@@ -221,9 +231,10 @@ def test_saved_privacy_settings_are_never_replaced_by_a_new_default(real_setting
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "privacy.json").write_text(json.dumps({"cloud": "never", "never_send": ["calendar"], "remembered": []}))
     kept = PrivacyStore(1, path=folder / "privacy.json")
-    assert (kept.settings.never_send, kept.settings.cloud) == (["calendar"], "never")
+    # What was chosen stays; meetings are the one addition, kept home with a card that says so (issue 763).
+    assert (kept.settings.never_send, kept.settings.cloud) == (["calendar", "meetings"], "never")
     (folder / "privacy.json").write_text(json.dumps({"cloud": "ask", "never_send": [], "remembered": []}))
-    assert PrivacyStore(1, path=folder / "privacy.json").settings.never_send == []  # an empty list is a choice too
+    assert PrivacyStore(1, path=folder / "privacy.json").settings.never_send == ["meetings"]  # an empty list is a choice too
 
 
 def test_a_real_server_with_a_paired_phone_but_no_saved_privacy_keeps_the_old_default(real_settings):
@@ -234,4 +245,4 @@ def test_a_real_server_with_a_paired_phone_but_no_saved_privacy_keeps_the_old_de
         assert first.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Phone"}).status_code == 200
     (folder / "privacy.json").unlink()  # as if it had never saved any
     with TestClient(create_app(real_settings), client=("127.0.0.1", 50000)) as again:
-        assert sorted(again.app.state.june.privacy.settings.never_send) == sorted(["messages", "health", "money", "location"])
+        assert sorted(again.app.state.june.privacy.settings.never_send) == sorted(["messages", "health", "money", "location", "meetings"])  # and meetings, with their card (#763)

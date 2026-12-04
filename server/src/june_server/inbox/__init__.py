@@ -44,9 +44,9 @@ from .accounts import Account, Links, MailAccounts
 from .imap import Fetched, MailError, batches, sign_in, tls_connection
 from .mailpage import make_router
 from .names import Names
-from .redact import redact
+from .redact import redact_all
 from .settings import InboxSettings
-from .store import Entry, InboxStore, Thread, stamp
+from .store import Entry, InboxStore, Thread, is_outlook, stamp
 
 log = logging.getLogger("june.inbox")
 
@@ -60,6 +60,10 @@ CHECK_SOCKET = 10.0  # most one call waits for the mail server when the sign-in 
 LOOK_AT_ONCE = 2  # threads read again at one time: a server that hangs can't pile up more
 LOOK_AT = 12  # messages of a mail thread read again: the newest
 LOOK_BACK = dt.timedelta(days=14)  # how far back from its last text a chat is read again
+OUTLOOK_ID = "con_outlook"  # the work account (outlook/): its mail is kept in a store of its own
+OUTLOOK_FILE = "outlook.sqlite"
+OUTLOOK_KEY = "outlook"
+OUTLOOK_HISTORY_DAYS = 90  # the owner's answer (2a): 90 days, unless [outlook] history_days says otherwise
 
 
 @functools.lru_cache(maxsize=1)
@@ -104,7 +108,11 @@ class Inbox:
         # thread being read by the model). Each source has a number that goes up when that happens; work
         # that started under an older number is dropped, and checking the number and writing are one step.
         self._guard = threading.RLock()
-        self._gen = {"mail": 0, "messages": 0}
+        self._gen = {"mail": 0, "messages": 0, "outlook": 0}
+        # The work account (``con_outlook``): its own store, which nothing that learns reads (rule R4).
+        self._outlook_store: InboxStore | None = None
+        self._outlook_phase: str | None = None
+        self._outlook_error: str | None = None
         self._rewound: set[str] = set()  # accounts whose history was sent back to the start while a window ran
 
     # --- the store, made when first needed ---
@@ -120,6 +128,17 @@ class Inbox:
                 if self._store is None:
                     self._store = InboxStore(self.folder / "inbox.sqlite")
                 store = self._store
+        return store
+
+    @property
+    def outlook_store(self) -> InboxStore:
+        """The work account's mail, apart from the rest: learning, Today, suggestions and style never read this file."""
+        store = self._outlook_store
+        if store is None:
+            with self._guard:
+                if self._outlook_store is None:
+                    self._outlook_store = InboxStore(self.folder / OUTLOOK_FILE)
+                store = self._outlook_store
         return store
 
     def router(self):
@@ -193,7 +212,7 @@ class Inbox:
             count = self.store.count("mail")
             if "mail" in self._errors:
                 return "error", self._errors["mail"], count or None
-            return "on", self._reading("mail"), count
+            return "on", self._reading("mail") or self._unreadable(), count
         if not self._flag("messages"):
             return "off", None, None
         if "messages" in self._errors:
@@ -201,6 +220,11 @@ class Inbox:
         if self._phase["messages"] is None:
             return "connecting", None, None
         return "on", self._reading("messages"), self.store.count("messages")
+
+    def _unreadable(self) -> str | None:
+        """What Setup says about mail that could not be read, in plain words, when there is any."""
+        count = self.store.unreadable_count()
+        return f"Could not read {count} message{'s' if count != 1 else ''}" if count else None
 
     def _reading(self, source: str) -> str | None:
         if self._phase[source] == "recent":
@@ -273,8 +297,27 @@ class Inbox:
         """Begin reading in the background. Needs a running event loop."""
         self._learning = asyncio.Lock()
         self._wake = asyncio.Event()
+        self._drop_unsafe_held()
         if self._task is None:
             self._task = asyncio.get_running_loop().create_task(self._run(), name="june-inbox")
+
+    def _drop_unsafe_held(self) -> None:
+        """Facts waiting for the owner were made under older, narrower rules: the ones the rules now mask are dropped,
+        so what the owner is asked to keep never holds a code or a password. Cheap, and the same on every start."""
+        from ..importer import take_out_secrets
+
+        try:
+            gone = self.held.drop_unsafe(lambda text: learn._clean_of_secrets(text) and take_out_secrets(text) == text)
+        except OSError as problem:
+            log.warning("Couldn't check the facts waiting for you (%s)", type(problem).__name__)
+            return
+        if gone:
+            log.info("Dropped %s waiting facts that hold a code or a password under the current rules", gone)
+            # The owner is told, with a count and nothing of the words: it is on the list they review, so it shows in What June Did.
+            self.state.record_change(
+                "changed", f"Removed {gone} fact{'s' if gone != 1 else ''} waiting for your review",
+                detail="They held a code or a password.", on_her_own=True,
+            )
 
     async def stop(self) -> None:
         task, self._task = self._task, None
@@ -285,6 +328,9 @@ class Inbox:
             store, self._store = self._store, None
             if store is not None:
                 store.close()
+            outlook, self._outlook_store = self._outlook_store, None
+            if outlook is not None:
+                outlook.close()
 
     def wake(self) -> None:
         if (task := self._task) is not None and self._wake is not None:
@@ -312,6 +358,8 @@ class Inbox:
         more = False
         if self.mail_on():
             more |= await self._read_mail()
+        if self.outlook_on():
+            more |= await self._read_outlook()
         if self.messages_on():
             more |= await self._read_messages()
         learned = await self.learn_some()
@@ -395,12 +443,20 @@ class Inbox:
                 ]  # fmt: skip
                 if gone:
                     self._commit("mail", gen, lambda: self._drop(*self.store.drop(gone)))
-                new = [uid for uid in uids if prefix + str(uid) not in known]
+                unread = self.store.unreadable(account.id, folder.name)
+                lost = [i for i, day in unread.items() if i not in present and day and low <= day and (high is None or day < high)]
+                if lost:  # deleted since: no longer counted
+                    self._commit("mail", gen, lambda: self.store.drop_unreadable(lost))
+                new = [uid for uid in uids if prefix + str(uid) not in known and prefix + str(uid) not in unread]
                 for batch in batches(new):
-                    entries, sent_to = [], []
+                    entries, sent_to, unreadable = [], [], {}
                     for fetched in session.fetch(batch):
                         mail = mailparse.parse(fetched.raw)
                         if mail is None:
+                            # No one sender in its From header (two mailboxes, a group, nobody): not read, so not kept, but not
+                            # lost without a word. One log line without an address or a word of it, and it is counted in Setup.
+                            log.info("A mail was not read: its From header is not one mailbox")
+                            unreadable[prefix + str(fetched.uid)] = fetched.day.isoformat()
                             continue
                         entry = self._mail_entry(account, folder, prefix, fetched, mail)
                         entries.append(entry)
@@ -411,6 +467,8 @@ class Inbox:
                         if sent_to:
                             self.store.note_wrote_to(sent_to)
                         self.store.add(entries)
+                        if unreadable:
+                            self.store.note_unreadable(unreadable)
 
                     self._commit("mail", gen, keep)
                 if folder.role == "sent":
@@ -447,6 +505,130 @@ class Inbox:
             body=mail.text,
             idate=fetched.day.isoformat(),
         )
+
+    # --- the work account's mail (con_outlook), through Microsoft Graph ---
+
+    def outlook_on(self) -> bool:
+        """Read while the Outlook connector is signed in and approved, and mail is allowed in the config."""
+        outlook = getattr(self.state, "outlook", None)
+        return bool(outlook is not None and outlook.configured and outlook.status == "on" and outlook.approved and self._allowed("mail"))
+
+    def outlook_history_days(self) -> int:
+        """How far back the work account is read: ``[outlook] history_days`` (90), never past the inbox's ``history_years``."""
+        wanted = getattr(getattr(self.state.settings, "outlook", None), "history_days", OUTLOOK_HISTORY_DAYS)
+        return max(1, min(int(wanted), 365 * self.cfg.history_years))
+
+    async def _read_outlook(self) -> bool:
+        from ..outlook import SignedOut, Unavailable
+        from ..outlook.mail import Busy, GraphMail
+
+        reader = GraphMail(self.state.outlook)
+        try:
+            more = await self._outlook_step(reader)
+        except _Stale:
+            return False  # disconnected or forgotten while it read: nothing it found is kept
+        except SignedOut:
+            self._outlook_error = None  # the connector says "Sign in again" itself
+            return False
+        except (Unavailable, Busy):
+            return False  # tried again at the next look
+        self._outlook_error = None
+        return more
+
+    async def _outlook_step(self, reader) -> bool:
+        gen = self._gen["outlook"]
+        store = self.outlook_store
+        today = clock.today()
+        recent_since = today - dt.timedelta(days=min(self.cfg.recent_days, self.outlook_history_days()))
+        if store.cursor("outlook:recent") is None or self._due(OUTLOOK_KEY):
+            if store.cursor("outlook:recent") is None:
+                self._outlook_phase = "recent"
+            await self._outlook_window(reader, recent_since, None, gen)
+
+            def done() -> None:
+                store.set_cursor("outlook:recent", stamp(clock.now()))
+                if store.cursor("outlook:history") is None:
+                    store.set_cursor("outlook:history", recent_since.isoformat())
+
+            await asyncio.to_thread(self._commit, "outlook", gen, done)
+            self._next_poll[OUTLOOK_KEY] = time.monotonic() + self.cfg.poll_seconds
+        edge = dt.date.fromisoformat(store.cursor("outlook:history") or recent_since.isoformat())
+        floor = today - dt.timedelta(days=self.outlook_history_days())
+        if edge > floor:
+            earlier = max(edge - STEP, floor)
+            self._outlook_phase = "history"
+            await self._outlook_window(reader, earlier, edge, gen)
+            await asyncio.to_thread(self._commit, "outlook", gen, lambda: store.set_cursor("outlook:history", earlier.isoformat()))
+            if earlier > floor:
+                return True
+        self._outlook_phase = "ongoing"
+        return False
+
+    async def _outlook_window(self, reader, since: dt.date, before: dt.date | None, gen: int) -> None:
+        from ..outlook.mail import FOLDERS
+
+        store = self.outlook_store
+        read = 0
+        for folder, role in FOLDERS:
+            listed, whole = await reader.window(folder, since, before)
+            prefix = f"mail:{OUTLOOK_ID}:{folder}:"
+            known = await asyncio.to_thread(store.known_ids, "mail", OUTLOOK_ID, folder)
+            present = {prefix + message_id for message_id, _ in listed}
+            low, high = since.isoformat(), before.isoformat() if before else None
+            gone = [i for i, (_, day) in known.items() if i not in present and day and low <= day and (high is None or day < high)]
+            if gone and whole:  # only a listing that reached its end says what is gone
+                await asyncio.to_thread(self._commit, "outlook", gen, lambda: store.drop(gone))
+            entries, sent_to = [], []
+            for message_id, arrived in listed:
+                if prefix + message_id in known:
+                    continue
+                raw = await reader.raw(message_id)
+                mail = mailparse.parse(raw) if raw else None
+                if mail is None:
+                    continue
+                entries.append(self._outlook_entry(folder, role, prefix + message_id, arrived, mail))
+                if role == "sent":
+                    sent_to += mail.to
+            read += len(entries)
+
+            def keep(entries=entries, sent_to=sent_to) -> None:
+                if sent_to:
+                    store.note_wrote_to(sent_to)
+                store.add(entries)
+
+            await asyncio.to_thread(self._commit, "outlook", gen, keep)
+        log.info("%s: read %d messages", OUTLOOK_ID, read)  # a count, never a subject, sender or address
+
+    @staticmethod
+    def _outlook_entry(folder: str, role: str, entry_id: str, arrived: dt.datetime, mail: mailparse.Mail) -> Entry:
+        me = role == "sent"
+        root = mailparse.thread_root(mail) or "s:" + mail.subject.casefold()
+        others = [name or addr.split("@")[0] for name, addr in zip(mail.to_names, mail.to)]
+        return Entry(
+            id=entry_id, source="mail", account=OUTLOOK_ID, folder=folder, thread=f"mail:{OUTLOOK_ID}:{root}",
+            title=mail.subject, at=arrived, sender="You" if me else (mail.from_name or mail.from_addr.split("@")[0]), me=me,
+            flag="person" if me else mail.flag, addr=", ".join(mail.to) if me else mail.from_addr, people=others if me else [],
+            body=mail.text, idate=arrived.date().isoformat(),
+        )
+
+    def forget_outlook(self) -> None:
+        """Drop everything read from the work account: its threads and where the reading had got to. Other mail stays."""
+        with self._guard:
+            self._gen["outlook"] += 1
+            self._outlook_phase = None
+            self._next_poll.pop(OUTLOOK_KEY, None)
+            store, self._outlook_store = self._outlook_store, None
+            if store is not None:
+                store.close()
+            for name in (OUTLOOK_FILE, OUTLOOK_FILE + "-wal", OUTLOOK_FILE + "-shm", OUTLOOK_FILE + "-journal"):
+                (self.folder / name).unlink(missing_ok=True)
+
+    def stop_outlook(self) -> None:
+        """Signed out: work under way keeps nothing it read (rule 3 of the Outlook connector). What was read stays,
+        unread, until it is forgotten or the same account is signed in again."""
+        with self._guard:
+            self._gen["outlook"] += 1
+            self._outlook_phase = None
 
     # --- Messages ---
 
@@ -608,7 +790,10 @@ class Inbox:
                 if verdict is None:
                     self.store.mark_unread(thread.key, thread.version)
                 else:
-                    self.store.mark_learned(thread.key, thread.version, verdict.card_data())
+                    kept = verdict.card_data()
+                    if thread.verdict.get("personal"):
+                        kept["personal"] = True  # once a thread holds something that stays personal, its cards stay quiet
+                    self.store.mark_learned(thread.key, thread.version, kept)
                     if verdict.instructs and thread.source == "mail":
                         self._tell_about_orders(thread)
 
@@ -666,13 +851,23 @@ class Inbox:
     def readable(self, withheld=()) -> set[str]:
         """The sources a tool may look in: connected (an account is signed in, Messages is on) and allowed in the config,
         and not kept home from the model that asks. What was kept of a source you disconnected is not read."""
-        if not self.kept():
-            return set()
-        connected = {"mail": self.mail_on(), "messages": self.messages_on()}
-        return {source for source in SOURCES if connected[source] and source not in withheld}
+        found = set()
+        if self.kept():
+            connected = {"mail": self.mail_on(), "messages": self.messages_on()}
+            found = {source for source in SOURCES if connected[source] and source not in withheld}
+        # The work account: kept home when its own id or mail as a whole is in never_send.
+        if self.outlook_on() and (self._outlook_store is not None or (self.folder / OUTLOOK_FILE).exists()) and not {OUTLOOK_ID, "mail"} & set(withheld):
+            found.add("outlook")
+        return found
 
     def find(self, words: list[str], person: str, sources: set[str], since, before, limit: int) -> list[Thread]:
-        return self.store.find(words, person, sources, since, before, limit)
+        found = self.store.find(words, person, sources - {"outlook"}, since, before, limit) if sources - {"outlook"} else []
+        if "outlook" in sources:
+            found += self.outlook_store.find(words, person, {"mail"}, since, before, limit)
+        return sorted(found, key=lambda thread: thread.last_at, reverse=True)[:limit]
+
+    def last_body(self, thread: Thread) -> str:
+        return (self.outlook_store if is_outlook(thread.key) else self.store).last_body(thread.key)
 
     async def open(self, name: str, sources: set[str]) -> tuple[Thread, list[dict], bool] | None:
         """One thread by the id ``find`` gave it: (the thread, its messages oldest first, whether they were read
@@ -681,6 +876,14 @@ class Inbox:
         Once June has read a thread its messages' own words are emptied from the store, so they are read again
         from where they came from (the mail server, the Messages database): read-only, and the codes and sign-in
         links are taken out again. When that can't be done now, what is still kept comes back, which may be nothing."""
+        if name.startswith("work_"):
+            if "outlook" not in sources:
+                return None
+            thread = await asyncio.to_thread(self.outlook_store.thread_for, name)
+            if thread is None:
+                return None
+            rows = await asyncio.to_thread(self.outlook_store.messages_of, thread.key)  # never learned, so its words are kept
+            return thread, [{"at": r["at"], "sender": r["sender"], "me": r["me"], "text": r["body"]} for r in rows if r["body"]], False
         thread = await asyncio.to_thread(self.store.thread_for, name)
         if thread is None or thread.source not in sources:
             return None
@@ -715,7 +918,7 @@ class Inbox:
         since = max(thread.first_at, thread.last_at - LOOK_BACK) - edge  # a chat of years: only the end of it is wanted
         found = chatdb.read(self.cfg.chat_db_path, since, thread.last_at + edge, chat)
         entries = [self._text_entry(text) for text in found]
-        return [{"at": e.at, "sender": e.sender, "me": e.me, "text": redact(e.body)} for e in entries]
+        return [{"at": e.at, "sender": e.sender, "me": e.me, "text": redact_all(e.body)} for e in entries]
 
     def _again_mail(self, thread: Thread, rows: list[dict], opened: list) -> list[dict]:
         wanted: dict[tuple[str, str], dict[int, tuple[str, bool]]] = {}  # (account, folder) -> uid -> (validity it was kept under, written by you)
@@ -743,7 +946,7 @@ class Inbox:
                             continue
                         me = uids[fetched.uid][1]
                         who = "You" if me else (mail.from_name or mail.from_addr.split("@")[0])
-                        found.append({"at": fetched.arrived, "sender": who, "me": me, "text": redact(mail.text)})
+                        found.append({"at": fetched.arrived, "sender": who, "me": me, "text": redact_all(mail.text)})
             finally:
                 session.close()
                 session.dispose()  # this thread is the one that was reading: closing is safe here, and it also ends an aborted read

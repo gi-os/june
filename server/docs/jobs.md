@@ -6,7 +6,9 @@ What June will do on her own, and when, as one list you can read and change. One
 
 - A reminder or a Desk task in the schedule, once or on a repeat. Its id is `job_<hex>` for the item `sch_<hex>`; grants and the gate's log use the item id (`sch_…`) as the job's `source`.
 - June's check-ins (`job_checkins`): listed, can be paused, can't be changed or deleted (`can_change`/`can_delete` are `false`).
-- Not built, because `main` has nothing to list: app jobs and the nightly work. They join the list when they land.
+- An app's background part (`job_app_<app id>`, kind `app`, with `app_id`): listed for each installed app that has one, for reading only. Its pause is the app's (`PATCH /apps/{id}`, which has its own approval for resuming an app June paused), so a change, run or delete here is a 409 that says so. It has no `next_at` and no `last`, and its runs are in the app's own log.
+- The nightly work (`job_nightly`, kind `nightly`): listed once a night has run, for reading only. It runs from the home computer's own scheduler, not from the server, so it has no time, run or pause here.
+- Not built: pausing and running those two through Jobs. It touches the signed proposal path of apps and needs the security reviewer first.
 
 ## The routes
 
@@ -18,8 +20,10 @@ All hidden from the schema until contract 0.11 is on `main` (`routes/jobs.py`).
 | `PATCH /jobs/{id}` | `paused`, `at`, `repeat`, `prompt`, and `budget` (ahead of the contract). Answers `{ "job", "proposal"? }` |
 | `POST /jobs/{id}/run` | Run now, as if its time had come. `409` while it runs, over budget, or while June is paused |
 | `DELETE /jobs/{id}` | Takes it off the schedule and ends its grants |
-| `POST /jobs` | Make one (ahead of the contract, which makes jobs in chat). `201` with the job, or `202` with a proposal |
-| `POST /jobs/{id}/stop` | Pauses it and ends its grants. Ahead of the contract |
+| `POST /jobs` | Make one (ahead of the contract, which makes jobs in chat). `201` with the job, or `202` with a proposal. Described only here for now: `docs/api.md` (Jobs) does not list it |
+| `POST /jobs/{id}/stop` | Pauses it, ends its grants, and ends a Desk task of it that is waiting or working (below). Described only here for now: `docs/api.md` (Jobs) does not list it |
+
+Stopping or removing a job ends a Desk task it started that is waiting or working, before its next step: an OK it waits for is let go, and the task ends as failed, "Stopped with its job". A command it is running ends with it (the command and what it started, #433). A step that is not a command and is already under way may still finish.
 
 ## The gate
 
@@ -46,5 +50,4 @@ Runs are in `jobs.json`, 100 per job at most, 30 days. A run of a Desk task show
 
 ## Not built
 
-- Cancelling a Desk task already running when you stop or remove its job: the Desk has no way to do that. It finishes.
 - A run's `activity_ids` (what a Desk task changed).

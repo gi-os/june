@@ -16,7 +16,8 @@ struct DaysView: View {
             weekStrip
                 .padding(.horizontal, 14)
                 .padding(.top, 14)
-            DaySheet(page: store.dayPages[key], meetings: meetings.meetings, onOpenMeeting: { store.meetingRoute = $0 })
+            DaySheet(page: store.dayPages[key], meetings: meetings.meetings, onOpenMeeting: { store.meetingRoute = $0 },
+                     loadFailed: store.dayLoadFailed.contains(key), onRetry: { Task { await store.loadDay(key) } })
                 .padding(.horizontal, 12)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
@@ -141,6 +142,9 @@ private struct DaySheet: View {
     let page: DayPage?
     var meetings: [Meeting] = []
     var onOpenMeeting: (String) -> Void = { _ in }
+    /// The page could not be loaded: say so, with Try again, in place of the spinner.
+    var loadFailed = false
+    var onRetry: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
@@ -250,6 +254,9 @@ private struct DaySheet: View {
                         color: Color.ink3, minHeight: 44)
                 }
             }
+        } else if loadFailed {
+            LoadFailedLine(text: "Could not load this day", retry: onRetry)
+                .padding(.top, 40).frame(maxWidth: .infinity)
         } else {
             ProgressView().padding(.top, 40).frame(maxWidth: .infinity)
         }

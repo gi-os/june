@@ -15,7 +15,7 @@ import pytest
 
 import contract
 from conftest import PAIR_CODE
-from helpers import fails, ok, until
+from helpers import fails, ok, set_privacy, until
 from inbox_rig import rig  # noqa: F401 (fixture)
 from june_server import clock
 from june_server.config import GpuSettings
@@ -294,9 +294,10 @@ def test_in_a_desk_task_after_a_read_adding_waits_for_the_approval(phone):
     state = june(phone)
     asked = []
 
-    async def approver(command, why, folder="", explain=None, kind="command.run", target=""):
+    async def approver(command, why, folder="", explain=None, kind="command.run", target="", at_least=None):
         asked.append((command, why))
         assert kind == "reminders.add" and target == "Milk"  # not a command: no workspace in what is signed
+        assert at_least == "auth"  # a list June names, after outside text: Face ID
         return "approve" if len(asked) == 2 else "deny"
 
     items = {"items": [{"title": "Milk", "list": "Groceries", "notes": "Oat, not soy"}, *GROCERIES["items"][1:]]}
@@ -451,7 +452,7 @@ def test_claude_can_add_but_cant_see_or_tick_off_reminders_kept_home(on_claude):
     on_claude.get("/v1/phone/tasks")
     turn = {"withheld": state.withheld_for(state.cloud_brain())}
     assert use(on_claude, state, "add_to_reminders", turn, items=[{"title": "Milk"}]).startswith("Asked their phone to add 1")
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "reminders"]})
+    set_privacy(on_claude, {"never_send": ["messages", "health", "money", "location", "reminders"]})
     turn = {"withheld": state.withheld_for(state.cloud_brain())}
     said = use(on_claude, state, "complete_reminder", turn, title="prescription")
     assert "Marigold" not in said and "can't see it here" in said and [t["reminder"]["title"] for t in tasks(on_claude)] == ["Milk"]
@@ -622,7 +623,7 @@ def test_a_long_title_is_checked_whole(phone):
 def test_a_grant_for_one_title_cant_clear_the_approval_another_title_in_the_batch_needs(phone):
     state = june(phone)
     state.gate.sentinel.add_rule("reminders.add", "Pay *", "ask")
-    state.grants.add(kind="reminders.add", target="Buy milk", mode="until", until=max(clock.now(), dt.datetime.now().astimezone()) + dt.timedelta(hours=2))
+    state.grants.add(made_by="terminal", kind="reminders.add", target="Buy milk", mode="until", until=max(clock.now(), dt.datetime.now().astimezone()) + dt.timedelta(hours=2))
     said, _, _, proposal = line_of(phone, state, "add_to_reminders", {}, items=[{"title": "Buy milk"}, {"title": "Pay Dana"}])
     assert proposal is not None and [d.value for d in proposal.details][1] == "Pay Dana" and tasks(phone) == []  # the whole batch waits
     line_of(phone, state, "add_to_reminders", {}, items=[{"title": "Buy milk"}])  # the grant still covers what it was for

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import codecs
 import difflib
+import math
 import os
 import re
 import stat
@@ -344,6 +345,8 @@ class OutlookSettings:
 
     client_id: str = ""
     tenant: str = ""
+    # Days of the work account's mail June reads (the owner's answer: 90). Never more than [inbox] history_years.
+    history_days: int = field(default=90, metadata={"min": 1, "max": 3650})
 
     def __post_init__(self) -> None:
         for name in ("client_id", "tenant"):
@@ -421,6 +424,20 @@ class WorkerSettings:
     cloud_daily_tokens: int = field(default=20_000, metadata={"min": 0})  # on a Claude brain, the most background work may use in a day
 
 
+@typed("[browser]")
+@dataclass(frozen=True)
+class BrowserSettings:
+    # How long a Desk task waits for you when June needs you in her browser (a person check, a code), in hours. If it
+    # would end inside your quiet hours, it waits until an hour after they end. Between a quarter of an hour and a day.
+    wait_for_you_hours: float = 12.0
+
+    @property
+    def wait_for_you(self) -> float:
+        """The wait in seconds, kept between 15 minutes and a day."""
+        hours = float(self.wait_for_you_hours)
+        return min(max(hours if math.isfinite(hours) else 12.0, 0.25), 24.0) * 3600.0
+
+
 @typed("[budgets]")
 @dataclass(frozen=True)
 class BudgetSettings:
@@ -434,6 +451,14 @@ class BudgetSettings:
     chat_daily_tokens: int = field(default=400_000, metadata={"min": 0})
     tasks_daily_tokens: int = field(default=1_000_000, metadata={"min": 0})
     calls_daily_tokens: int = field(default=150_000, metadata={"min": 0})
+
+
+def _hours(value: float) -> float:
+    """More than none, so 0 stops the server at startup instead of ending every wait at once. Text, a switch and nan
+    have already been refused by the field's type (``check_table``)."""
+    if value <= 0:
+        raise ConfigError(f"[browser] wait_for_you_hours accepts a number more than 0, like 12. Found {value}.")
+    return float(value)
 
 
 def _quiet_hours(value) -> str:
@@ -504,6 +529,7 @@ class Settings:
     budgets: BudgetSettings = field(default_factory=BudgetSettings)
     workroom: WorkroomSettings = field(default_factory=WorkroomSettings)
     push: PushSettings = field(default_factory=PushSettings)
+    browser: BrowserSettings = field(default_factory=BrowserSettings)
 
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
@@ -601,6 +627,7 @@ SECTIONS = {
     "budgets": BudgetSettings,
     "workroom": WorkroomSettings,
     "push": PushSettings,
+    "browser": BrowserSettings,
 }
 # Lists of tables, by the name of the list in the file.
 TABLE_LISTS = {"meeting_services": MeetingServiceSettings, "mcp.servers": McpServerSettings, "connectors.add": ConnectorEntry}
@@ -758,6 +785,7 @@ def load_settings(path: Path | None = None) -> Settings:
         worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours),
         workroom=_section(WorkroomSettings, raw.get("workroom", {}), tools_on_server=tuple),
         push=_section(PushSettings, raw.get("push", {})),
+        browser=_section(BrowserSettings, raw.get("browser", {}), wait_for_you_hours=_hours),
         source=path,
         warnings=tuple(text for _, text in unknown),
     )

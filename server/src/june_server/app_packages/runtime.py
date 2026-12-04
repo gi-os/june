@@ -48,6 +48,20 @@ LAUNCH = (
     "sys.path.insert(0, os.path.dirname(os.path.abspath(script)))\n"
     "runpy.run_path(script, run_name='__main__')\n"
 )
+# The tools program's launcher also says why it stopped, as one line on its stream: the room keeps a program's error
+# output to itself, and without this the owner hears only that the connection closed.
+TOOLS_LAUNCH = LAUNCH.replace(
+    "runpy.run_path(script, run_name='__main__')\n",
+    "try:\n"
+    "    runpy.run_path(script, run_name='__main__')\n"
+    "except BaseException as problem:\n"
+    "    if not isinstance(problem, (SystemExit, KeyboardInterrupt)):\n"
+    "        import json, traceback\n"
+    "        words = traceback.format_exception_only(type(problem), problem)[-1].strip()\n"
+    "        sys.stdout.write(json.dumps({'june_stopped': words}) + '\\n')\n"
+    "        sys.stdout.flush()\n"
+    "    raise\n",
+)
 PACKAGE = "pkg"
 MOST_RESULT = 20_000
 MOST_PAGES = 20  # pages of a tool list, at most
@@ -71,7 +85,39 @@ class Limits:
 
 
 class RunFailed(Exception):
-    """A run or a call that didn't work. The message is short and plain, and never holds what the app printed."""
+    """A run or a call that didn't work. The message is short and plain, and never holds what the app printed.
+
+    ``said`` is what a tools program said about why it stopped (its launcher's last words, or the error it answered
+    with). Only the kit's own check shows it, to the app's maker on their machine: never the owner, never the model."""
+
+    def __init__(self, message: str = "", said: str = "") -> None:
+        super().__init__(message)
+        self.said = said
+
+
+def _mcp_error(problem: BaseException) -> BaseException | None:
+    """The MCP library's error in ``problem``, which its task groups hand on wrapped in an exception group; or None."""
+    from mcp.shared.exceptions import MCPError
+
+    while isinstance(problem, BaseExceptionGroup):
+        found = problem.subgroup(lambda one: isinstance(one, (MCPError, BaseExceptionGroup)))
+        if found is None:
+            return None
+        problem = found.exceptions[0]
+    return problem if isinstance(problem, MCPError) else None
+
+
+def _stopped(started: list, problem: BaseException) -> RunFailed:
+    """The failure when a tools program's stream ended or answered with an error, in place of the MCP library's
+    "Connection closed". What the program said (its launcher's last words, ``TOOLS_LAUNCH``, or its error) goes in
+    ``said``, never in the message."""
+    words = next((spawned.last_words for spawned in started if getattr(spawned, "last_words", "")), "")
+    if words:
+        return RunFailed("Its tools program stopped", said=words)
+    said = " ".join(str(problem).split())[:200]
+    if said == "Connection closed":
+        return RunFailed("Its tools program stopped before it answered")
+    return RunFailed("Its tools program answered with an error", said=said)
 
 
 def pin(tool) -> str:
@@ -292,15 +338,18 @@ class AppRuntime:
         return room, label
 
     @contextlib.asynccontextmanager
-    async def _program(self, room: Workroom, record: Record, manifest: Manifest, account: str):
+    async def _program(self, room: Workroom, record: Record, manifest: Manifest, account: str, started: list | None = None):
+        """The tools program's stream. ``started`` gets the program, for its last words if the stream ends."""
         from ..rooms import _session_streams
 
         stand_in = record.account(account).stand_in if account and record.account(account) else ""
         network = bool(manifest.hosts)
         spawned = await room.spawn(
-            ["/bin/sh", "-c", 'exec "$0" -I -B -c "$1" "$2" "$3"', self.python, LAUNCH, str(self.limits.tools_memory), f"{PACKAGE}/{manifest.tools_run}"],
+            ["/bin/sh", "-c", 'exec "$0" -I -B -c "$1" "$2" "$3"', self.python, TOOLS_LAUNCH, str(self.limits.tools_memory), f"{PACKAGE}/{manifest.tools_run}"],
             pipe="stdio", cwd=".", env=self._env(room, network, stand_in),
         )
+        if started is not None:
+            started.append(spawned)
         try:
             async with _session_streams(spawned) as streams:
                 yield streams
@@ -314,9 +363,10 @@ class AppRuntime:
 
         async with self._lock(f"{record.install_id}/{account}"):
             room, label = await self._tools_room(record, manifest, account)
+            started: list = []
             try:
                 async with asyncio.timeout(self.limits.call_seconds):
-                    async with Client(self._program(room, record, manifest, account), read_timeout_seconds=self.limits.call_seconds) as client:
+                    async with Client(self._program(room, record, manifest, account, started), read_timeout_seconds=self.limits.call_seconds) as client:
                         found, cursor = [], None
                         for _ in range(MOST_PAGES):  # a long list comes in pages
                             page = await client.list_tools(cursor=cursor)
@@ -327,6 +377,10 @@ class AppRuntime:
                         return found
             except (TimeoutError, WorkroomError) as problem:
                 raise RunFailed("Its tools didn't answer") from problem
+            except Exception as problem:
+                if (ended := _mcp_error(problem)) is None:
+                    raise
+                raise _stopped(started, ended) from problem
             finally:
                 self._stop_later(label)
 
@@ -340,12 +394,17 @@ class AppRuntime:
             lease = self.lease(record, manifest, "tools", label, account, call=tool)
             self.policy.begin(lease)
             started = time.monotonic()
+            program: list = []
             try:
                 async with asyncio.timeout(self.limits.call_seconds + 5):
-                    async with Client(self._program(room, record, manifest, account), read_timeout_seconds=self.limits.call_seconds) as client:
+                    async with Client(self._program(room, record, manifest, account, program), read_timeout_seconds=self.limits.call_seconds) as client:
                         result = await client.call_tool(tool.name, arguments, read_timeout_seconds=self.limits.call_seconds)
             except (TimeoutError, WorkroomError) as problem:
                 raise RunFailed("The tool didn't answer in time") from problem
+            except Exception as problem:
+                if (ended := _mcp_error(problem)) is None:
+                    raise
+                raise _stopped(program, ended) from problem
             finally:
                 self.policy.end(lease)
                 self._stop_later(label)
