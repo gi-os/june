@@ -84,12 +84,12 @@ def test_the_owner_is_told_once_with_a_count_and_none_of_the_words(rig):
 
 
 def test_a_fact_with_nothing_readable_left_goes_and_a_declined_one_stays_declined(rig):
-    start_with(rig, ["Your password is: tango-61-lemon-zebra", "482913"])
-    # the second is only a code: nothing is left once it is masked
+    start_with(rig, ["Your password is: tango-61-lemon-zebra", "4242 4242 4242 4242"])
+    # the second is only a card number: nothing is left once it is masked
     held(rig)._write(held(rig).all(), [{"id": "hld_x", "key": "k", "words": "w"}])
     rig.inbox._mask_unsafe_held()
     texts = [item["text"] for item in held(rig).all()]
-    assert len(texts) == 2 and not any("482913" in t for t in texts)
+    assert len(texts) == 2 and not any("4242" in t for t in texts)
     assert held(rig)._load()[1] == [{"id": "hld_x", "key": "k", "words": "w"}]  # what the owner removed stays removed
     told = [i for i in rig.state.activity.page().items if "waiting for your review" in i.title]
     assert len(told) == 1 and "1 had nothing readable left" in told[0].detail
