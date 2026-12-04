@@ -1489,6 +1489,9 @@ A "don't ask again" waits for your OK.
 
 - **Changed: `remember: true` on `POST /consents/{id}`.** The answer is still `204` and holds for this once. The standing yes is a loosening (see Loosening needs your OK, 0.10), so it waits as a `policy.change` proposal (tier `auth`) on Today and is remembered only when you approve it.
 - **For the app:** nothing to change. It already shows `policy.change` proposals on Today.
+
+Jobs lists an app's background part and the nightly work, for reading.
+
 - **Changed: `GET /jobs`.** Each installed app with a background part has an `app` row (with `app_id`), and the nightly work has a `nightly` row once a night has run. Both have `can_change: false` and `can_delete: false`. They have no `next_at` and no `last`.
 - **Changed: `PATCH /jobs/{id}`, `POST /jobs/{id}/run` and `DELETE /jobs/{id}`** on those rows answer `409 conflict` with words that say where to do it. An app's background part is paused with `PATCH /apps/{app_id}`.
 - **For the app, in Jobs:** for a row of kind `app` or `nightly`, don't offer Pause, Resume, Run now or Delete on the Jobs screen. Point an `app` row to the app's own page. Pausing and running them here is not built; it may come in a later version.
