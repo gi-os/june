@@ -102,6 +102,9 @@ private final class MockWikiStore: @unchecked Sendable {
 struct MockJuneAPI: JuneAPI {
     static let todayKey = "2026-11-30"
     var history: [Message]? = nil
+    /// The sample server has no cloud model: no Claude in its model list, and no Claude agent. By default it has one,
+    /// as a server with a model at home and Claude ready as an agent does. `-JuneHomeOnly YES` turns it on for UI tests.
+    var homeOnly = LaunchFlags.bool("JuneHomeOnly")
     /// The server is off: Today, a day, the chat history, the map and the nights fail as a stopped server does. Tests
     /// set it; `-JuneServerOff YES` turns it on for screenshots and UI tests.
     var offline = LaunchFlags.bool("JuneServerOff")
@@ -138,12 +141,12 @@ struct MockJuneAPI: JuneAPI {
 
     func status() async throws -> ServerStatus {
         ServerStatus(version: "0.1.0",
-                     brain: .init(where: .local, model: "local-model"),
+                     brain: Self.cloudBrainDemo ? .init(where: .cloud, model: "claude-opus-5-5") : .init(where: .local, model: "local-model"),
                      machines: [.init(role: .gpu, online: true, detail: "GPU box, model ready"),
                                 .init(role: .server, online: true, detail: "Home server, up 12 days"),
                                 .init(role: .mac, online: false, detail: "Mac mini, offline")],
-                     models: [.init(id: "local-model", where: .local, ready: true),
-                              .init(id: "Claude", where: .cloud, ready: true)])
+                     models: [.init(id: "local-model", where: .local, ready: true)]
+                            + (homeOnly ? [] : [.init(id: "Claude", where: .cloud, ready: true)]))
     }
 
     // MARK: Images
@@ -284,6 +287,8 @@ struct MockJuneAPI: JuneAPI {
     /// `-JuneCheckIn YES` adds a morning check-in to Today and puts it behind a long conversation,
     /// so its Reply has to page back through the chat (for UI tests).
     static let checkInDemo = LaunchFlags.bool("JuneCheckIn")
+    /// `-JuneCloudBrain YES`: the sample server answers as a Claude server, for screenshots and UI tests.
+    static let cloudBrainDemo = LaunchFlags.bool("JuneCloudBrain")
     static let checkInMessage = Message(id: "msg_checkin_morning", role: .june,
                                         text: "The GPU box is still offline. Want the SSH steps before tonight?",
                                         createdAt: at(todayKey, 7, 45), memory: [], tools: [], skills: [], model: "local-model")
@@ -527,8 +532,8 @@ struct MockJuneAPI: JuneAPI {
     // MARK: Desk
 
     func agents() async throws -> [Agent] {
-        [Agent(id: "agent_local", name: "June", model: "local-model", where: .local, ready: true),
-         Agent(id: "agent_claude", name: "Claude", model: "Claude", where: .cloud, ready: true)]
+        [Agent(id: "agent_local", name: "June", model: "local-model", where: .local, ready: true)]
+            + (homeOnly ? [] : [Agent(id: "agent_claude", name: "Claude", model: "Claude", where: .cloud, ready: true)])
     }
 
     func tasks() async throws -> [DeskTask] { MockTaskStore.shared.all() }
