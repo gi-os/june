@@ -86,6 +86,29 @@ def end_group(child: subprocess.Popen, grace: float = GRACE_SECONDS) -> None:
         child.wait(timeout=5)
 
 
+# A server that is killed outright cannot end its commands (``stop_all`` runs only on a normal stop). So each command is started
+# through a small wrapper that leaves a watcher in the command's group: a background shell that waits for one line from a pipe
+# the server holds. The pipe is the wrapper's standard input: it goes on descriptor 3 for the watcher and is closed for the
+# command, which gets /dev/null as before, so no descriptor number is handed over and the command never holds the pipe. The
+# server sends "done" when the command is over. If the pipe closes without it, the server is gone, and the watcher ends the
+# whole group. The wrapper then becomes the command (``exec``, so the group is still the command's number), and the watcher,
+# being a member of the group, keeps the group's number from being given to another. The watcher has no output of its own: it
+# must not hold the command's pipes open, or the command would seem to run on. It cannot be started from outside afterwards:
+# a process may not join a group of another session. A command that starts a session of its own is out of reach, as before.
+SHELL = "/bin/sh"  # what runs the wrapper: dash on Debian and Ubuntu, bash on a Mac. Only the forms every one of them takes are used (``kill -s KILL``, a one-digit ``<&3``).
+WRAP = 'exec 3<&0; group=$$; ( IFS= read -r line <&3; [ "$line" = done ] || kill -s KILL -- -"$group" ) >/dev/null 2>&1 & exec "$@" 3<&- </dev/null'
+
+
+def _unwatch(pipe: int | None) -> None:
+    """The command is over: tell its watcher so, and it ends without touching the group."""
+    if pipe is None:
+        return
+    with contextlib.suppress(OSError):
+        os.write(pipe, b"done\n")
+    with contextlib.suppress(OSError):
+        os.close(pipe)
+
+
 # The commands running now, in their own sessions. A command in its own session is not in the server's process group, so
 # nothing ends it when the server does (launchd ends the server's group, not theirs): the server ends each one itself
 # when it stops (``stop_all``, from ``State.stop``).
@@ -393,10 +416,19 @@ class Commands:
                 log.warning("No sandbox on this machine (macOS sandbox-exec or Linux bubblewrap): running unsandboxed.")
         try:
             # Its own session, so the command and what it starts are one group that can be ended together (``end_group``).
-            child = subprocess.Popen(
-                argv, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                start_new_session=True,  # bytes: what it prints is read as it is, then decoded without assuming it is valid text
-            )
+            # Through the wrapper (WRAP): a watcher in the group ends it if this process is killed.
+            held, watching = os.pipe()  # the watcher reads ``held``; this process keeps ``watching`` and nothing else has it
+            try:
+                child = subprocess.Popen(
+                    [SHELL, "-c", WRAP, "june-run", *argv], cwd=where, env=env, stdin=held,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    start_new_session=True,  # bytes: what it prints is read as it is, then decoded without assuming it is valid text
+                )
+            except BaseException:
+                os.close(watching)
+                raise
+            finally:
+                os.close(held)
         except OSError as problem:
             if private_temp is not None:
                 shutil.rmtree(private_temp, ignore_errors=True)
@@ -418,6 +450,7 @@ class Commands:
         finally:
             with _RUNNING_LOCK:
                 _RUNNING.discard(child)
+            _unwatch(watching)
             if private_temp is not None:
                 shutil.rmtree(private_temp, ignore_errors=True)
         output = ((out or b"") + (err or b"")).decode("utf-8", "replace").strip()

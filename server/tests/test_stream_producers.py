@@ -137,6 +137,18 @@ def test_a_job_that_failed_or_hit_its_budget_is_a_stream_card_from_the_job(real,
     assert stream_cards(real, "job") == []  # the job's kind is held after a Not now
 
 
+def test_the_card_for_a_skipped_one_time_job_has_no_open_that_leads_to_a_job_that_is_gone(real, now):
+    state_ = state(real)
+    now["now"] = at(10)
+    make_job(real, repeat="", budget={"per_day": 1})
+    item = state_.schedule.items[0]
+    state_.jobs.ran(item, "done", "Said it")
+    state_.jobs.ran(item, "skipped", "Over its budget for today (1 a day)")  # the job is still on the list as this is told, and leaves it as it is due
+    (card,) = stream_cards(real, "job")
+    assert card["title"] == "Sweep the mail skipped a run"
+    assert [a["id"] for a in card["actions"]] == ["act_keep", "act_not_now"]
+
+
 def test_a_job_its_budget_paused_says_so(real, now):
     state_ = state(real)
     now["now"] = at(10)
@@ -214,6 +226,31 @@ def test_a_task_of_a_job_that_fails_after_it_started_is_told_in_the_stream_once(
     assert state_.jobs.budget_of(item)["runs"] == 1  # no second run, no more budget charged
     state_.tasks.get(task.id).emit("status", {"status": "failed"})  # said again: told once
     assert len(stream_cards(real, "job")) == 1
+
+
+def test_a_job_you_stop_or_remove_puts_no_card_on_today_for_the_task_it_ended(real, now):
+    import asyncio
+
+    state_ = state(real)
+    now["now"] = at(10)
+    job = make_job(real, kind="task", prompt="Do it", at="2026-12-04 09:00")
+    item = state_.schedule.items[0]
+
+    async def waits(run):
+        await asyncio.sleep(60)
+
+    async def go():
+        task = state_.tasks.create_real("Sweep the mail", "local", "m", waits)
+        state_.jobs.ran(item, "running", task_id=task.id)
+        await asyncio.sleep(0.05)
+        await state_.jobs.stop(job["id"])
+        await asyncio.sleep(0.1)
+        return task
+
+    task = asyncio.run(go())
+    assert state_.tasks.get(task.id).task.status == "failed"
+    assert state_.jobs.runs_of(job["id"])["items"][0]["summary"] == "Stopped with its job"  # the run still says so
+    assert stream_cards(real, "job") == []  # but it is not news: you asked
 
 
 def test_a_morning_recap_stays_when_today_is_read_again_and_keep_works_on_it(real, now):
