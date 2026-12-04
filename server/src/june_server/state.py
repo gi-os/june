@@ -2827,6 +2827,7 @@ class State:
                 run.emit("status", {"status": "working"})
         if not handed_back:
             self.browser.stop_waiting()
+            self._gave_up(run, "you in the browser")
             if reason == "person_check" and site:
                 self.browser.hold_off(site, "person_check")
                 return f"Nobody took over in time, so {site} still checks for a person. Stop, and say in your summary that this site needs them.", line, None, None
@@ -3726,6 +3727,22 @@ class State:
         self.proposals.link_task(proposal.id, who.task)  # a job that is stopped can let go of an approval its task waits on
         return proposal
 
+    def _running_task(self):
+        """The Desk task whose tool is running now, or None."""
+        task = ACTING.get().task
+        try:
+            return self.tasks.get(task) if task else None
+        except ApiError:
+            return None
+
+    def _gave_up(self, run, waiting_for: str) -> None:
+        """A Desk task stopped waiting for you (in the browser, or for your OK on a card). It ends ``failed`` and not ``done``
+        (``_work``), and you are told once in the chat, since the card that asked for you goes away with the wait."""
+        if run is None or getattr(run, "gave_up", ""):  # read like ``halted``: a run that never waited for you has none
+            return
+        run.gave_up = waiting_for
+        self._june_says(f"I stopped waiting for {waiting_for}, so \u201c{run.task.title[:80]}\u201d ended without finishing.")
+
     async def _wait_for_proposal(self, proposal_id: str, most: float) -> str:
         """How a proposal came out: done, failed, denied or expired. Nobody answering within ``most``
         seconds withdraws it; one approved in time is waited for until it has run, or "unknown"."""
@@ -3734,6 +3751,8 @@ class State:
         while True:
             status = self.proposals.get(proposal_id).status
             if status in ("done", "failed", "denied", "expired"):
+                if status == "expired":  # nobody answered in time
+                    self._gave_up(self._running_task(), "your OK")
                 return status
             now = loop.time()
             if now >= deadline and status == "waiting":
@@ -4454,7 +4473,8 @@ class State:
         if self.gate.tainted(turn):
             said = links.check(said)  # no address June put together after outside text: it could carry what she knows
         run.emit("message", dump(self._task_message(run, said, tools, brain.where)))
-        run.emit("status", {"status": "done"})
+        # One that stopped waiting for you didn't get done. Read like ``halted``: a run that never waited for you has none.
+        run.emit("status", {"status": "failed" if getattr(run, "gave_up", "") else "done"})
 
     def _task_message(self, run, text: str, tools: list[ToolLine], where: str = "local") -> Message:
         number = sum(1 for name, _ in run.events if name == "message") + 1
