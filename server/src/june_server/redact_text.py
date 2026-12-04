@@ -55,10 +55,11 @@ log = logging.getLogger("june.redact")
 CODE = "[sign-in code removed]"
 LINK = "[sign-in link removed]"
 PASSWORD = "[password removed]"
+PHRASE = "[recovery phrase removed]"  # the same words as the full redactor's mask for one
 WITHHELD = "[message withheld: too long to check]"
 
-_OWN_MARKERS = ("[sign-in code removed]", "[sign-in link removed]", "[password removed]")
-_MARKERS = re.compile("(" + "|".join(re.escape(marker) for marker in (CODE, LINK, PASSWORD)) + ")")
+_OWN_MARKERS = ("[sign-in code removed]", "[sign-in link removed]", "[password removed]", PHRASE)
+_MARKERS = re.compile("(" + "|".join(re.escape(marker) for marker in (CODE, LINK, PASSWORD, PHRASE)) + ")")
 
 INLINE = 1500  # characters: a text this short is masked right here, its worst case is small whatever the patterns do
 BUDGET = 2.0  # seconds a longer text may take in the helper before it is withheld
@@ -307,6 +308,54 @@ def _password_before(match: re.Match) -> str:
     return PASSWORD + match.group(2)
 
 
+_WORDS_FILE = Path(__file__).resolve().parent / "wordlists" / "bip39_english.txt"
+_wallet_words: frozenset[str] | None = None
+_ALPHA = re.compile(r"[A-Za-z]+")
+_PHRASE_AT_LEAST = 12  # words in a row: a phrase is 12, 15, 18, 21 or 24; any run of 12 or more is taken whole
+
+
+def _wallet() -> frozenset[str]:
+    """The BIP-39 English words (``wordlists/``), read once. Nothing if the file can't be read: the rule then does nothing."""
+    global _wallet_words
+    if _wallet_words is None:
+        try:
+            _wallet_words = frozenset(_WORDS_FILE.read_text(encoding="ascii").split())
+        except (OSError, ValueError):
+            log.warning("The wallet word list could not be read")
+            _wallet_words = frozenset()
+    return _wallet_words
+
+
+# Between the words of a phrase: spaces and line breaks, and what a wallet or a copy of it adds: a list number ("2." "3)"), a comma or
+# semicolon, a dash or a bullet.
+_PHRASE_GAP = re.compile(r"(?:[\s,;/|]|[-–—•·*]|\d{1,2}[.):]?)+")
+
+
+def _recovery_phrases(text: str) -> str:
+    """Twelve or more words in a row that are all on the wallet word list, in any letter case, with only spaces, line breaks, list
+    numbers, commas or dashes between them, are a recovery phrase: the whole run is masked, label or no label. One pass over the words."""
+    words = _wallet()
+    if not words:
+        return text
+    out, done, count, start, end, previous = [], 0, 0, 0, 0, None
+    for found in _ALPHA.finditer(text):
+        on_list = found.group().lower() in words
+        joined = previous is not None and _PHRASE_GAP.fullmatch(text, previous, found.start()) is not None
+        if on_list and count and joined:
+            count, end = count + 1, found.end()
+        else:
+            if count >= _PHRASE_AT_LEAST:
+                out += [text[done:start], PHRASE]
+                done = end
+            count, start, end = (1, found.start(), found.end()) if on_list else (0, 0, 0)
+        previous = found.end()
+    if count >= _PHRASE_AT_LEAST:
+        out += [text[done:start], PHRASE]
+        done = end
+    out.append(text[done:])
+    return "".join(out)
+
+
 def _backup_token(match: re.Match) -> str:
     token = match.group(0)
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", token):
@@ -398,6 +447,7 @@ def _redact(text: str) -> str:
     text = _CJK_AFTER.sub(lambda m: m.group(1) + m.group(2) + CODE, text)
     text = _CODE_BEFORE.sub(CODE, text)
     text = _CJK_BEFORE.sub(CODE, text)
+    text = _recovery_phrases(text)
     return _apart(text, _rest)
 
 
