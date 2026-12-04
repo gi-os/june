@@ -167,6 +167,9 @@ class Importer:
         # source -> (how its file looked, what was read from it): see ``view``
         self._views: dict[str, tuple[tuple[int, int, int] | None, dict[str, dict]]] = {}
         self._saved: dict[str, int] = {}  # source -> how many times this process has saved its file
+        # The photos and visits whose place was left out as personal, counted once each. In memory only: a file of them
+        # would be a list of exactly those visits. After a restart one may be counted again; the number is best effort.
+        self._left_out: set[str] = set()
         # Called with (source, ids of the items kept) after each batch, for the background worker's queue.
         self.on_taken: Callable[[str, list[str]], None] | None = None
         # Called with (source, ids of items deleted on the phone), or (source, None) when the whole source is forgotten.
@@ -346,14 +349,12 @@ class Importer:
     def _place_named(self, source: str, item_id: str, item: dict) -> str:
         """The place a photo or visit is filed at. No model reads its name first, so a name that says what a visit is for
         gets the wider floor, as an event's place does (``memory/personal.py``): left out, with no page, counted once
-        for each item, and named nowhere."""
+        for each item while June runs, and named nowhere, not even in a file."""
         named = clean(item.get("place"), 80)
         place = plain_title(named, "")
-        if named and not place:
-            seen = self._made.setdefault("_left_out", {})
-            if f"{source}:{item_id}" not in seen:
-                seen[f"{source}:{item_id}"] = 1
-                left_out()
+        if named and not place and f"{source}:{item_id}" not in self._left_out:
+            self._left_out.add(f"{source}:{item_id}")
+            left_out()
         return place
 
     def _places(self, source: str, kept: dict[str, dict]) -> None:
@@ -583,6 +584,7 @@ class Importer:
 
     def _forget_source(self, source: str) -> int:
         with self._lock:
+            self._left_out = {key for key in self._left_out if not key.startswith(f"{source}:")}
             kept = self.items(source)
             if not kept and not any(key.startswith((f"{source}:", f"{DERIVED}{source}:", f"group:{source}@")) for key in self._made):
                 return 0
