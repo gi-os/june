@@ -344,6 +344,8 @@ class OutlookSettings:
 
     client_id: str = ""
     tenant: str = ""
+    # Days of the work account's mail June reads (the owner's answer: 90). Never more than [inbox] history_years.
+    history_days: int = field(default=90, metadata={"min": 1, "max": 3650})
 
     def __post_init__(self) -> None:
         for name in ("client_id", "tenant"):

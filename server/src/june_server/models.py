@@ -1121,6 +1121,7 @@ class Privacy(Model):
     never_send: list[str]
     remembered: list[Remembered]
     spaces: list[Space] | None = None
+    proposal: Proposal | None = None  # in the answer to a change: the part of it that waits for your key
 
 
 class SpacePatch(Body):

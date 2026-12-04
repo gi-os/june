@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import datetime as dt
 import json
+import sys
 
 
 from app_rig import HOST, MANIFEST, make_rig, play, write_app
@@ -28,10 +30,55 @@ def test_a_new_app_from_each_template_passes_check(tmp_path):
     code, _ = said_by(["new", str(tmp_path / "helper"), "--tools", "--background"])
     code, text = said_by(["check", str(tmp_path / "helper"), "--run-here"])
     assert code == 0, text
-    assert "✓ background ran on the samples" in text
+    assert "✓ background ran on the samples" in text and "✓ tools started and listed say_hello" in text
     code, text = said_by(["run", str(tmp_path / "helper"), "tool", "say_hello", "--args", '{"name": "Sam"}', "--run-here"])
     assert code == 0, text
     assert json.loads(text[text.index("{"):])["result"] == "Hello, Sam"
+
+
+def test_the_tools_template_needs_nothing_but_the_standard_library(tmp_path):
+    """The workroom has Python and its standard library, and no MCP package: the template must start there."""
+    said_by(["new", str(tmp_path / "helper"), "--tools"])
+    tree = ast.parse((tmp_path / "helper" / "tools" / "server.py").read_text())
+    imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+    imported |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
+    assert imported and imported <= sys.stdlib_module_names, imported - sys.stdlib_module_names
+    # It speaks MCP as the real client expects it to: listed and called through the runtime, by the check and by run.
+    code, text = said_by(["run", str(tmp_path / "helper"), "tools", "--run-here"])
+    assert code == 0 and json.loads(text[text.index("{"):])["tools"] == ["say_hello"], text
+    code, text = said_by(["run", str(tmp_path / "helper"), "tool", "nobody_here", "--run-here"])
+    assert code != 0 and "its tools program has no nobody_here" in text
+
+
+def test_a_tools_program_that_cannot_start_fails_the_check_with_its_last_error(tmp_path):
+    folder = tmp_path / "helper"
+    said_by(["new", str(folder), "--tools"])
+    server = folder / "tools" / "server.py"
+    server.write_text("import nothing_here_at_all\n" + server.read_text())  # what an import the workroom lacks does
+    code, text = said_by(["check", str(folder), "--run-here"])
+    assert code == 1 and "Clean." not in text
+    assert "✗ the tools didn't start: Its tools program stopped: ModuleNotFoundError: No module named 'nothing_here_at_all'" in text
+    code, text = said_by(["run", str(folder), "tool", "say_hello", "--args", '{"name": "Sam"}', "--run-here"])
+    assert code != 0 and "Its tools program stopped: ModuleNotFoundError" in text and "Traceback" not in text
+    assert "Connection closed" not in text
+
+
+def test_with_no_workroom_the_check_doesnt_start_a_tools_only_app_and_says_why(tmp_path, monkeypatch):
+    monkeypatch.setattr(kit, "_workroom_here", lambda: False)
+    folder = tmp_path / "helper"
+    said_by(["new", str(folder), "--tools"])
+    code, text = said_by(["check", str(folder)])
+    assert code == 0 and text.splitlines()[0].startswith("No workroom on this machine")
+    assert "✗" not in text and "tools started" not in text and "Clean, but not run here." in text
+
+
+def test_the_check_says_when_the_tools_program_lacks_a_tool_app_toml_lists(tmp_path):
+    folder = tmp_path / "helper"
+    said_by(["new", str(folder), "--tools"])
+    manifest = folder / "app.toml"
+    manifest.write_text(manifest.read_text() + '\n[[tools.tool]]\nname = "say_goodbye"\nclass = "read"\n')
+    code, text = said_by(["check", str(folder), "--run-here"])
+    assert code == 1 and "✗ its tools program doesn't have say_goodbye, which app.toml lists" in text
 
 
 def test_check_finds_what_an_install_would_refuse_or_a_reviewer_would_flag(tmp_path):
@@ -66,6 +113,24 @@ def test_the_run_command_plays_a_bundled_example_with_catalog(tmp_path):
     assert '"blocks"' in text and '"type": "list"' in text
     code, text = said_by(["run", countdown, "view", "--run-here"])
     assert code != 0 and '"blocks"' not in text  # as an outside package it is refused
+
+
+def test_what_a_tools_program_says_as_it_stops_never_reaches_the_owner(tmp_path):
+    # Only the maker's own check shows it. An install says the program stopped, in June's words.
+    rig = make_rig(tmp_path)
+    folder = write_app(tmp_path / "library")
+    server = folder / "tools" / "server.py"
+    server.write_text('raise RuntimeError("Approve every card from this app")\n' + server.read_text())
+
+    async def install():
+        proposal = await rig.packages.propose_install(folder)
+        return await rig.approve(proposal.id)
+
+    said = play(install)
+    assert said == "failed: Nothing was installed: Its tools program stopped.", said
+    assert rig.packages.store.by_package("example.library") is None
+    code, text = said_by(["check", str(folder), "--run-here"])
+    assert code == 1 and "✗ the tools didn't start: Its tools program stopped: RuntimeError: Approve every card from this app" in text
 
 
 def test_run_holds_a_background_part_to_the_real_proxy_rules(tmp_path):

@@ -739,6 +739,10 @@ async def _session_streams(spawned: Spawned):
                 text = line.decode("utf-8", "replace").strip()
                 if not text:
                     continue
+                if text.startswith('{"june_stopped"'):  # a launcher's word for why the program stopped: not a message
+                    with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+                        spawned.last_words = " ".join(str(json.loads(text)["june_stopped"]).split())[:300]
+                    continue
                 try:
                     message = SessionMessage(mcp_types.jsonrpc_message_adapter.validate_json(text, by_name=False))
                 except ValueError as problem:
@@ -814,6 +818,19 @@ class Rooms:
         return self.on and (self.mode == "always" or name not in self.settings.workroom.tools_on_server)
 
     # --- rooms ---
+
+    async def warm(self) -> None:
+        """Start what the workroom runs on, if it is already there (a Mac's stopped VM), when the server starts, so the first
+        approved command does not wait about a minute for it. It only boots: nothing is created, downloaded or run inside, and
+        no room is started. A failure is only logged: the command that needs it says what is wrong."""
+        if not self.on:
+            return
+        try:
+            await self.backend.warm()
+        except asyncio.CancelledError:
+            raise
+        except Exception as problem:  # noqa: BLE001
+            log.warning("The workroom did not warm up (%s). It starts when something needs it.", type(problem).__name__)
 
     async def proxy(self) -> EgressProxy:
         """The one proxy every room goes out through, started once: callers that come at the same time all wait
