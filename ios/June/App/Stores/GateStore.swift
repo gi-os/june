@@ -210,8 +210,8 @@ enum GateRows: Equatable {
 
     static func footer(for rows: [GateRows]) -> String {
         switch (rows.contains(.devices), rows.contains(.autonomy)) {
-        case (true, true): return "See your devices, and choose what June does on her own."
-        case (false, true): return "Choose what June does on her own."
+        case (true, true): return "See your devices, and choose what June may do on her own."
+        case (false, true): return "Choose what June may do on her own."
         default: return "Phones and apps that can use June."
         }
     }

@@ -90,18 +90,18 @@ final class JuneUITests: XCTestCase {
         }
 
         expectSelection("Never")
-        choose("Allowed")
+        choose("Just do it")
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
         expectSelection("Never")
 
-        choose("Allowed")
+        choose("Just do it")
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         app.buttons["Allow"].tap()
-        expectSelection("Allowed")
+        expectSelection("Just do it")
 
-        choose("Ask first")
-        expectSelection("Ask first")
+        choose("Ask me")
+        expectSelection("Ask me")
         XCTAssertFalse(title.exists)
         choose("Never")
         expectSelection("Never")

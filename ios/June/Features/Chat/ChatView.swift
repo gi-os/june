@@ -399,7 +399,7 @@ private struct MessageView: View {
         }
     }
 
-    /// "3 replies" under a message that threads started from.
+    /// "3 messages" under a message that threads started from.
     @ViewBuilder private var repliesLine: some View {
         if !threadLinks.isEmpty, threads.available == true {
             ForEach(threadLinks) { link in
@@ -409,7 +409,7 @@ private struct MessageView: View {
                         else { await threads.start(.message, id: message.id, title: titleHint) }
                     }
                 } label: {
-                    Label(link.repliesText, systemImage: "text.bubble")
+                    Label(link.messagesText, systemImage: "text.bubble")
                         .font(.caption.weight(.semibold)).foregroundStyle(Color.ink3)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())

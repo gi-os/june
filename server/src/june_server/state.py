@@ -347,6 +347,7 @@ class State:
         # One-time cards (contract 0.11, Buying): with a card service set up, each approved purchase gets its own.
         self.cards = one_time.from_settings(settings, on_change=self._card_changed)
         self.cards.on_extra = self._charged_more
+        self.cards.on_unconfirmed = self._card_unconfirmed
         # A config file means a real home server: your data or nothing, never sample data.
         self.real = settings.source is not None
         # One way to write a change that matters, for every store that does (saving.py): app.py hands it to them.
@@ -1458,16 +1459,23 @@ class State:
             # replaces it in `done` if the voice check changes anything.
             answer: dict = {}
             check()
+            held: list[str] | None = [] if watch.may_ask_again() else None  # words kept back until the facts check has passed
             async for kind, value in brain.turn(prompt, offered):
                 if kind == "text":
                     if self.gate.tainted(turn):
                         value = links.feed(value)  # after outside text, no address June put together reaches the phone
                     if value:
-                        yield "delta", value
+                        if held is None:
+                            yield "delta", value
+                        else:
+                            held.append(value)
                 else:
                     answer = value
             if self.gate.tainted(turn) and (rest := links.flush()):
-                yield "delta", rest
+                if held is None:
+                    yield "delta", rest
+                else:
+                    held.append(rest)
             calls = answer.get("tool_calls") or []
             self.trace.round(len(calls), answer.get("content"))
             if not calls:
@@ -1477,8 +1485,12 @@ class State:
                     draft = tidy((await brain.call(prompt, offered, choice="none")).get("content") or "")
                 if watch.unchecked(draft, prompt):  # a fact with nothing looked up: once, "look it up first"
                     draft = ""
-                    continue
+                    continue  # (what was held is dropped: the app never saw this first answer)
+                for piece in held or ():
+                    yield "delta", piece
                 break
+            for piece in held or ():  # it called tools: what it said first is not an answer to check
+                yield "delta", piece
             prompt.append(_assistant_turn(answer, calls))
             for call in calls:
                 check()
@@ -3315,6 +3327,11 @@ class State:
         else:  # it settled at what was approved, or was taken back: an earlier warning is no longer true
             self.today.remove(f"card_{card.id}")
 
+    def _card_unconfirmed(self) -> None:
+        """June gave up looking for a one-time card the card service may have made after she stopped waiting: she says so, since
+        whether it was closed is yours to check."""
+        self._june_says("June could not confirm that a one-time card was closed. Check it at your card service.")
+
     def _charged_more(self, card, extra) -> None:
         """A shop charged more than the approved total (a limit the card service rounded up): the extra counts toward
         today's spending too."""
@@ -3649,8 +3666,9 @@ class State:
                 if self._handback is asyncio.current_task():
                     self._handback = None  # this wait is over: a new ask for help from the turn below waits on its own
                 if not handed_back:
-                    if sign_in_handback is not None:
-                        self.browser.stop_waiting()
+                    self.browser.stop_waiting()  # nobody came: the browser is free again, whatever June asked for
+                    if sign_in_handback is None:  # a sign-in page that went stale is quiet, as it was; help they didn't give is said
+                        self._june_says("I stopped waiting for you in the browser, so it is free again. Tell me if you want me to try again.")
                     return
                 if self._tightened(brain or self.brain, was):
                     return
