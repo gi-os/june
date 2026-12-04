@@ -106,7 +106,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def sweep_waiting() -> None:
         """Every device that waits to be let in, looked at, for the ones that nobody asks about: no stream, no call."""
         for record in app.state.devices.records():
-            if not record["let_in"]:
+            if record["scope"] == "app" and not record["let_in"]:
                 expire_waiting(record)
 
     app.state.devices.check_waiting = expire_waiting  # on use of its token

@@ -435,7 +435,7 @@ class Devices:
             # The pairing code is the proof while no device signs. Once one does, a new app device waits for it to
             # let it in, keys or not: leaving the keys out mustn't skip that step.
             record["let_in"] = scope == "app" and not self._signers()
-            if not record["let_in"]:
+            if scope == "app" and not record["let_in"]:  # only an app device waits to be let in: a read or tool token never does
                 record["waiting_since"] = stamp
             if scope == "app":
                 # The first one decides whether signed only starts on. Written first: if it can't be, nothing is paired.
@@ -504,7 +504,7 @@ class Devices:
         record = self._devices.get(digest)
         if record is None:
             return False
-        if self.check_waiting is not None and not record.get("let_in", True) and self.check_waiting(_public(record)):
+        if self.check_waiting is not None and scope_of(record) == "app" and not record.get("let_in", True) and self.check_waiting(_public(record)):
             return False  # its request ran out: it is removed now
         self._seen(digest, record)
         return True
@@ -644,10 +644,10 @@ class Devices:
         """A device that is not let in waits from now, for a request that has not been made yet. One that is let in waits
         for nothing. (A request that was replaced is not the one it waits on any more: it never counts as run out.)"""
         found.pop("waiting_on", None)
-        if found.get("let_in"):
-            found.pop("waiting_since", None)
-        else:
+        if scope_of(found) == "app" and not found.get("let_in"):
             found["waiting_since"] = iso(self._moment())
+        else:
+            found.pop("waiting_since", None)
 
     def let_in(self, device_id: str, keys: dict | None = None) -> bool:
         """A new device may approve now: one of yours that signs said so. ``keys`` are what was shown when it was

@@ -290,8 +290,8 @@ def ran_out(proposals, record: dict, now: dt.datetime | None = None) -> str:
     no request on record (it was never asked about, or the request is gone) has its day from when it began to wait."""
     from .proposals import LIFETIME, NOT_DECIDED  # late: proposals imports this module
 
-    if record.get("let_in", True):
-        return ""
+    if record.get("scope") != "app" or record.get("let_in", True):
+        return ""  # a read or tool token is not let in by anyone, and never waits for it
     asked = record.get("waiting_on")
     if asked and proposals.has(asked):
         found = proposals.get(asked)  # a waiting one past its time becomes expired here

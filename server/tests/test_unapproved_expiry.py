@@ -101,6 +101,19 @@ def test_it_is_removed_when_nobody_calls_too(server, monkeypatch):
     assert titles(phone) == [REMOVED]  # said once
 
 
+def test_a_read_or_tool_device_is_never_taken_for_one_waiting_to_be_let_in(server, monkeypatch):
+    """Only an app device is let in by one that signs. A read token or a tool's token has no request and keeps working."""
+    phone = pair(server, "iPhone", Phone())
+    reader = pair(server, "Widget", scope="read")
+    tools = pair(server, "Coding tool", scope="mcp")
+    june = server.app.state.june
+    later(monkeypatch, 40)
+    june.sweep_devices()
+    assert names(phone) == ["iPhone", "Widget", "Coding tool"] and titles(phone) == []
+    assert reader.get("/v1/today").status_code == 200  # a read token still reads
+    assert server.app.state.devices.knows(tools.token)
+
+
 def test_a_request_answered_in_time_keeps_the_device(server, monkeypatch):
     phone = pair(server, "iPhone", Phone())
     ipad = pair(server, "iPad", Phone())
