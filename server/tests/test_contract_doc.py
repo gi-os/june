@@ -33,9 +33,6 @@ ARRIVING_IN_OTHER_PULL_REQUESTS |= {
     # Autonomy settings (PR 189).
     ("GET", "/settings/autonomy"),
     ("PATCH", "/settings/autonomy"),
-    # The gate's pause and resume (the read side, GET /gate and GET /gate/audit, is served).
-    ("POST", "/gate/pause"),
-    ("POST", "/gate/resume"),
     # Outside apps over MCP: narrowing what one may do (no pull request yet).
     ("PATCH", "/devices/{}"),
     # Private notifications: the app fetches the words (no pull request yet).
