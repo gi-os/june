@@ -48,7 +48,11 @@ final class AutonomyWithoutGateUITests: XCTestCase {
             if popUp.exists { return popUp }
             Thread.sleep(forTimeInterval: 0.5)
         }
-        XCTFail("No picker named \(label). The screen: \(String(app.debugDescription.prefix(6000)))")
+        // What the screen has under that name, by element type, and the row itself.
+        let named = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).allElementsBoundByIndex
+            .map { "type \($0.elementType.rawValue) label '\($0.label)' value '\(String(describing: $0.value))' id '\($0.identifier)'" }
+        let row = String(element(app, "autonomy-memory").debugDescription.prefix(3000))
+        XCTFail("No picker named \(label). Elements with that name: \(named). The row: \(row)")
         return button
     }
 
