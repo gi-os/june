@@ -156,7 +156,10 @@ final class AccessibilityAuditTests: XCTestCase {
     @MainActor
     private func visibleArea(_ app: XCUIApplication, fadedTop: CGFloat) -> CGRect {
         var visible = app.windows.firstMatch.frame
-        let scroll = app.scrollViews.firstMatch.frame
+        // A screen with no list (the map of places) is audited whole: asking for the frame of a scroll view that is not
+        // there fails the test.
+        let list = app.scrollViews.firstMatch
+        let scroll = list.exists ? list.frame : .zero
         visible = scroll.isEmpty ? visible : scroll
         var bottom = visible.maxY
         let tabs = app.tabBars.firstMatch
