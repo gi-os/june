@@ -183,7 +183,7 @@ struct MockJuneAPI: JuneAPI {
         await pause()
         return TodayResponse(
             date: Self.todayKey,
-            greeting: "Good morning.",
+            greeting: Greeting.text(),
             summary: "a few things worth your time",
             cards: MockState.shared.allCards())
     }

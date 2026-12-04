@@ -75,18 +75,35 @@ def _waiting(thread: Thread, store: InboxStore, now: dt.datetime, wait: dt.timed
     return bool(waiting)
 
 
-def _reply_card(source: str, threads: list[Thread], now: dt.datetime) -> Card | None:
+def _people(source: str, threads: list[Thread], senders: dict[str, str]) -> list[list[Thread]]:
+    """The threads that wait, grouped by who they wait on, the one waited on longest first. In mail a person is an address: one
+    person writes several threads, and one name can be two people. A chat in Messages is a person."""
+    groups: dict[str, list[Thread]] = {}
+    for thread in sorted(threads, key=lambda t: t.last_at):
+        who = senders.get(thread.key, "").casefold() if source == "mail" else ""
+        groups.setdefault(who or thread.key, []).append(thread)
+    return list(groups.values())
+
+
+def _reply_card(source: str, threads: list[Thread], now: dt.datetime, senders: dict[str, str] | None = None) -> Card | None:
     if not threads:
         return None
-    threads = sorted(threads, key=lambda t: t.last_at)  # the one waiting longest first
-    names = [(t.last_sender or "Someone").strip() for t in threads]
-    if len(threads) == 1:
+    people = _people(source, threads, senders or {})
+    names = [(group[-1].last_sender or "Someone").strip() for group in people]
+    if len(people) == 1 and len(people[0]) == 1:
+        only = people[0][0]
         title = f"{names[0]} is waiting on a reply"
-        body = f"{threads[0].title}, {ago(threads[0].last_at, now)}" if source == "mail" and threads[0].title else f"By {'email' if source == 'mail' else 'text'}, {ago(threads[0].last_at, now)}"
+        body = f"{only.title}, {ago(only.last_at, now)}" if source == "mail" and only.title else f"By {'email' if source == 'mail' else 'text'}, {ago(only.last_at, now)}"
+    elif len(people) == 1:
+        title = f"{names[0]} has {len(people[0])} threads waiting"
+        body = "\n".join(f"{t.title or 'No subject'}, {ago(t.last_at, now)}" for t in people[0][:3])
     else:
-        title = f"{names[0]} and {names[1]} are waiting on a reply" if len(threads) == 2 else f"{len(threads)} people are waiting on a reply"
-        body = "\n".join(f"{name}, {ago(t.last_at, now)}" for name, t in list(zip(names, threads))[:3])
-    key = f"reply:{source}:" + ",".join(t.key for t in threads)
+        if len(people) == 2 and names[0].casefold() != names[1].casefold():
+            title = f"{names[0]} and {names[1]} are waiting on a reply"
+        else:
+            title = f"{len(people)} people are waiting on a reply"
+        body = "\n".join(f"{name}, {ago(group[0].last_at, now)}" for name, group in list(zip(names, people))[:3])
+    key = f"reply:{source}:" + ",".join(t.key for t in sorted(threads, key=lambda t: t.last_at))
     return Card(
         id=_id(key, str(now.date())),
         kind="people",
@@ -95,7 +112,7 @@ def _reply_card(source: str, threads: list[Thread], now: dt.datetime) -> Card | 
         title=title,
         body=body,
         actions=[],
-        sources=[_source(t) for t in threads[:3]],
+        sources=[_source(group[0]) for group in people[:3]],
         created_at=clock.now(),
     )
 
@@ -197,7 +214,8 @@ def build(store: InboxStore, settings: InboxSettings, now: dt.datetime, sources:
     for source in ("mail", "messages"):
         if source not in sources:
             continue
-        card = _reply_card(source, [t for t in threads if t.source == source and _waiting(t, store, now, wait)], now)
+        waiting = [t for t in threads if t.source == source and _waiting(t, store, now, wait)]
+        card = _reply_card(source, waiting, now, store.last_senders([t.key for t in waiting]) if source == "mail" else {})
         if card:
             cards.append(card)
     cards += [card for _, _, card in _ahead(threads, now)[:MOST_AHEAD]]
