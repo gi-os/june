@@ -19,6 +19,7 @@ from ..brain import _FROM, ModelError, describe, looks_broken, meaningful_words,
 from ..importer import clean, clean_fact, take_out_secrets
 from ..inbox.hidden import recalled
 from ..memory.pagefile import Page
+from ..memory.personal import REFUSED, left_out, stays_personal
 from ..memory.review import counts_as, held, summary_counts_as, summary_held, title_counts_as
 from ..memory.store import NoSuchPage, WikiError
 from ..redact import fence
@@ -243,13 +244,16 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
 
     @mcp.tool(title="Remember a fact", annotations=writing)
     async def remember(about: str, kind: Kind, fact: str) -> str:
-        """Save one fact on a page in June's memory: who or what it is about, what kind of page it is, and the fact as one short sentence that calls the owner "you" ("Dana is your sister")."""
+        """Save one fact on a page in June's memory: who or what it is about, what kind of page it is, and the fact as one short sentence that calls the owner "you" ("Dana is your sister"). Never anything sexual or deeply personal: June doesn't keep it."""
         asked = fact.strip()
         about, fact = clean(about, 80), clean_fact(fact)
         if not about or not fact:
             if asked and about:  # the fact held a secret that masking could not take out: it is counted, not kept
                 raise ToolError("That fact holds a password, key, code or card number, so June did not keep it.")
             raise ToolError("Say what it's about, and the fact.")
+        if stays_personal(about, fact):
+            left_out()
+            raise ToolError(REFUSED)
         return await write([(about, kind, fact)])
 
     @mcp.tool(title="Tell June about the owner", annotations=writing)
