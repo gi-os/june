@@ -272,3 +272,8 @@ def test_a_command_that_ended_normally_is_not_ended_by_its_watcher_and_leaves_no
     time.sleep(0.3)
     after = subprocess.run(["ps", "-A", "-o", "command="], capture_output=True, text=True).stdout.count("june-watch")
     assert after <= before
+
+
+def test_the_command_does_not_hold_the_watchers_pipe_and_still_reads_nothing_from_stdin(rig):
+    code, out = rig.run("if [ -e /dev/fd/3 ]; then echo open; else echo closed; fi; cat; echo end", shell=True)
+    assert (code, out) == (0, "closed\nend")  # descriptor 3 is not the command's, and its stdin is empty as before

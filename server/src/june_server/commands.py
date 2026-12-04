@@ -87,13 +87,15 @@ def end_group(child: subprocess.Popen, grace: float = GRACE_SECONDS) -> None:
 
 
 # A server that is killed outright cannot end its commands (``stop_all`` runs only on a normal stop). So each command is started
-# through a small wrapper that leaves a watcher in the command's group: a background shell that holds the read end of a pipe
-# from the server and waits for one line. The server sends "done" when the command is over. If the pipe closes without it, the
-# server is gone, and the watcher ends the whole group. The wrapper then becomes the command (``exec``, so the group is still
-# the command's number), and the watcher, being a member of the group, keeps the group's number from being given to another.
-# The watcher has no output of its own: it must not hold the command's pipes open, or the command would seem to run on.
-# It cannot be started from outside afterwards: a process may not join a group of another session.
-WRAP = 'fd=$1; shift; group=$$; ( IFS= read -r line <&"$fd"; [ "$line" = done ] || kill -KILL -- -"$group" ) >/dev/null 2>&1 & exec "$@"'
+# through a small wrapper that leaves a watcher in the command's group: a background shell that waits for one line from a pipe
+# the server holds. The pipe is the wrapper's standard input: it goes on descriptor 3 for the watcher and is closed for the
+# command, which gets /dev/null as before, so no descriptor number is handed over and the command never holds the pipe. The
+# server sends "done" when the command is over. If the pipe closes without it, the server is gone, and the watcher ends the
+# whole group. The wrapper then becomes the command (``exec``, so the group is still the command's number), and the watcher,
+# being a member of the group, keeps the group's number from being given to another. The watcher has no output of its own: it
+# must not hold the command's pipes open, or the command would seem to run on. It cannot be started from outside afterwards:
+# a process may not join a group of another session. A command that starts a session of its own is out of reach, as before.
+WRAP = 'exec 3<&0; group=$$; ( IFS= read -r line <&3; [ "$line" = done ] || kill -KILL -- -"$group" ) >/dev/null 2>&1 & exec "$@" 3<&- </dev/null'
 
 
 def _unwatch(pipe: int | None) -> None:
@@ -417,8 +419,8 @@ class Commands:
             held, watching = os.pipe()  # the watcher reads ``held``; this process keeps ``watching`` and nothing else has it
             try:
                 child = subprocess.Popen(
-                    ["/bin/sh", "-c", WRAP, "june-run", str(held), *argv], cwd=where, env=env, stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(held,),
+                    ["/bin/sh", "-c", WRAP, "june-run", *argv], cwd=where, env=env, stdin=held,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     start_new_session=True,  # bytes: what it prints is read as it is, then decoded without assuming it is valid text
                 )
             except BaseException:
