@@ -410,7 +410,7 @@ def test_the_cells_of_a_table_are_not_one_word_and_a_code_split_over_cells_is_ma
 
     table = "<table><tr><td>Password</td><td>tango-61-lemon</td></tr><tr><td>Code</td><td>482913</td></tr></table><p>Thanks</p>"
     text = html_text(table)
-    assert "Password tango-61-lemon" in text.replace("\n", " ") or "Password" in text.split("\n")[1]
+    assert "Password tango-61-lemon" in " ".join(text.split())  # the cells are not glued into "Passwordtango-61-lemon"
     masked = redact(text)
     assert "tango-61-lemon" not in masked and "482913" not in masked
     digits = redact("Your code:\n\n4\n\n8\n\n2\n\n9\n\n1\n\n3\n\nThanks")
