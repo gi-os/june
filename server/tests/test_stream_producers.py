@@ -137,6 +137,18 @@ def test_a_job_that_failed_or_hit_its_budget_is_a_stream_card_from_the_job(real,
     assert stream_cards(real, "job") == []  # the job's kind is held after a Not now
 
 
+def test_the_card_for_a_skipped_one_time_job_has_no_open_that_leads_to_a_job_that_is_gone(real, now):
+    state_ = state(real)
+    now["now"] = at(10)
+    make_job(real, repeat="", budget={"per_day": 1})
+    item = state_.schedule.items[0]
+    state_.jobs.ran(item, "done", "Said it")
+    state_.jobs.ran(item, "skipped", "Over its budget for today (1 a day)")  # the job is still on the list as this is told, and leaves it as it is due
+    (card,) = stream_cards(real, "job")
+    assert card["title"] == "Sweep the mail skipped a run"
+    assert [a["id"] for a in card["actions"]] == ["act_keep", "act_not_now"]
+
+
 def test_a_job_its_budget_paused_says_so(real, now):
     state_ = state(real)
     now["now"] = at(10)
