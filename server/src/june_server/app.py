@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from . import CONTRACT_VERSION, __version__, connector_page, errors, hardening, pair_page, routes
+from .token_first import TokenBeforeBody
 from .config import Settings, load_settings
 from .connect import Connect
 from .brain_watch import CARD_ID
@@ -114,6 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     errors.install(app)
+    app.add_middleware(TokenBeforeBody)  # the token is judged from the headers, before any of the body is read
     install_access_path_only()  # an access line holds the path, never the query string
     app.include_router(pair_page.router)
     app.include_router(web_client.router)  # the web client's files, at /web/
