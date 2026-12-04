@@ -137,6 +137,18 @@ def test_a_job_that_failed_or_hit_its_budget_is_a_stream_card_from_the_job(real,
     assert stream_cards(real, "job") == []  # the job's kind is held after a Not now
 
 
+def test_the_card_for_a_skipped_one_time_job_has_no_open_that_leads_to_a_job_that_is_gone(real, now):
+    state_ = state(real)
+    now["now"] = at(10)
+    make_job(real, repeat="", budget={"per_day": 1})
+    item = state_.schedule.items[0]
+    state_.jobs.ran(item, "done", "Said it")
+    state_.jobs.ran(item, "skipped", "Over its budget for today (1 a day)")  # the job is still on the list as this is told, and leaves it as it is due
+    (card,) = stream_cards(real, "job")
+    assert card["title"] == "Sweep the mail skipped a run"
+    assert [a["id"] for a in card["actions"]] == ["act_keep", "act_not_now"]
+
+
 def test_a_job_its_budget_paused_says_so(real, now):
     state_ = state(real)
     now["now"] = at(10)
@@ -214,6 +226,31 @@ def test_a_task_of_a_job_that_fails_after_it_started_is_told_in_the_stream_once(
     assert state_.jobs.budget_of(item)["runs"] == 1  # no second run, no more budget charged
     state_.tasks.get(task.id).emit("status", {"status": "failed"})  # said again: told once
     assert len(stream_cards(real, "job")) == 1
+
+
+def test_a_job_you_stop_or_remove_puts_no_card_on_today_for_the_task_it_ended(real, now):
+    import asyncio
+
+    state_ = state(real)
+    now["now"] = at(10)
+    job = make_job(real, kind="task", prompt="Do it", at="2026-12-04 09:00")
+    item = state_.schedule.items[0]
+
+    async def waits(run):
+        await asyncio.sleep(60)
+
+    async def go():
+        task = state_.tasks.create_real("Sweep the mail", "local", "m", waits)
+        state_.jobs.ran(item, "running", task_id=task.id)
+        await asyncio.sleep(0.05)
+        await state_.jobs.stop(job["id"])
+        await asyncio.sleep(0.1)
+        return task
+
+    task = asyncio.run(go())
+    assert state_.tasks.get(task.id).task.status == "failed"
+    assert state_.jobs.runs_of(job["id"])["items"][0]["summary"] == "Stopped with its job"  # the run still says so
+    assert stream_cards(real, "job") == []  # but it is not news: you asked
 
 
 def test_a_morning_recap_stays_when_today_is_read_again_and_keep_works_on_it(real, now):
@@ -339,6 +376,33 @@ def test_a_note_from_an_app_is_a_stream_card_that_speaks_as_the_app(real, now):
     assert [(a["id"], a["kind"], a["target"]) for a in card["actions"]] == [
         ("act_link_0", "link", "https://api.library.example.org/renew"), ("act_keep", "server", ""), ("act_not_now", "server", "")
     ]  # its link, as the notes check let it through; nothing that runs
+
+
+class PlantCare:
+    install_id, name = "app_00000002", "Plant Care"
+
+
+def test_an_apps_name_on_its_card_is_who_speaks_not_a_word_the_items_must_hold(real, now):
+    # Issue 508: the title (the app's name) was checked with the note's text, so "Care" made every such card unchecked.
+    from june_server.app_packages.notes import Item
+
+    now["now"] = at(10)
+    fern = Item("plant:fern", "fern", {"last_watered": "2026-12-06", "every_days": "4"})
+    note = a_note(id="ntf_9", app_id=PlantCare.install_id, key="water-fern", text="The fern was last watered on Dec 6 and wants water every 4 days.",
+                  priority="high", items=[fern], links=[{"label": "Open", "url": "https://plants.example.org/fern"}])
+    raise_note(real, note, PlantCare)
+    (card,) = stream_cards(real, "app")
+    assert card["title"] == "Plant Care" and card["stream"]["checked"] is True
+    assert card["stream"]["priority"] == "high"  # a checked high note can notify
+    assert [a["id"] for a in card["actions"]] == ["act_link_0", "act_keep", "act_not_now"]  # its link is kept
+
+
+def test_the_notes_own_text_is_still_checked_on_its_card(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note(app_id=PlantCare.install_id, text="Dune is due Dec 5, says Margaret", priority="high"), PlantCare)
+    (card,) = stream_cards(real, "app")
+    assert card["stream"]["checked"] is False and card["stream"]["priority"] == "normal"  # a name no item holds
+    assert [a["id"] for a in card["actions"]] == ["act_keep", "act_not_now"]
 
 
 def test_a_note_that_could_not_be_checked_says_so_and_has_no_link(real, now):

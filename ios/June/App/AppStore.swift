@@ -146,6 +146,10 @@ final class AppStore {
     var messages: [Message] = []
     /// True once the chat history has come in, so an empty chat is a new one and not one still loading.
     private(set) var chatLoaded = false
+    /// What could not be loaded, so a screen says so instead of looking empty (or spinning for good).
+    private(set) var chatLoadFailed = false
+    private(set) var nightsLoadFailed = false
+    private(set) var dayLoadFailed: Set<String> = []
     /// The same for the Map's boards.
     private(set) var boardsLoaded = false
     /// Your messages that didn't get a reply. Chat shows "Not sent" and Try again under them.
@@ -153,6 +157,9 @@ final class AppStore {
     /// Answers that stopped short: the stream ended with no `done` and no error (a server that was stopped in the middle
     /// of the answer). By the answer's id, with the question that made it. Chat says so under the half answer.
     private(set) var cutOffAnswers: [String: CutOffAnswer] = [:]
+    /// Answers the model could not give although the server has the message: the stream sent `error` after it opened.
+    /// By the id of June's turn, with the server's own words. The message above it is sent, so it is not "Not sent".
+    private(set) var answerFailures: [String: String] = [:]
     struct CutOffAnswer: Equatable { var question: String; var images: [ImageRef] }
     /// How many sends are in flight. More than one only when the server lets messages wait (`chatQueueing`).
     private(set) var sendingCount = 0
@@ -520,7 +527,7 @@ final class AppStore {
         // Clear first, so data from the previous source (sample data or another server) never lingers.
         today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; steerError = nil; queuedIDs = [:]; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
-        chatLoaded = false; boardsLoaded = false
+        chatLoaded = false; boardsLoaded = false; chatLoadFailed = false; nightsLoadFailed = false; dayLoadFailed = []
         unsentPhotos = [:]
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
@@ -541,9 +548,9 @@ final class AppStore {
             let v = try await chatHistory(from: api); guard current() else { return }
             messages = v; chatSeenUpTo = v.last?.createdAt ?? .distantPast
             chatLoaded = true
-        } catch { if current() { fail(error) } }
+        } catch { if current() { chatLoadFailed = true; fail(error) } }
         do { let v = try await api.map().boards; guard current() else { return }; boards = v; boardsLoaded = true } catch { if current() { fail(error) } }
-        do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
+        do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { nightsLoadFailed = true; fail(error) } }
         do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
         guard current() else { return }
         await loadDay(todayKey)
@@ -567,7 +574,10 @@ final class AppStore {
             let page = try await api.day(key)
             guard version == apiVersion else { return }   // another server took over meanwhile
             if dayPages[key] != page { dayPages[key] = page }
-        } catch { if version == apiVersion, dayPages[key] == nil { fail(error) } }
+            dayLoadFailed.remove(key)
+        } catch {
+            if version == apiVersion, dayPages[key] == nil { dayLoadFailed.insert(key); fail(error) }
+        }
     }
     @ObservationIgnored private var loadingDays: Set<String> = []
 
@@ -783,9 +793,13 @@ final class AppStore {
         guard let api else { return }
         let version = apiVersion
         await loadTask?.value
-        guard !Task.isCancelled, version == apiVersion,
-              let loaded = try? await api.nights(limit: 7), !Task.isCancelled, version == apiVersion else { return }
+        guard !Task.isCancelled, version == apiVersion else { return }
+        guard let loaded = try? await api.nights(limit: 7), !Task.isCancelled, version == apiVersion else {
+            if nights.isEmpty, !Task.isCancelled, version == apiVersion { nightsLoadFailed = true }   // what is shown stays if there is any
+            return
+        }
         nights = loaded
+        nightsLoadFailed = false
     }
 
     /// The ids of what June says by herself, not as the reply to a message sent from here (the server's
@@ -977,6 +991,7 @@ final class AppStore {
         let result = await consume(stream, pending: pending, mine: mine, handoff: handoff)
         failed = result.failed
         if let cut = result.cutOffID { cutOffAnswers[cut] = CutOffAnswer(question: trimmed, images: uploaded) }
+        if let id = result.failedAnswerID, let why = result.answerError { answerFailures[id] = why }
         if cancelledPending.remove(pending) != nil {
             // Taken back before June started on it: neither sent nor failed, and nothing is left on screen.
             messages.removeAll { $0.id == pending || $0.id == mine }
@@ -987,8 +1002,10 @@ final class AppStore {
 
     /// Reads a reply's events into its placeholder. Answers true when it failed. The first event means the server has the
     /// message, so the next one may go.
-    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?, cutOffID: String?) {
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?, cutOffID: String?, failedAnswerID: String?, answerError: String?) {
         var failed = false
+        var opened = false          // any event: the stream is open, so the server has the message
+        var answerError: String?
         var queuedID: String?
         var sawDone = false
         func update(_ change: (inout Message) -> Void) {
@@ -998,6 +1015,7 @@ final class AppStore {
         do {
             for try await event in stream {
                 handoff?.finish()
+                opened = true
                 switch event {
                 case .accepted:
                     break         // only here to let the next message go (above)
@@ -1018,8 +1036,13 @@ final class AppStore {
                     sawDone = true
                     if let i = messages.firstIndex(where: { $0.id == pending }) { messages[i] = final }
                 case .error(_, let message):
-                    errorMessage = message
-                    failed = true
+                    if opened {
+                        // The server has the message and the model could not answer: Chat says so under June's turn.
+                        answerError = message
+                    } else {
+                        errorMessage = message
+                        failed = true
+                    }
                 }
             }
         } catch {
@@ -1030,8 +1053,13 @@ final class AppStore {
         queuedPositions[pending] = nil
         queuedIDs[pending] = nil
         var cutOffID: String?
+        var failedAnswerID: String?
         if let i = messages.firstIndex(where: { $0.id == pending }) {
-            if messages[i].text.isEmpty {
+            if answerError != nil, !failed {
+                // Kept, even when empty, so the note can sit under the message that was sent.
+                messages[i].id = "local_\(UUID().uuidString)"
+                failedAnswerID = messages[i].id
+            } else if messages[i].text.isEmpty {
                 messages.remove(at: i)
                 failed = true
             } else {
@@ -1040,7 +1068,7 @@ final class AppStore {
                 if !sawDone, !failed, !Task.isCancelled { cutOffID = messages[i].id }
             }
         }
-        return (failed, queuedID, cutOffID)
+        return (failed, queuedID, cutOffID, failedAnswerID, answerError)
     }
 
     // MARK: How a waiting message shows

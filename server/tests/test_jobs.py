@@ -46,6 +46,11 @@ def june(client):
     return client.app.state.june
 
 
+def paired_id(client):
+    """The id of the device the test client is: a grant a phone signed names a device that is still paired, or it has ended."""
+    return next(device["id"] for device in client.get("/v1/devices").json() if device["this_device"])
+
+
 def run(client, coroutine):
     """Run a coroutine on the server's own loop (the one its locks and tasks belong to)."""
     return asyncio.run(coroutine)
@@ -104,7 +109,7 @@ def test_a_task_asks_until_a_grant_makes_it_act(client):
     job = make(client, kind="task", title="Morning sweep", when_text="2026-12-02 07:00").json()["job"]
     assert job["acts"] == "asks" and job["prompt"].startswith("Look at the news") and "grant_ids" not in job
     grant = june(client).grants.add(kind="file.write", target="notes", mode="until", until=grant_until(), trigger="schedule",
-                                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+                                     source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "tap"})
     again = client.get(f"/v1/jobs/{job['id']}").json()
     assert again["acts"] == "acts" and again["grant_ids"] == [grant.id]
 
@@ -119,6 +124,57 @@ def test_the_check_ins_are_a_job_that_can_be_paused_but_not_changed_or_deleted(c
     assert state.checkins._skip(at(10)) != "paused"
     assert client.patch("/v1/jobs/job_checkins", json={"at": "2026-12-03 09:00"}).status_code == 409
     assert client.delete("/v1/jobs/job_checkins").status_code == 409
+
+
+def with_apps(client, monkeypatch, *apps):
+    """Installed apps for the list: (id, name, has a background part, paused). The real install is tested in the app tests."""
+    store = june(client).packages.store
+    records = [SimpleNamespace(install_id=i, name=n, paused=p, installed_at="2026-11-01T10:00:00+00:00") for i, n, _, p in apps]
+    parts = {i: b for i, _, b, _ in apps}
+    words = SimpleNamespace(words=lambda: "Every 15 minutes")
+    monkeypatch.setattr(store, "all", lambda: records)
+    monkeypatch.setattr(store, "manifest", lambda record: SimpleNamespace(background="background.py" if parts[record.install_id] else "", schedule=words))
+
+
+def test_an_apps_background_part_is_listed_read_only_and_its_words_say_where_to_pause_it(client, monkeypatch):
+    with_apps(client, monkeypatch, ("app_loans", "Library loans", True, False), ("app_notes", "Notes only", False, False), ("app_old", "Old app", True, True))
+    apps = [j for j in client.get("/v1/jobs").json() if j["kind"] == "app"]
+    assert [(j["id"], j["title"], j["app_id"], j["paused"]) for j in apps] == [
+        ("job_app_app_loans", "Library loans", "app_loans", False),
+        ("job_app_app_old", "Old app", "app_old", True),  # paused ones last
+    ]
+    assert (apps[0]["can_change"], apps[0]["can_delete"], apps[0]["acts"], apps[0]["when"]) == (False, False, "tells", "Every 15 minutes")
+    assert "next_at" not in apps[0] and "last" not in apps[0]
+    assert client.get("/v1/jobs/job_app_app_loans").json()["title"] == "Library loans"
+    assert client.get("/v1/jobs/job_app_app_loans/runs").json() == {"items": []}
+    assert client.get("/v1/jobs/job_app_app_notes").status_code == 404  # no background part, no job
+    for call in (
+        lambda: client.patch("/v1/jobs/job_app_app_loans", json={"paused": True}),
+        lambda: client.post("/v1/jobs/job_app_app_loans/run", json={}),
+        lambda: client.post("/v1/jobs/job_app_app_loans/stop", json={}),
+        lambda: client.delete("/v1/jobs/job_app_app_loans"),
+    ):
+        answer = call()
+        assert answer.status_code == 409 and "app's own page" in answer.json()["error"]["message"]
+
+
+def test_the_nightly_work_is_listed_once_a_night_has_run_and_is_kept_on_the_home_server(client):
+    state = june(client)
+    state.nights.clear()
+    assert [j for j in client.get("/v1/jobs").json() if j["kind"] == "nightly"] == []
+    assert client.get("/v1/jobs/job_nightly").status_code == 404
+    state.nights.append(SimpleNamespace(date=dt.date(2026, 11, 30)))
+    (night,) = [j for j in client.get("/v1/jobs").json() if j["kind"] == "nightly"]
+    assert (night["id"], night["can_change"], night["can_delete"], night["paused"]) == ("job_nightly", False, False, False)
+    assert "next_at" not in night and "last" not in night
+    assert client.get("/v1/jobs/job_nightly/runs").json() == {"items": []}
+    for call in (
+        lambda: client.patch("/v1/jobs/job_nightly", json={"paused": True}),
+        lambda: client.post("/v1/jobs/job_nightly/run", json={}),
+        lambda: client.delete("/v1/jobs/job_nightly"),
+    ):
+        answer = call()
+        assert answer.status_code == 409 and "home server" in answer.json()["error"]["message"]
 
 
 def test_a_change_leaves_out_what_stays_and_never_sends_null(client):
@@ -281,7 +337,7 @@ def test_a_change_to_a_job_that_acts_is_a_proposal_whose_content_is_the_job_as_i
     state = june(client)
     job = make(client, kind="task", title="File my newsletters", when_text="2026-12-02 07:30", repeat="weekdays").json()["job"]
     grant = state.grants.add(kind="file.write", target="Newsletters", mode="until", until=grant_until(), trigger="schedule",
-                              source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+                              source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "tap"})
     answer = client.patch(f"/v1/jobs/{job['id']}", json={"at": "2026-12-03 08:00", "prompt": "File the newsletters and the receipts"}).json()
     proposal = answer["proposal"]
     assert answer["job"]["when"] == "Weekdays at 7:30"  # not yet
@@ -299,7 +355,7 @@ def test_the_tier_is_auth_when_a_grant_was_signed_with_auth(client):
     state = june(client)
     job = make(client, kind="task", title="Pay the rent", when_text="2026-12-02 07:30").json()["job"]
     state.grants.add(kind="file.write", target="Bills", mode="until", until=grant_until(), trigger="schedule",
-                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "auth"})
+                     source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "auth"})
     proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "Pay the rent twice"}).json()["proposal"]
     assert proposal["tier"] == "auth"
 
@@ -313,7 +369,7 @@ def test_a_change_june_asks_for_is_always_a_proposal(client):
 
 def test_a_proposal_for_a_job_that_changed_since_does_not_apply(client):
     job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
-    june(client).grants.add(kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    june(client).grants.add(made_by="job", kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "A new plan"}).json()["proposal"]
     june(client).schedule.items[0].prompt = "Edited in between"
     assert approve(client, proposal["id"])["status"] == "failed"
@@ -380,11 +436,11 @@ def test_run_now_says_a_reminder_and_leaves_its_time_alone(client):
 def test_stopping_pauses_a_job_and_ends_its_grants_and_removing_takes_it_off(client):
     state = june(client)
     job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
-    grant = state.grants.add(kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    grant = state.grants.add(made_by="job", kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     stopped = client.post(f"/v1/jobs/{job['id']}/stop").json()
     assert stopped["paused"] is True and "grant_ids" not in stopped and state.grants.get(grant.id).ended_at is not None
     assert client.get("/v1/jobs").json()[0]["paused"] is True  # still listed
-    state.grants.add(kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    state.grants.add(made_by="job", kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     assert client.delete(f"/v1/jobs/{job['id']}").status_code == 204
     assert client.get(f"/v1/jobs/{job['id']}").status_code == 404 and client.get("/v1/jobs").json() == []
     assert state.grants.active() == [] and did(client)[-1]["kind"] == "removed"
@@ -511,11 +567,11 @@ def test_an_approval_does_not_apply_after_the_job_got_a_new_grant(client):
     state = june(client)
     job = make(client, kind="task", title="File", when_text="2026-12-02 07:30").json()["job"]
     state.grants.add(kind="file.write", target="a", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]),
-                     approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+                     approved_by={"device_id": paired_id(client), "signed_with": "tap"})
     proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "File and archive"}).json()["proposal"]
     assert proposal["tier"] == "tap"
     state.grants.add(kind="browser.click", target="https://shop.example", mode="until", until=grant_until(), trigger="schedule",
-                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "auth"})
+                     source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "auth"})
     done = approve(client, proposal["id"], proposal["revision"])
     assert done["status"] == "failed" and "grants changed" in done["result"]
     assert state.schedule.items[0].prompt != "File and archive"
@@ -543,7 +599,7 @@ def test_putting_a_removed_job_back_brings_back_its_runs_and_budget(client):
 def test_undo_from_what_june_did_goes_through_the_gate_and_ends_grants(client):
     state = june(client)
     job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
-    grant = state.grants.add(kind="file.write", target="a", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    grant = state.grants.add(made_by="job", kind="file.write", target="a", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     made = [e for e in did(client) if e["kind"] == "scheduled"][-1]
     state.gate.sentinel.pause()
     try:

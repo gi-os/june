@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from conftest import PAIR_CODE
+from helpers import until
 
 from june_server import clock, home, saving
 from june_server.autonomy import Autonomy
@@ -26,7 +27,9 @@ from june_server.devices import Devices, open_window
 from june_server.doctor import Doctor
 from june_server.grants import Grants
 from june_server.models import PrivacyPatch
+from june_server.errors import ApiError
 from june_server.privacy import PrivacyStore
+from june_server.privacy_service import PrivacyService
 from june_server.push import NotificationPatch, PushStore
 from june_server.saving import RESERVE, NotSaved, Saver
 from june_server import sentinel as sentinel_module
@@ -208,6 +211,34 @@ def privacy(tmp_path) -> PrivacyStore:
     return PrivacyStore(60, path=tmp_path / "privacy.json")
 
 
+class Requests:
+    """Stands in for the proposals: keeps what waits for the owner's key, and approves it by running its action, as the key would."""
+
+    def __init__(self) -> None:
+        self.waiting: dict[str, tuple] = {}
+
+    def add(self, proposal, *, action, intent):
+        self.waiting[proposal.id] = (proposal, action)
+        return proposal
+
+    def get(self, proposal_id):
+        if proposal_id not in self.waiting:
+            raise ApiError(404, "not_found", "No such proposal")
+        return self.waiting[proposal_id][0]
+
+    def expire(self, proposal_id) -> None:
+        self.waiting.pop(proposal_id, None)
+
+    def approve(self, proposal_id) -> tuple[bool, str]:
+        _, action = self.waiting.pop(proposal_id)
+        return asyncio.run(action())
+
+
+def asked(tmp_path) -> tuple[PrivacyStore, Requests, PrivacyService]:
+    store, requests = privacy(tmp_path), Requests()
+    return store, requests, PrivacyService(store, requests, None)
+
+
 def test_cloud_never_that_could_not_be_saved_is_in_effect_and_says_so(tmp_path, disk):
     store = privacy(tmp_path)
     disk.fill()
@@ -225,37 +256,43 @@ def test_with_the_reserve_a_privacy_change_that_takes_power_away_just_works(tmp_
     store = privacy(tmp_path)
     store.saver.start()
     disk.fill(keep_reserve=True)
-    store.patch(PrivacyPatch(cloud="never", never_send=["mail", "messages", "health", "money", "location", "photos"]))  # no error
+    store.patch(PrivacyPatch(cloud="never", never_send=["mail", "messages", "meetings", "health", "money", "location", "photos"]))  # no error
     reopened = privacy(tmp_path).settings
     assert reopened.cloud == "never" and "photos" in reopened.never_send  # the restart: still tight
     assert "is full" in store.saver.problem  # and the disk problem is raised, for the gate, the card and the doctor
 
 
-def test_a_privacy_change_that_lets_more_through_is_written_first_and_not_made_if_it_cannot_be(tmp_path, disk):
-    store = privacy(tmp_path)
-    store.patch(PrivacyPatch(cloud="never", never_send=["mail", "messages", "health", "money", "location", "photos"]))
+def test_a_privacy_change_that_lets_more_through_waits_for_the_key_and_is_written_first_and_not_made_if_it_cannot_be(tmp_path, disk):
+    store, requests, service = asked(tmp_path)
+    service.patch(PrivacyPatch(cloud="never", never_send=["mail", "messages", "meetings", "health", "money", "location", "photos"]))  # stricter: at once
     disk.fill()
-    for loosening in (PrivacyPatch(cloud="allowed"), PrivacyPatch(never_send=["mail", "messages", "health", "money", "location"])):
-        with pytest.raises(NotSaved) as refused:
-            store.patch(loosening)
-        assert refused.value.status == 503 and not refused.value.kept and "nothing changed" in refused.value.message
+    for loosening in (PrivacyPatch(cloud="allowed"), PrivacyPatch(never_send=["mail", "messages", "meetings", "health", "money", "location"])):
+        answer = service.patch(loosening)
+        assert answer.proposal is not None and store.settings.cloud == "never" and "photos" in store.settings.never_send  # it waits: nothing changed
+        said_yes, words = requests.approve(answer.proposal.id)  # the key says yes, and the disk is full
+        assert not said_yes and "nothing changed" in words
         assert store.settings.cloud == "never" and "photos" in store.settings.never_send  # nothing changed, not for a moment
     reopened = privacy(tmp_path).settings
     assert reopened.cloud == "never" and "photos" in reopened.never_send  # the restart: still tight
+    disk.empty()
+    again = service.patch(PrivacyPatch(cloud="allowed"))
+    assert requests.approve(again.proposal.id)[0] and privacy(tmp_path).settings.cloud == "allowed"  # with room, the same request applies
 
 
-def test_an_answer_with_dont_ask_again_that_could_not_be_saved_is_this_once_only(tmp_path, disk):
-    store = privacy(tmp_path)
+def test_an_answer_with_dont_ask_again_waits_for_the_key_and_is_this_once_only_if_it_cannot_be_saved(tmp_path, disk):
+    store, requests, service = asked(tmp_path)
 
     async def scenario():
         consent_id, answer = store.ask(["Your message"])
-        disk.fill()
-        with pytest.raises(NotSaved) as refused:
-            store.answer(consent_id, allow=True, remember=True)
-        return refused.value, answer.result()
+        service.answer(consent_id, allow=True, remember=True)  # this once is what they said; "don't ask again" waits for the key
+        return answer.result()
 
-    refused, allowed = asyncio.run(scenario())
-    assert not refused.kept and allowed is True  # this once is what they said
+    allowed = asyncio.run(scenario())
+    assert allowed is True and store.settings.remembered == [] and len(requests.waiting) == 1
+    [request_id] = list(requests.waiting)
+    disk.fill()
+    said_yes, words = requests.approve(request_id)  # the key says yes, and the disk is full
+    assert not said_yes and "nothing changed" in words
     assert store.settings.remembered == [] and privacy(tmp_path).settings.remembered == []  # and nothing is remembered
 
 
@@ -263,12 +300,17 @@ def test_keeping_a_category_home_and_forgetting_a_dont_ask_again_stay_in_effect_
     store = privacy(tmp_path)
     category = next(name for name in ("mail", "messages", "health", "money", "location", "photos") if name not in store.settings.never_send)
 
+    requests = Requests()
+    service = PrivacyService(store, requests, None)
+
     async def remembered() -> str:
         consent_id, _ = store.ask(["Your message"])
-        store.answer(consent_id, allow=True, remember=True)  # saved: there is room
+        service.answer(consent_id, allow=True, remember=True)
         return consent_id
 
     consent = asyncio.run(remembered())
+    [request_id] = list(requests.waiting)
+    assert requests.approve(request_id)[0]  # the key said yes, and there is room: it is remembered
     disk.fill()
     with pytest.raises(NotSaved) as forgot:
         store.forget_remembered(consent)
@@ -450,7 +492,11 @@ def test_a_privacy_change_on_a_full_disk_is_a_503_in_words_and_never_a_200_or_a_
         said = [m["text"] for m in client.get("/v1/chat/messages", params={"limit": 50}).json() if m["role"] == "june" and "couldn't save a change" in m["text"]]
         assert len(said) == 1
         looser = client.patch("/v1/settings/privacy", json={"cloud": "allowed"})
-        assert looser.status_code == 503 and "nothing changed" in looser.json()["error"]["message"]
+        request = looser.json()["proposal"]  # letting more through waits for the key: nothing changed
+        assert looser.status_code == 200 and client.get("/v1/settings/privacy").json()["cloud"] == "never"
+        client.post(f"/v1/proposals/{request['id']}", json={"decision": "approve", "revision": request["revision"]})  # yes, on a full disk
+        assert until(lambda: client.get(f"/v1/proposals/{request['id']}").json()["status"] in ("done", "failed"))
+        assert client.get(f"/v1/proposals/{request['id']}").json()["status"] == "failed"  # not saved, so not done
         assert client.get("/v1/settings/privacy").json()["cloud"] == "never"
         paired = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Another phone"})  # a phone that couldn't be written down
         assert paired.status_code == 503 and "nothing changed" in paired.json()["error"]["message"]
@@ -472,7 +518,7 @@ def test_with_room_back_the_server_saves_what_waited_and_says_so_once(real_setti
     client = start(real_settings)
     try:
         disk.fill()
-        assert client.patch("/v1/settings/privacy", json={"never_send": ["mail", "messages", "health", "money", "location", "photos"]}).status_code == 503
+        assert client.patch("/v1/settings/privacy", json={"never_send": ["mail", "messages", "meetings", "health", "money", "location", "photos"]}).status_code == 503
         disk.empty()
         client.app.state.june.saver.retry()
         saved = [m["text"] for m in client.get("/v1/chat/messages", params={"limit": 50}).json() if m["role"] == "june" and m["text"].startswith("Saved.")]

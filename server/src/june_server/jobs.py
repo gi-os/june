@@ -20,6 +20,12 @@ gate (``gate.py``).
 - **What June Did.** Making, changing, pausing, stopping and removing a job are recorded in What June Did (``state.activity``, as
   ``changes.py`` writes it), with a link to the job; a job made can be cancelled from there, and one removed put back.
 
+- **An app's background part and the nightly work** are listed too, read only (``can_change`` and ``can_delete`` false). An
+  app's row follows its install record: its words for when, paused or not. Pausing it is the app's own
+  (``PATCH /apps/{id}``, which has its own approval for resuming an app June paused), so a change, stop, run or delete
+  here is a 409 that says so. The nightly work runs from the home computer's own scheduler, not from this server, so its
+  row says that and has no time, run or pause.
+
 ``Jobs.api`` is the contract's ``Job``; ``budget`` and the ``stop`` and create routes are ahead of the contract.
 """
 
@@ -64,6 +70,8 @@ KEEP_DAYS = 30
 MOST_RUNS = 100
 PER_DAY = {"reminder": 24, "task": 6}
 CHECKINS = "job_checkins"
+NIGHTLY = "job_nightly"
+APP_PREFIX = "job_app_"  # then the app's own id: job_app_<install id>
 KINDS = ("reminder", "task")
 PERIODS = ("once", *REPEATS)
 FAST = "tells"
@@ -241,6 +249,43 @@ class Jobs:
             "created_at": clock.now().replace(hour=0, minute=0, second=0, microsecond=0).isoformat(),
         }
 
+    def _app_rows(self) -> dict[str, dict]:
+        """One row for each installed app that has a background part, by job id. Read only: pausing is the app's."""
+        store = self.state.packages.store
+        rows: dict[str, dict] = {}
+        for record in store.all():
+            try:
+                manifest = store.manifest(record)
+            except Exception:  # a package that can't be read has no row; its own page says why
+                continue
+            if not manifest.background:
+                continue
+            jid = APP_PREFIX + record.install_id
+            rows[jid] = {
+                "id": jid, "kind": "app", "title": record.name,
+                "when": manifest.schedule.words() if manifest.schedule else "On its own schedule",
+                "paused": record.paused, "acts": "tells", "app_id": record.install_id, "by": "you",
+                "can_change": False, "can_delete": False, "created_at": record.installed_at,
+            }
+        return rows
+
+    def _nightly(self) -> dict | None:
+        """The nightly work, once one night has run. It is set up on the home computer, so it has no time or pause here."""
+        if not self.state.nights:
+            return None
+        return {
+            "id": NIGHTLY, "kind": "nightly", "title": "Nightly learning", "when": "Runs at night, set up on the home server",
+            "paused": False, "acts": "acts", "by": "june", "can_change": False, "can_delete": False,
+            "created_at": dt.datetime.combine(min(night.date for night in self.state.nights), dt.time(), tzinfo=clock.now().tzinfo).isoformat(),
+        }
+
+    def _read_only(self, jid: str) -> None:
+        """Say where to do it, for a job that is listed here but kept elsewhere."""
+        if jid.startswith(APP_PREFIX) and jid in self._app_rows():
+            raise ApiError(409, "conflict", "An app's background part is paused and resumed on the app's own page.")
+        if jid == NIGHTLY and self._nightly() is not None:
+            raise ApiError(409, "conflict", "The nightly work is set up on the home server. Change it there.")
+
     def list(self) -> list[dict]:
         """Soonest first, paused ones last."""
         items = sorted(self.schedule.items, key=lambda i: (i.paused, i.at))
@@ -248,6 +293,9 @@ class Jobs:
         extra = self._checkins()
         if extra is not None:
             jobs.insert(len([j for j in jobs if not j["paused"]]) if not extra["paused"] else len(jobs), extra)
+        jobs += sorted(self._app_rows().values(), key=lambda j: (j["paused"], j["title"].lower()))
+        if (nightly := self._nightly()) is not None:
+            jobs.append(nightly)
         return jobs
 
     def get(self, jid: str) -> dict:
@@ -256,11 +304,15 @@ class Jobs:
             if found is None:
                 raise not_found("Job")
             return found
+        if jid.startswith(APP_PREFIX) and (row := self._app_rows().get(jid)):
+            return row
+        if jid == NIGHTLY and (nightly := self._nightly()) is not None:
+            return nightly
         return self.api(self._item(jid))
 
     def runs_of(self, jid: str, before: str | None = None, limit: int = 20) -> dict:
-        if jid == CHECKINS:
-            self.get(jid)
+        if jid == CHECKINS or jid == NIGHTLY or jid.startswith(APP_PREFIX):
+            self.get(jid)  # these keep no runs here: an app's are in its own log
             return {"items": []}
         key = item_id(jid)
         if key not in self.runs and not any(i.id == key for i in self.schedule.items):
@@ -356,8 +408,9 @@ class Jobs:
                 from_="job", title=f"{item.title[:70]} {what}", body=summary or None,
                 evidence=[stream.evidence("task", "job-run:" + run["id"], item.title[:70], text, outside=False)],
                 job_id=jid, kind_key=f"job:{jid}", subject=f"{jid}:{what}:{clock.now().date()}",
-                # Open goes to the job, which is only there while it is on the schedule: a one-time job that has run has no screen.
-                actions=[Action(id="act_job", label="Open", kind="link", target=f"june://jobs/{jid}")] if item in self.schedule.items else [],
+                # Open goes to the job, which is only there while it is on the schedule: a one-time job that has run has no screen
+                # (the scheduler takes it off as it is due, so a one-time job's card never has an Open that would lead nowhere).
+                actions=[Action(id="act_job", label="Open", kind="link", target=f"june://jobs/{jid}")] if item in self.schedule.items and (item.repeat or result == "paused") else [],
                 check_text=f"{item.title[:70]} {what}\n{summary}",
             )
         except Exception:  # a card must never stop a job
@@ -557,6 +610,7 @@ class Jobs:
             raise invalid("Only paused, at, repeat, prompt and budget can change")
         if jid == CHECKINS:
             return await self._change_checkins(patch, turn)
+        self._read_only(jid)
         item = self._item(jid)
         applied: list[str] = []
         watched = self._watched(turn, by)
@@ -693,6 +747,7 @@ class Jobs:
 
     async def stop(self, jid: str, *, turn: dict | None = None) -> dict:
         """No more runs, and its grants end. It stays on the list, paused, and you can resume it."""
+        self._read_only(jid)
         item = self._item(jid)
 
         def hand() -> None:
@@ -715,9 +770,13 @@ class Jobs:
                 continue
             for proposal in self.state.proposals.waiting_for_task(task_id):  # a command's OK, or a browser step's (a purchase)
                 self.state.proposals.expire(proposal.id)
+            was = run.get("told")
+            run["told"] = True  # a stop you asked for is not news: the task ending as failed puts no card on Today
             if self.state.tasks.cancel(task_id, why + ". A step already running may still finish."):
                 run["summary"] = "Stopped with its job"
                 run["result"] = "failed"
+            elif was is None:
+                run.pop("told", None)
 
     def _end_grants(self, item: Item, why: str) -> None:
         grants = getattr(self.state, "grants", None)
@@ -727,6 +786,7 @@ class Jobs:
     async def remove(self, jid: str, *, turn: dict | None = None) -> None:
         if jid == CHECKINS:
             raise ApiError(409, "conflict", "Check-ins can't be deleted: pause them")
+        self._read_only(jid)
         await self._remove_item(self._item(jid), turn=turn, why="You asked")
 
     async def _remove_item(self, item: Item, *, turn: dict | None, why: str) -> None:
@@ -788,6 +848,7 @@ class Jobs:
         return task_id is None or bool(self.state.proposals.waiting_for_task(task_id))
 
     async def run_now(self, jid: str) -> dict:
+        self._read_only(jid)
         item = self._item(jid)
         now = clock.now()
         last = self._recent(item.id, now)[-1:] or [None]

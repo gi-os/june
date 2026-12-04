@@ -166,6 +166,7 @@ close_after_minutes = 60                 # an unused card is closed after this l
 # [outlook]
 # client_id = ""
 # tenant = ""
+# history_days = 90          # days of work mail June reads. Nothing from it goes into June's memory or Today
 
 [checkins]
 # June looks at your day by herself and speaks up only when something is worth it:

@@ -23,7 +23,7 @@ def source(client, source_id):
 
 
 def paired(app):
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))
     token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
     client.headers["Authorization"] = f"Bearer {token}"
     return client
