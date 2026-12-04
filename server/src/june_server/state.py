@@ -1619,7 +1619,9 @@ class State:
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
-                about, fact = str(args.get("about", "")).strip(), str(args.get("fact", "")).strip()
+                if not isinstance(args.get("about", ""), str) or not isinstance(args.get("fact", ""), str):
+                    return "Those arguments weren't JSON. Try again.", None, None, None  # a number, an id or a list is told, never saved as a page
+                about, fact = args.get("about", "").strip(), args.get("fact", "").strip()
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None

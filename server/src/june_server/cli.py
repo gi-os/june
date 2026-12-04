@@ -14,12 +14,8 @@ from pathlib import Path
 import uvicorn
 
 from . import CONTRACT_VERSION, __version__
-from .app import create_app
 from .config import find_config, load_or_exit, load_settings
-from .devices import DevicesFileError
 from .home import base_folder, resolve_config
-from .probe import Probes
-from .voice import find_soul
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -140,6 +136,8 @@ def check(argv: list[str]) -> None:
     git = shutil.which("git")
     line("Git", bool(git), "found" if git else "not installed, and the wiki needs it")
 
+    from .voice import find_soul  # late, like the app: `june --help` and the commands that don't need them don't pay for them
+
     soul = find_soul(settings.server.soul_file)
     found = soul is not None and soul.is_file()
     line("SOUL.md", found, str(soul) if found else "not found: June has no personality to give the models")
@@ -150,6 +148,8 @@ def check(argv: list[str]) -> None:
     else:
         https = public.startswith("https://")
         line("Public URL", https, public if https else f"{public} is not https, and the app only takes https outside the home network")
+
+    from .probe import Probes
 
     probes = Probes(settings)
     if not settings.gpu.base_url:
@@ -285,6 +285,9 @@ def main(argv: list[str] | None = None) -> None:
     settings = dataclasses.replace(load_or_exit(installed_config(args.config), "june-server"), pair_code=args.pair_code)
     host = args.host or settings.server.host
     port = args.port or settings.server.port
+    from .app import create_app  # here, not at the top: the whole app is slow to load, and `june --help` and most commands don't start it
+    from .devices import DevicesFileError
+
     try:
         app = create_app(settings)
     except DevicesFileError as problem:
