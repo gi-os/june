@@ -43,6 +43,7 @@ class TaskRun:
         # Makes each approval a proposal (contract 0.10): adds its proposal_id before the event goes out.
         self.on_approval: Callable[[TaskRun, dict], None] | None = None
         self.tick = asyncio.Event()
+        self.halted = ""  # why the task must stop at its next step, said from outside its own loop (an order nothing had held)
         self.steers: list[Steer] = []  # the owner's notes the agent hasn't read yet
 
     def emit(self, name: str, data: dict, when: dt.datetime | None = None) -> None:

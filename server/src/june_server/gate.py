@@ -167,6 +167,18 @@ class Hand:
         self.turn: dict | None = None  # the turn it belongs to, set by ``Gate.act`` (a command in the workroom needs it)
 
 
+def marking(hand: Hand, before: Callable[[], None]) -> Hand:
+    """The same hand, saying ``before`` right before it does its step. Whatever stops it earlier (the gate's last look, a
+    refusal) never reaches ``before``: nothing had moved."""
+    go = hand._go
+
+    async def marked() -> Any:
+        before()
+        return await go()
+
+    return Hand(hand.what, marked, hand._outcome)
+
+
 def _sync(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[], Awaitable[Any]]:
     async def go() -> Any:
         return function(*args, **kwargs)
@@ -359,13 +371,15 @@ def fill_one_time_card(backend, vault, stand_in: str, origin: str) -> Hand:
     return Hand("fill the card", go, str)
 
 
-def open_card_and_press(cards, card_id: str, backend, pin: str) -> Hand:
+def open_card_and_press(cards, card_id: str, backend, pin: str, opened: Callable[[], None] | None = None) -> Hand:
     """A one-time card is opened for its charge only now, when the gate has already held the cost (``Gate.do`` runs
-    the caps first), and the order button is pressed. Until this moment nothing can charge it. Returns whether it was
-    pressed."""
+    the caps first), and the order button is pressed. Until this moment nothing can charge it. ``opened`` is said once the
+    card is open, right before the press: from there a failure may have paid. Returns whether it was pressed."""
 
     async def go() -> bool:
         await cards.open(card_id)
+        if opened is not None:
+            opened()
         return await backend.click_marked(pin)
 
     return Hand("press the order button", go, lambda done: "ok" if done else "page changed")
