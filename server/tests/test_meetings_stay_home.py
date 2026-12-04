@@ -165,7 +165,7 @@ def test_a_push_about_a_meeting_has_none_of_its_words_while_meetings_stay_home(h
     notifier = home.state.notifier
     card = Card(
         id="card_owed", kind="promise", tag="You owe", pebble="ochre", title="Send the invitations", body="From Open day planning",
-        actions=[], sources=[SourceRef(kind="meeting", id="src_mtg_1", title="Open day planning")], created_at=clock.now(),
+        actions=[], sources=[SourceRef(kind="meeting", id="src_mtg_1", title="Open day planning", at=clock.now())], created_at=clock.now(),
     )
     assert notifier.card_private(card) and notifier.is_private(text="Send me the transcript of the open day call")
     assert not notifier.is_private(text="Team meeting at 3")  # an event on your calendar follows the calendar
