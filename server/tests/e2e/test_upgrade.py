@@ -59,7 +59,9 @@ def test_a_folder_made_by_0_6_0_opens_under_this_code_and_nothing_is_lost(old_co
     assert phone.messages() == messages  # the conversation
     assert phone.get("/wiki/pages").json() == pages  # the memory
     assert phone.get("/devices").json() == devices and devices[0]["signs"] is True  # the phone, with its keys
-    assert phone.get("/settings/privacy").json()["never_send"] == never_send_then  # a saved list is kept as it was
+    # A saved list is kept as it was, and meetings join it at the end (#763), with one card on Today that says so.
+    assert phone.get("/settings/privacy").json()["never_send"] == [*never_send_then, "meetings"]
+    assert [c["title"] for c in phone.get("/today").json()["cards"] if c["tag"] == "Privacy"] == ["Meetings now stay home"]
 
     assert groups(phone)["calendar"] == "deny"  # the old rule is now the owner's setting for Calendar
     assert (server.data / "autonomy.json").exists()
