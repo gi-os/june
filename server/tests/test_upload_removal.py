@@ -485,3 +485,50 @@ def test_a_removal_seen_late_holds_before_the_notes_are_written(home, monkeypatc
     assert card is not None and not record.meeting.notes and record.held == "Second phone"
     assert any("audio.mp4" in name for name in files(client))  # the sound was not forgotten
     assert client.get(f"/v1/meetings/{meeting}/transcript").status_code == 404  # and the words are not shown
+
+
+def test_a_removal_seen_only_after_the_notes_are_written_holds_them_back(home, monkeypatch, writing_blocked):  # noqa: F811
+    """Nothing reaches the server while the model writes (the terminal removed the phone), so the hook never fires: the work asks
+    again when the model answers, and the notes are not kept."""
+    from helpers import until
+    from june_server.meetings import Meetings
+
+    client = home.client
+    monkeypatch.setattr(Meetings, "hold_for_device", lambda self, device_id, name: [])
+    token, device_id = second_phone(client)
+    meeting = sent_by_second_phone(home, token)
+    until(lambda: writing_blocked["started"].is_set())
+    by_id(client.app, device_id, token)
+    client.portal.call(writing_blocked["release"].set)
+    card = until(lambda: held_card(client, meeting))
+    record = home.meetings._records[meeting]
+    assert card is not None and not record.meeting.notes and record.held == "Second phone"
+    assert record.pending is not None  # the words stay for the owner, hidden
+    assert client.get(f"/v1/meetings/{meeting}/transcript").status_code == 404
+
+
+def test_a_removal_seen_only_after_the_words_come_back_holds_them_back(home, monkeypatch):  # noqa: F811
+    from helpers import until
+    from june_server.meetings import Meetings
+    from june_server.transcribe import FakeTranscriber
+
+    class Gated(FakeTranscriber):
+        async def transcribe(self, audio, content_type, on_progress=None):
+            self.started.set()
+            await self.release.wait()
+            return await super().transcribe(audio, content_type, on_progress)
+
+    client = home.client
+    gate = Gated(home.meetings.transcriber.segments)
+    gate.started, gate.release = client.portal.call(asyncio.Event), client.portal.call(asyncio.Event)
+    home.meetings.transcriber = gate
+    monkeypatch.setattr(Meetings, "hold_for_device", lambda self, device_id, name: [])
+    token, device_id = second_phone(client)
+    meeting = sent_by_second_phone(home, token)
+    until(lambda: gate.started.is_set())
+    by_id(client.app, device_id, token)
+    client.portal.call(gate.release.set)
+    until(lambda: held_card(client, meeting))
+    record = home.meetings._records[meeting]
+    assert record.pending is None and not record.transcript  # nothing of it was kept: the sound stays for the owner
+    assert any("audio.mp4" in name for name in files(client))
