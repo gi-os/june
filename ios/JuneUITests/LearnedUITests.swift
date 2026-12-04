@@ -59,4 +59,20 @@ final class LearnedUITests: XCTestCase {
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: voice)
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "Nov 27 has no bot check")
     }
+
+    /// At the largest text size the line about the changes has the whole width with "How you write" under it, instead of the two
+    /// squeezing each other (issue 689).
+    @MainActor
+    func testAtTheLargestSizeTheButtonIsUnderTheLineAboutTheChanges() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneWelcomed", "YES", "-JuneTab", "learned",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let button = app.buttons["How you write"]
+        XCTAssertTrue(button.waitForExistence(timeout: 15), "No How you write")
+        let line = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH 'changes' OR label ENDSWITH 'change'")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 5), "No line about the changes")
+        XCTAssertLessThanOrEqual(line.frame.maxY, button.frame.minY + 1, "The button is beside the line, not under it")
+        XCTAssertGreaterThan(line.frame.width, app.windows.firstMatch.frame.width / 2, "The line is squeezed to \(line.frame.width) pt")
+    }
 }
