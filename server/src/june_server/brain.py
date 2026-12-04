@@ -1046,8 +1046,11 @@ def system_prompt(
     their_words: bool = False,
     on_call: bool = False,
     skill_words: str | None = None,
+    now: dt.datetime | None = None,
 ) -> str:
-    """``their_words``: ``message`` is only what the owner wrote, so its asks may be listed back (a turn that
+    """``now``, when given, puts the hour at the very end, after everything that changes from one message to the next, so the
+    start of the prompt (what a model server keeps of the one before) stays the same from minute to minute.
+    ``their_words``: ``message`` is only what the owner wrote, so its asks may be listed back (a turn that
     carries on after a card or a tool server holds outside text, which never goes into this prompt unfenced).
     ``skill_words`` are the owner's own words the skills are matched on, when ``message`` holds more than theirs (the
     server's notes, what a tool sent back, a task June wrote): empty matches none. Left out, it is ``message``."""
@@ -1101,6 +1104,8 @@ def system_prompt(
         parts.append(CALL_ME)
         if their_words and (asks := several_asks(message)):
             parts.append(RAMBLE_GUIDE.format(asks="\n".join(f"{n}. {ask[:200]}" for n, ask in enumerate(asks[:8], 1))))
+    if now is not None:
+        parts.append(f"## What time it is\n\nIt is {now:%H:%M} where they are. Use it for anything about today: what is left of it, whether it is too late to call, how long until something.")
     return "\n\n".join(parts)
 
 
