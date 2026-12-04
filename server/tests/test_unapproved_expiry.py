@@ -25,7 +25,7 @@ from june_server.devices import Devices
 from june_server.saving import NotSaved
 from phone import Phone
 from test_real_server import real_settings  # noqa: F401 (fixture)
-from test_signed_approvals import Device, finished, pair, request_for, server, switch_on  # noqa: F401 (the fixture)
+from test_signed_approvals import Device, finished, pair, request_for, server  # noqa: F401 (the fixture)
 
 pytestmark = pytest.mark.timeout(60, method="thread")  # an open stream that is not ended would hang the run
 
@@ -57,7 +57,6 @@ def asking(server, name="iPad"):
     """A phone that signs, and a device that is in and has just sent keys, so it asks that phone for the right to approve."""
     phone = pair(server, "iPhone", Phone())
     other = pair(server, name)
-    switch_on(server, other)
     other.phone = Phone()
     asked = ok(other.put("/v1/devices/keys", other.phone.keys()), contract.DEVICE)["proposal_id"]
     assert other.get("/v1/today").status_code == 200  # in: it only can't approve yet
@@ -123,8 +122,6 @@ def test_a_read_or_tool_device_that_is_in_is_never_taken_for_one_waiting_to_be_l
     phone = pair(server, "iPhone", Phone())
     reader = pair(server, "Widget", scope="read")
     tools = pair(server, "Coding tool", scope="mcp")
-    switch_on(server, reader)
-    switch_on(server, tools)
     june = server.app.state.june
     later(monkeypatch, 40)
     june.sweep_devices()
@@ -152,7 +149,7 @@ def test_a_restart_ends_the_request_and_the_device_that_waited_on_it_goes_too(re
     local = ("127.0.0.1", 50000)
     with TestClient(create_app(real_settings), client=local) as first:
         phone = pair(first, "iPhone", Phone())
-        ipad = pair(first, "iPad", Phone())
+        ipad = pair(first, "iPad", Phone(), waits=True)
         assert names(phone) == ["iPhone", "iPad"]
     with TestClient(create_app(real_settings), client=local) as second:
         again = Device(second, phone.paired, phone.phone)

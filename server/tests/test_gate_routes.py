@@ -14,7 +14,7 @@ from helpers import fails
 from phone import Phone
 from june_server.gate_view import AuditPage, audit_page
 from june_server.sentinel import Sentinel
-from test_signed_approvals import finished, pair, server, switch_on  # noqa: F401 (fixture)
+from test_signed_approvals import finished, pair, server  # noqa: F401 (fixture)
 
 ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$")
 AUDIT_KEYS = {
@@ -132,7 +132,6 @@ def test_the_logs_entries_and_head_are_the_last_line_of_the_file(server):
 def test_who_may_read_the_gate(server, path):
     phone, reader = pair(server, "iPhone", Phone()), pair(server, "Dashboard", scope="read")
     tools = pair(server, "Claude", scope="mcp")
-    switch_on(server, reader), switch_on(server, tools)  # (paired after a phone that signs, they wait and open nothing until the owner approves them)
     assert phone.get(path).status_code == 200 and reader.get(path).status_code == 200
     fails(tools.get(path), 403, "wrong_scope")  # an mcp token reaches /mcp and nothing under /v1
     fails(server.get(path), 401, "unauthorized")

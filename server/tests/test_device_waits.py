@@ -34,10 +34,18 @@ from june_server.routes.proposals import TAILSCALE
 from june_server.sentinel import read_tail
 from june_server.token_first import TokenBeforeBody
 from june_server.web.sessions import COOKIE
-from test_signed_approvals import Device, finished, pair, request_for, server, switch_on  # noqa: F401 (the fixture)
+from test_signed_approvals import Device, finished, request_for, server, switch_on  # noqa: F401 (the fixture)
+from test_signed_approvals import pair as pair_in
 from test_web_client import DEVICE as WEB_DEVICE
 from test_web_client import ORIGIN, Browser, Phone10, register, web_settings  # noqa: F401 (the fixture)
 from test_web_client import pair as pair_browser
+
+
+def pair(client, name: str = "iPhone", phone=None, scope: str | None = None) -> Device:
+    """In this file a device that would wait does wait: it is what the tests are about. (``test_signed_approvals.pair``, which the
+    other tests use, lets such a device in at the terminal unless it is asked to leave it waiting.)"""
+    return pair_in(client, name, phone, scope, waits=True)
+
 
 WAITING = "Waiting for approval on your other phone."
 NOT_APPROVED = "This device wasn't approved. Pair again."

@@ -114,9 +114,9 @@ def test_a_line_that_cannot_be_written_never_stops_an_answer(tmp_path):
 
 def test_each_new_device_each_let_in_and_each_unpairing_is_a_line(server):
     phone = pair(server, "iPhone", Phone())  # the first that signs: it can approve at once
-    ipad = pair(server, "iPad", Phone())  # it waits to be let in
-    reader = pair(server, "Dashboard", scope="read")
-    claude = pair(server, "Code", scope="mcp")
+    ipad = pair(server, "iPad", Phone(), waits=True)  # it waits to be let in
+    reader = pair(server, "Dashboard", scope="read", waits=True)
+    claude = pair(server, "Code", scope="mcp", waits=True)
     asked = request_for(phone, ipad)  # a device that waits has no request to follow: the owner's list gives it
     assert phone.approve(asked).status_code == 200
     assert finished(phone, asked)["status"] == "done"
@@ -137,7 +137,7 @@ def test_each_new_device_each_let_in_and_each_unpairing_is_a_line(server):
 
 def test_a_no_on_a_new_devices_card_is_a_line_for_the_no_and_one_for_the_unpairing(server):
     phone = pair(server, "iPhone", Phone())
-    stranger = pair(server, "Unknown", Phone())
+    stranger = pair(server, "Unknown", Phone(), waits=True)
     asked = request_for(phone, stranger)
     assert phone.post(f"/v1/proposals/{asked}", {"decision": "deny", "revision": 1}).status_code == 200
     no = lines(server, "approval", approval=asked)[0]
