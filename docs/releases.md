@@ -4,7 +4,7 @@ A June release is a **signed tag** named `v1.2.3` on a commit of `main`. It is t
 
 Cutting a release takes four steps, from your own computer:
 
-1. Merge a small release pull request (the version, the changelog, and the app catalog's signature when the catalog changed).
+1. Merge a small release pull request (the version, the changelog, the contract's number when the contract changed, and the app catalog's signature when the catalog changed).
 2. Run `tools/release-check`.
 3. Sign and push the tag with the commands it prints.
 4. Read the draft release GitHub makes, and publish it.
@@ -15,7 +15,7 @@ There is **one release number for the whole repository**: `MAJOR.MINOR.PATCH`, a
 
 - **Plain digits only.** No `-rc1`, no `+build`. The updater picks the newest `v*` tag by sorting the names, and `v0.7.0-rc1` sorts above `v0.7.0`.
 - **The server's version is the release number.** It is written in three places that must say the same thing: `version` in `server/pyproject.toml`, `__version__` in `server/src/june_server/__init__.py`, and the `june-server` entry in `server/uv.lock` (`uv lock` updates that one). The server reports it at `GET /status`, so the number you tag is the number the phone shows.
-- **The contract has its own number** (the first line of `docs/api.md`, and `CONTRACT_VERSION` in the server). It only moves in a pull request labeled `contract`. Each release says which contract it speaks. A release that changes the contract in a way the app can't ignore needs a new minor number (or a major one after 1.0).
+- **The contract has its own number** (the first line of `docs/api.md`, and `CONTRACT_VERSION` in the server). It moves once for each release, in the release pull request (see "Set the contract's number" below). Each release says which contract it speaks. A release that changes the contract in a way the app can't ignore needs a new minor number (or a major one after 1.0).
 - **The iPhone app has its own number** too: `MARKETING_VERSION` in `ios/Config/June.xcconfig`, and a build number from `ios/release.sh`. It is not a release tag, and `tools/release-check` shows it but doesn't check it. App and server are matched by the contract version, not by the release number.
 - **Which number to pick.** Before 1.0: a new feature or a contract change raises the minor number (`0.6.0` to `0.7.0`), a fix raises the patch number (`0.6.0` to `0.6.1`). June is 1.0.0 when you decide it is ready for other people. Never reuse a number, and never go down: home servers only move forward.
 
@@ -31,6 +31,19 @@ So the release pull request for 0.6.0 does these small things:
 4. Renames `## Unreleased` in `CHANGELOG.md` to `## 0.6.0 (date)` and adds a new empty `## Unreleased` above it.
 
 `server/` belongs to pond, so that pull request can be one from pond, or one you approve as the owner. After the first release is out, also change the line in [`SECURITY.md`](../SECURITY.md) that says June has no releases yet, so it says which versions get fixes. How to report a problem in a release is in that file, and how to send a change is in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
+
+## Set the contract's number
+
+Between releases, a pull request that changes the contract (`docs/api.md`, labeled `contract`) adds an entry with its own title under "### Next version" in the list of changes at the end of that file, and leaves the number alone. So several of them can land in any order.
+
+When that list has entries, the release pull request gives them their number, the next one after the number at the top of `docs/api.md`. It changes four places, together:
+
+1. The first line of `docs/api.md`: `**Version 0.NN**`.
+2. The heading "### Next version (...)" in the list of changes becomes `### 0.NN`.
+3. `CONTRACT_VERSION` in `server/src/june_server/__init__.py`.
+4. `VERSION` in `server/tests/contract.py`.
+
+Label that pull request `contract` too, and get the server side's approval: it touches `server/`. `tools/release-check` refuses a release where the number in `docs/api.md` and the server's differ. With no entries under "Next version", skip this.
 
 ## Sign the app catalog
 
