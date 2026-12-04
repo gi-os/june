@@ -154,3 +154,34 @@ def test_a_task_needs_a_ready_agent_and_all_fields(client):
 
 def test_events_of_an_unknown_task(client):
     fails(client.get("/v1/tasks/task_nope/events"), 404, "not_found")
+
+
+def test_stopping_a_task_ends_it_failed_with_a_last_step_that_says_so(client):
+    task = ok(client.post("/v1/tasks", json=NEW_TASK), contract.TASK)
+    stopped = ok(client.post(f"/v1/tasks/{task['id']}/stop", json={}), contract.TASK)
+    assert stopped["status"] == "failed" and stopped["id"] == task["id"]
+    events = finished_events(client, task["id"])  # the stream ends by itself: the task is over
+    assert events[-1] == ("status", {"status": "failed"})
+    assert events[-2][0] == "step" and "stopped" in events[-2][1]["summary"].lower()
+    assert status_of(client, task["id"]) == "failed"
+    again = ok(client.post(f"/v1/tasks/{task['id']}/stop", json={}), contract.TASK)  # an ended task is returned as it is
+    assert again == stopped and finished_events(client, task["id"]) == events
+
+
+def test_stopping_a_task_that_waits_for_an_ok_lets_the_ok_go(client):
+    task = ok(client.post("/v1/tasks", json=NEW_TASK), contract.TASK)
+    approval = follow_until_asked(client, task["id"])
+    assert status_of(client, task["id"]) == "needs_you"
+    ok(client.post(f"/v1/tasks/{task['id']}/stop"), contract.TASK)  # no body at all works too
+    assert status_of(client, task["id"]) == "failed"
+    if approval.get("proposal_id"):
+        assert client.get(f"/v1/proposals/{approval['proposal_id']}").json()["status"] != "waiting"
+
+
+def test_stopping_a_finished_task_changes_nothing(client):
+    done = next(t for t in client.get("/v1/tasks").json() if t["status"] == "done")
+    assert ok(client.post(f"/v1/tasks/{done['id']}/stop", json={}), contract.TASK) == done
+
+
+def test_stopping_an_unknown_task_is_404(client):
+    fails(client.post("/v1/tasks/task_nope/stop", json={}), 404, "not_found")
