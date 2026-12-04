@@ -12,7 +12,7 @@ import pytest
 
 from helpers import fails
 from phone import Phone
-from june_server.gate_view import AuditPage, audit_page
+from june_server.gate_view import AuditPage, audit_entry, audit_page
 from june_server.sentinel import Sentinel
 from test_gate_log_whole_lines import Disk
 from test_signed_approvals import finished, pair, server  # noqa: F401 (fixture)
@@ -189,6 +189,12 @@ def test_a_line_written_after_it_happened_says_late_and_no_other_does(server):
         ("check", "command.run", None), ("admin", "device_removed", True), ("result", "command.run", True), ("approval", "command.run", None),
     ]
     assert not any(item.get("late") is False for item in items)  # true, or left out: never false
+
+
+@pytest.mark.parametrize("value, shown", [(True, True), (False, None), ("true", None), (1, None), (None, None)])
+def test_late_is_shown_only_when_the_line_says_exactly_true(value, shown):
+    raw = {"ev": "admin", "ts": "2026-12-04T10:00:00+00:00", "seq": 1, "hash": "0" * 64, "kind": "device_removed", "late": value}
+    assert audit_entry(raw, "USD").late is shown
 
 
 def test_the_log_page_pages_back_with_before_and_says_when_there_is_more(server):
