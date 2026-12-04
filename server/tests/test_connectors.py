@@ -426,7 +426,7 @@ url = "https://notion-eu.example/mcp"
         ('id = "con_acme"\nurl = "http://acme.example/mcp"', "url is https"),
         ('id = "con_acme"\nname = ""', "name is needed"),
         ('id = "con_acme"\ndomains = ["Not A Domain"]', "domains are lower-case host names"),
-        ('id = "con_acme"\ndomains = "acme.example"', "domains is a list"),
+        ('id = "con_acme"\ndomains = "acme.example"', "domains accepts only a list of text"),
         ('id = "con_acme"\nasks = ["(unclosed"]', "isn't a regular expression"),
     ],
 )
