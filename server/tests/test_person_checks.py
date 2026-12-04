@@ -16,11 +16,13 @@ import pytest
 
 import june_server
 from helpers import until
+from june_server import browser as browser_module
 from june_server import person_check
 from june_server import state as state_module
 from june_server.browser import PERSON_CHECK_BODY, REASONS, PlaywrightBackend, describe_page, help_body, help_title, where
 from june_server.person_check import Check, cleared, find, invisible, registered_domain, service_of, site_of
-from test_browser import CARD, CONTROLS, SECRET, approve, browsing, call, control, fake_browser, paying, tool, tool_soon, yes  # noqa: F401 (fixture)
+from test_browser import CARD, CONTROLS, SECRET, approve, browsing, call, control, fake_browser, paying, real_browsing, tool, tool_soon, yes  # noqa: F401 (fixture)
+from test_local_model import fake_model  # noqa: F401 (fixture)
 from test_push import at, fake, june as server_of, key, now, phone, push_settings, sweep  # noqa: F401 (fixtures)
 
 pytestmark = pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
@@ -439,6 +441,7 @@ def test_a_desk_task_goes_on_from_a_short_form_once_you_did_its_check(checking):
 
 def test_a_check_after_an_approved_click_is_noticed_too(checking):
     client, june, fake = checking
+    fake.total = None  # a page that shows no total: "Archive" is no spending step, so the click itself asks
     tool(client, june, "browser_open", url=SHOP)
     fake.signals = CHECK_PAGE  # what the approved click leads to
     pending = tool_soon(client, june, "browser_click", yes, ref="e8")  # "Archive": it asks first
@@ -503,6 +506,28 @@ def test_a_desk_task_nobody_helps_stops_and_says_the_site_needs_you(checking, mo
     result, *_ = tool(client, june, "browser_open", yes, url=SHOP)
     assert result.startswith("Nobody took over in time, so shop.example still checks for a person")
     assert june.browser.state == "idle" and june.browser.holding_off("shop.example") == "person_check"
+
+
+def test_a_check_asked_for_from_chat_that_nobody_comes_for_holds_the_site_off(real_browsing, monkeypatch):
+    # From chat nobody may come (#595): the wait runs out and the browser is free again. The site is held off all the
+    # same, for thirty minutes as on the Desk path, so June doesn't walk straight back into the same check.
+    client, june, fake, _ = real_browsing  # a model: with none, a chat turn has nothing to go on with, and never waits
+    monkeypatch.setattr(state_module, "CHECK_SETTLE", 0.0)
+    monkeypatch.setattr(state_module, "HELP_WAIT", 0.3)  # a day on the server, a moment here
+    monkeypatch.setattr(browser_module, "WAIT_STEP", 0.02)
+    fake.signals = CHECK_PAGE
+    result, *_ = tool(client, june, "browser_open", url=SHOP)  # a chat turn: June asks, and goes on only if you come
+    assert result == person_check.asked_note("shop.example") and june.browser.state == "needs_you"
+    until(lambda: june.browser.state == "idle", seconds=10)  # nobody came: the browser is free again
+    assert june.browser.holding_off("shop.example") == "person_check" and june.browser.asked_lately("shop.example")
+    result, *_ = tool(client, june, "browser_open", url=SHOP)
+    assert result == person_check.held_note("shop.example", "person_check")  # not straight back into the same check
+    assert browser_module.HOLD_OFF == 30 * 60
+    why, since = june.browser._holds["shop.example"]
+    june.browser._holds["shop.example"] = (why, since - browser_module.HOLD_OFF + 60)  # 29 minutes on: still held off
+    assert june.browser.holding_off("shop.example") == "person_check"
+    june.browser._holds["shop.example"] = (why, since - browser_module.HOLD_OFF - 1)  # thirty minutes on: open again
+    assert june.browser.holding_off("shop.example") is None
 
 
 def test_no_second_request_for_a_site_you_handed_back_unsolved(checking):

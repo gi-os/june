@@ -82,7 +82,10 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "remember",
-            "description": "Save a fact they told you, on the wiki page it's about. For one-off facts, not how-tos.",
+            "description": (
+                "Save a fact they told you, on the wiki page it's about. For one-off facts, not how-tos. Write it as they'll "
+                "read it, calling them \"you\" (\"Dana is your sister\"), never \"they\" or their name."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -232,15 +235,16 @@ BROWSER_TOOLS = [
             "name": "browser_click",
             "description": (
                 "Click a link or button by its ref from the last read. A click that buys, sends, books, deletes "
-                "or sends a form waits for their OK on a card first. For one that spends money, give the total "
-                "shown on the page as amount and currency."
+                "or sends a form waits for their OK on a card first. The server decides from the page whether a "
+                "click could spend money, and reads the total itself. If you know the total, give it as amount and "
+                "currency: it is checked against the page, never used in its place."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "ref": {"type": "string"},
                     "why": {"type": "string", "description": "One line for an approval card, if it needs one"},
-                    "amount": {"type": "string", "description": "The total it spends, as shown on the page, like 42.50"},
+                    "amount": {"type": "string", "description": "The total on the page, like 42.50 (optional: it must match the page)"},
                     "currency": {"type": "string", "description": "Like USD or EUR"},
                 },
                 "required": ["ref"],
@@ -901,12 +905,31 @@ def who_you_are_texting(name: str = "", on_call: bool = False) -> str:
             "yet. Don't make one up; leave it out."
         )
     rest = (
-        " Wherever your notes, their instructions and profile, tool results or the server's notes say \"they\", "
-        "\"them\" or \"the owner\" about the person you work for, that is this same person. Talk to them as "
-        "\"you\". Never call them \"the owner\" or \"the user\", and never talk about them in the third person"
+        " Your notes call this person \"you\" (older notes may say \"they\" or their name), and wherever their "
+        "instructions and profile, tool results or the server's notes say \"they\", \"them\" or \"the owner\" about "
+        "the person you work for, that is this same person too. Talk to them as \"you\". Never call them \"the owner\" or "
+        "\"the user\", and never talk about them in the third person"
         + (", by name or otherwise." if name else ".")
     )
     return first + rest
+
+
+def you_in_notes(name: str = "") -> str:
+    """For a prompt that shows June's notes to a model that isn't talking with the person they belong to (the background
+    jobs, Claude over MCP): who "you" is in them (issue 511). The notes call that person "you", because that is how they
+    read them on the day page, in What June Did and on their pages."""
+    who = f"{name.strip()}, the person they belong to" if name.strip() else "the person they belong to"
+    return (
+        f'In the notes, "you" and "your" mean {who}, never you who read them. Older notes may say "they" or the name '
+        "for the same person."
+    )
+
+
+# For a model that writes facts down: how the notes name the person they belong to.
+WRITE_YOU = (
+    'Call the person these notes belong to "you" and "your" ("Dana is your sister", "You said you\'d send the slides"), '
+    'never "they", "the owner", "the user" or their name.'
+)
 
 
 # With tools: a new name goes through their profile, as a card they approve. Nothing reads it back out yet: the

@@ -49,7 +49,7 @@ from pydantic import ValidationError
 from . import clock
 from .brain import SCHEDULED, SOURCE_CATEGORY, ModelError
 from .errors import ApiError, not_found
-from .models import Card, ImageRef, Message, Queue, QueueItem, Steer, Thread, ThreadFrom, ThreadLink, dump, iso
+from .models import Card, ImageRef, Message, Proposal, Queue, QueueItem, Steer, Thread, ThreadFrom, ThreadLink, dump, iso
 from .privacy import Route
 
 if TYPE_CHECKING:
@@ -584,15 +584,30 @@ class Chat:
         return self.linked(messages[max(0, end - limit) : end])
 
     def linked(self, messages: list[Message]) -> list[Message]:
-        """Each message that threads started from, with ``threads``."""
+        """Each message that threads started from, with ``threads``, and each card in a message as it is now. A message keeps
+        its cards as they were when June wrote it, so what is sent is looked up again: ``GET /proposals/{id}`` says the same."""
         under: dict[str, list[ThreadLink]] = {}
         for record in self.threads.values():
             if record.thread.from_.kind == "message":
                 view = self._view(record)
                 under.setdefault(view.from_.id, []).append(ThreadLink(id=view.id, title=view.title, count=view.count))
-        if not under:
-            return messages
-        return [message.model_copy(update={"threads": under[message.id]}) if message.id in under else message for message in messages]
+        found = []
+        for message in messages:
+            update: dict = {}
+            if message.id in under:
+                update["threads"] = under[message.id]
+            if message.proposals:
+                update["proposals"] = [self._card_now(card) for card in message.proposals]
+            found.append(message.model_copy(update=update) if update else message)
+        return found
+
+    def _card_now(self, card: Proposal) -> Proposal:
+        """The card as the proposals have it now: its status, result and who approved it. One that isn't kept (it was never
+        added, or was put away) stays as it was written."""
+        try:
+            return self.state.proposals.get(card.id)
+        except ApiError:
+            return card
 
     # --- the queue ---
 

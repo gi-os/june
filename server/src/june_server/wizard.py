@@ -35,7 +35,7 @@ from .home import (
     resolve_config,
     write_private,
 )
-from .pair_page import LOOPBACK, WILDCARD, base_address, pairing_link
+from .pair_page import CANT_APPROVE, LOOPBACK, WILDCARD, base_address, pairing_link, plain_http_only
 from .probe import Seen, look_at
 from .service import for_this_machine, job_for
 from .tomlwrite import DELETE
@@ -258,18 +258,15 @@ class Wizard:
         self.ensure_soul()
 
     def ensure_soul(self) -> None:
-        """June's personality file: found where the server will look, or downloaded."""
+        """June's personality file, found where the server will look. It comes with the release: the installer
+        copies it from the release's checkout into June's folder (deploy/install.sh), and the compose file mounts it.
+        Setup never downloads it."""
         configured = str(self.view.raw.get("server", {}).get("soul_file", ""))
         if find_soul(configured, start=self.view.base) is not None:
             return
-        target = self.view.base / "SOUL.md"
-        try:
-            write_private(target, self.t.fetch_soul(), 0o644)
-        except (OSError, ValueError):
-            self.say("Could not download June's personality file (SOUL.md). June works without it.")
-            self.say("Run june doctor later to see how to add it.")
-            return
-        self.say(f"Saved June's personality file to {target}.")
+        self.say("June's personality file (SOUL.md) is not here, so June works without it.")
+        self.say(f"It comes with each release. Run the install line again, or copy SOUL.md from the repository into {self.view.base}.")
+        self.say("Run june doctor to check.")
 
     # 2. Name
 
@@ -503,8 +500,8 @@ class Wizard:
         self.title(4, "How the phone reaches June")
         self.say("The phone talks to June over the network. How should it get here?")
         options = [
-            "Home network only. Works on your Wi-Fi at home. Nothing to install.",
-            "Tailscale. Works anywhere. Private and encrypted. Free for personal use.",
+            "Home network only. Nothing to install. Your phone can read June but can't approve.",
+            "Tailscale. Works anywhere, and your phone can approve. Private and encrypted. Free for personal use.",
             "Tailscale or home Wi-Fi for the phone, and a Cloudflare tunnel for the Claude app. Needs a domain.",
         ]
         public = self.view.public_url
@@ -527,6 +524,8 @@ class Wizard:
 
     def reach_home(self) -> None:
         self.say("The phone and this machine need to be on the same Wi-Fi.")
+        self.say(CANT_APPROVE)
+        self.say("To change that, run june setup again and pick Tailscale.")
         host = self.view.host
         self.save({"server": {"host": host if host not in LOOPBACK | WILDCARD else "0.0.0.0", "public_url": DELETE}})
 
@@ -761,6 +760,8 @@ class Wizard:
                 if paired:
                     name = clean_name(next(iter(paired.values())).get("device_name")) or "Your phone"
                     self.say(f"Paired: {name}. Pairing is closed again.")
+                    if plain_http_only(view.public_url, view.host, self.t.container):
+                        self.say(CANT_APPROVE)
                     return True
                 self.t.sleep(1)
         except KeyboardInterrupt:

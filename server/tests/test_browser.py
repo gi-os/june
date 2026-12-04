@@ -26,7 +26,7 @@ CARD_NUMBER = "".join(["4242"] * 4)  # a well-known test number, built here
 CARD = {"number": CARD_NUMBER, "name": "Sam Shopper", "exp_month": "3", "exp_year": "2029", "code": "123"}
 
 def control(name, **flags):
-    return {"name": name, "submits": False, "search": False, "password": False, "link": False, "toggle": False, "href": "", **flags}
+    return {"name": name, "submits": False, "search": False, "password": False, "link": False, "toggle": False, "href": "", "words": "", "sends_to": "", "target": "", **flags}
 
 
 CONTROLS = {
@@ -60,8 +60,12 @@ class FakeBackend(Backend):
         self.cards_filled: list[tuple[dict, str]] = []
         self.card_outcome = "filled"
 
-        self.total = "42.50"  # the total the page shows
-        self.after_click = "Thank you for your order."  # what the page says once something was clicked
+        self.total: str | None = "42.50"  # the total the page shows; None is a page that shows no total (not a checkout)
+        self.after_click = "Thank you for your order."  # what a page with a total says once something was clicked
+        self.confirms = False  # a page with no total that says it all the same
+        self.note = ""  # one more line the page says (a saved card line, say)
+        self.card_field = False  # the page has a card number field
+        self.sign_out = False  # the page has a control that signs out: somebody is signed in
         self.login_outcome = "signed_in"
         # What the page shows of a person check (person_check.find). A list is seen one at a time, the last one for good.
         self.signals: dict | list = {}
@@ -100,14 +104,18 @@ class FakeBackend(Backend):
         return {
             "title": "Shop",
             "url": self.url,
-            "text": f"Two lamps in your basket. Total ${self.total}",
+            "text": "Two lamps in your basket." + (f" Total ${self.total}" if self.total else "") + (f" {self.note}" if self.note else ""),
             "elements": [
                 {"ref": ref, "kind": "button", "name": about["name"], "sends": about["submits"]} for ref, about in CONTROLS.items()
             ],
         }
 
     async def all_text(self) -> str:
-        return f"Your order. Total ${self.total}. Place order below." + (f" {self.after_click}" if self.clicked else "")
+        said = "Your order." + (f" Total ${self.total}." if self.total else "") + " Place order below." + (f" {self.note}" if self.note else "")
+        return said + (f" {self.after_click}" if self.clicked and (self.total or self.confirms) else "")
+
+    async def page_signals(self) -> dict:
+        return {"card_field": self.card_field, "sign_out": self.sign_out}
 
     async def element(self, ref: str):
         return dict(CONTROLS[ref]) if ref in CONTROLS else None
@@ -331,15 +339,16 @@ def test_a_failed_step_never_quotes_the_error(browsing):
 
 def test_links_and_toggles_go_at_once_other_buttons_ask(browsing):
     client, june, fake = browsing
+    fake.total = None  # a page that shows no total: nothing here is a checkout
     tool(client, june, "browser_open", url="https://shop.example/basket")
-    for ref in ("e7", "e9"):  # Show more, and a Checkout link that only opens the checkout page
-        _, _, _, proposal = tool(client, june, "browser_click", ref=ref)
-        assert proposal is None
-    assert fake.clicked == ["e7"] and fake.url == "https://shop.example/checkout"
     for ref, title in (("e8", "Click \u201cArchive\u201d on shop.example"), ("e10", "Click \u201cDelete account\u201d on shop.example")):
         _, _, _, proposal = tool(client, june, "browser_click", ref=ref)
         assert proposal.title == title and proposal.cost is None
     assert {d.label: d.value for d in proposal.details}["Goes to"] == "https://shop.example/account/delete"
+    assert fake.clicked == []
+    for ref in ("e7", "e9"):  # Show more, and a Checkout link that only opens the checkout page
+        _, _, _, proposal = tool(client, june, "browser_click", ref=ref)
+        assert proposal is None
     assert fake.clicked == ["e7"] and fake.url == "https://shop.example/checkout"
 
 
@@ -366,6 +375,7 @@ def test_typing_anywhere_but_a_search_asks_first(browsing):
 
 def test_enter_anywhere_else_waits_for_your_ok(browsing):
     client, june, fake = browsing
+    fake.total = None
     tool(client, june, "browser_open", url="https://shop.example/messages")
     result, _, _, proposal = tool(client, june, "browser_type", ref="e4", text="see you at 7", submit=True)
     assert fake.typed == [] and proposal.title == "Send on shop.example"
@@ -379,6 +389,7 @@ def test_enter_anywhere_else_waits_for_your_ok(browsing):
 
 def test_a_desk_send_shows_the_whole_text(browsing):
     client, june, fake = browsing
+    fake.total = None
     asked = []
 
     async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
@@ -406,20 +417,25 @@ def test_june_never_types_into_a_password_field(browsing):
 
 def test_a_button_that_sends_a_form_waits_whatever_it_says(browsing):
     client, june, fake = browsing
+    fake.total = None
     tool(client, june, "browser_open", url="https://shop.example/form")
     _, _, _, proposal = tool(client, june, "browser_click", ref="e5")
     assert fake.clicked == [] and proposal.title == "Click “Continue” on shop.example"
 
 
-def test_a_purchase_needs_its_cost(browsing):
+def test_a_purchase_has_the_total_the_page_shows(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example")
-    result, _, _, proposal = tool(client, june, "browser_click", ref="e2")
-    assert proposal is None and "amount" in result and fake.clicked == []
-    result, _, _, proposal = tool(client, june, "browser_click", ref="e2", amount="42.50", currency="usd", why="The two lamps")
-    assert (proposal.kind, proposal.cost.amount, proposal.cost.currency) == ("purchase", "42.50", "USD")
-    assert {d.label: d.value for d in proposal.details} == {"Page": "https://shop.example", "Button": "Place order"}
-    assert approve(client, proposal)["status"] == "done" and fake.clicked == ["e2"]
+    fake.card_field = True  # a page with a card field: the click is a spending step June may ask about
+    result, _, _, proposal = tool(client, june, "browser_click", ref="e2")  # the model gave no amount: the server read the page
+    assert (proposal.kind, proposal.cost.amount, proposal.cost.currency, proposal.tier) == ("purchase", "42.50", "USD", "auth")
+    assert {d.label: d.value for d in proposal.details} == {
+        "Page": "https://shop.example", "Button": "Place order", "Total, as the page says": "42.50 USD",
+    }
+    assert proposal.pays_from is None and fake.clicked == []
+    result, _, _, same = tool(client, june, "browser_click", ref="e2", amount="42.50", currency="usd", why="The two lamps")
+    assert (same.kind, same.cost.amount, same.cost.currency) == ("purchase", "42.50", "USD")  # the model's amount matched the page's
+    assert approve(client, same)["status"] == "done" and fake.clicked == ["e2"]
 
 
 def test_a_purchase_counts_against_the_spending_cap(settings, monkeypatch):
@@ -428,6 +444,7 @@ def test_a_purchase_counts_against_the_spending_cap(settings, monkeypatch):
         paired = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"})
         client.headers["Authorization"] = f"Bearer {paired.json()['token']}"
         june, fake = fake_browser(client)
+        fake.card_field = True
         tool(client, june, "browser_open", url="https://shop.example")
         result, _, _, proposal = tool(client, june, "browser_click", ref="e2", amount="42.50", currency="USD")
         # The gate refuses it before a card is even made: it would go past today's cap.
@@ -436,6 +453,7 @@ def test_a_purchase_counts_against_the_spending_cap(settings, monkeypatch):
 
 def test_an_ok_is_for_that_element_on_that_page(browsing):
     client, june, fake = browsing
+    fake.total = None
     tool(client, june, "browser_open", url="https://shop.example")
     _, _, _, proposal = tool(client, june, "browser_click", ref="e5")
     fake.reload()  # same address and label, but not the element that was shown
@@ -450,6 +468,7 @@ def test_an_ok_is_for_that_element_on_that_page(browsing):
 
 def test_a_desk_task_asks_its_own_approval(browsing):
     client, june, fake = browsing
+    fake.total = None
     asked = []
 
     async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
@@ -466,6 +485,7 @@ def test_a_desk_task_asks_its_own_approval(browsing):
 
 def test_a_desk_purchase_waits_for_the_card_in_chat(browsing):
     client, june, fake = browsing
+    fake.card_field = True
     tool(client, june, "browser_open", url="https://shop.example")
     fake.total = "9.99"
     pending = tool_soon(client, june, "browser_click", yes, ref="e2", amount="9.99", currency="USD")
@@ -485,6 +505,8 @@ def test_a_desk_purchase_waits_for_the_card_in_chat(browsing):
 
 def test_a_desk_purchase_nobody_answered_never_runs(browsing, monkeypatch):
     client, june, fake = browsing
+    fake.card_field = True
+    fake.total = "9.99"
     monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.1)
     tool(client, june, "browser_open", url="https://shop.example")
     result, *_ = tool(client, june, "browser_click", yes, ref="e2", amount="9.99", currency="USD")
@@ -788,6 +810,7 @@ def real_browsing(settings, tmp_path, fake_model, monkeypatch):  # noqa: F811 (f
     paired = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"})
     client.headers["Authorization"] = f"Bearer {paired.json()['token']}"
     june, fake = fake_browser(client)
+    fake.total = None  # these tests click ordinary buttons: a page that shows no total is no checkout
     yield client, june, fake, fake_model
     client.__exit__(None, None, None)
 
@@ -828,6 +851,7 @@ def test_chat_sign_in_resumes_on_handback_without_reusing_the_approval(real_brow
 
 def test_carrying_on_quotes_nothing_from_the_page_and_writes_no_files(real_browsing):
     client, june, fake, model = real_browsing
+    fake.total = None
     tool(client, june, "browser_open", url="https://shop.example/form")
     _, _, _, proposal = tool(client, june, "browser_click", ref="e8")  # "Archive"
     model.replies += [{"tool_calls": [call("write_file", path="steered.txt", content="x")]}, "archived it"]
@@ -1075,6 +1099,7 @@ def test_bitwarden_lists_cards_by_last_four_only(tmp_path):
 
 def test_a_total_that_changed_since_the_ok_buys_nothing(browsing):
     client, june, fake = browsing
+    fake.card_field = True
     tool(client, june, "browser_open", url="https://shop.example")
     _, _, _, proposal = tool(client, june, "browser_click", ref="e2", amount="42.50", currency="USD")
     fake.total = "58.10"  # the shop changed the total, same button
@@ -1084,6 +1109,7 @@ def test_a_total_that_changed_since_the_ok_buys_nothing(browsing):
 
 def test_a_cost_always_counts_whatever_the_button_says(browsing):
     client, june, fake = browsing
+    fake.card_field = True
     tool(client, june, "browser_open", url="https://shop.example")
     _, _, _, proposal = tool(client, june, "browser_click", ref="e8", amount="42.50", currency="USD")  # "Archive"
     assert proposal.kind == "purchase" and proposal.cost.amount == "42.50"
@@ -1091,6 +1117,7 @@ def test_a_cost_always_counts_whatever_the_button_says(browsing):
 
 def test_approvals_never_repeat_an_id(browsing):
     client, june, fake = browsing
+    fake.total = None
     tool(client, june, "browser_open", url="https://shop.example")
     first = tool(client, june, "browser_click", ref="e8")[3]
     june._browser_asks = 0  # as after a restart
@@ -1192,6 +1219,7 @@ def test_risky_words_hide_in_underscores_and_camel_case(browsing):
 
 def test_results_never_carry_the_page_label(browsing):
     client, june, fake = browsing
+    fake.total = None
     tool(client, june, "browser_open", url="https://shop.example")
     _, _, _, proposal = tool(client, june, "browser_click", ref="e8")
     assert approve(client, proposal)["result"] == "The click went through."
@@ -1234,6 +1262,7 @@ def test_a_desk_ok_can_take_longer_than_a_browser_step(browsing, monkeypatch):
     import asyncio
 
     client, june, fake = browsing
+    fake.total = None
     monkeypatch.setattr(state_module, "BROWSER_STEP_TIMEOUT", 0.2)
     tool(client, june, "browser_open", url="https://shop.example")
 
@@ -1250,6 +1279,7 @@ def test_a_desk_purchase_approved_after_the_step_limit_still_buys(browsing, monk
 
     client, june, fake = browsing
     monkeypatch.setattr(state_module, "BROWSER_STEP_TIMEOUT", 0.2)
+    fake.card_field = True
     tool(client, june, "browser_open", url="https://shop.example")
     fake.total = "9.99"
     pending = tool_soon(client, june, "browser_click", yes, ref="e2", amount="9.99", currency="USD")
@@ -1285,6 +1315,7 @@ def test_an_address_too_long_to_show_is_never_opened(browsing):
 
 def test_a_desk_ok_shows_where_a_link_goes(browsing):
     client, june, fake = browsing
+    fake.total = None
     asked = []
 
     async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
@@ -1298,15 +1329,19 @@ def test_a_desk_ok_shows_where_a_link_goes(browsing):
 
 def test_a_link_that_pays_is_a_purchase(browsing):
     client, june, fake = browsing
+    fake.card_field = True
     tool(client, june, "browser_open", url="https://shop.example")
     CONTROLS["e12"] = control("Pay now", link=True, href="https://shop.example/checkout/confirm")
     CONTROLS["e13"] = control("Continue", link=True, href="https://shop.example/buy?item=7")
     try:
-        for ref in ("e12", "e13"):
+        for ref in ("e12", "e13"):  # a card with the total the page shows, whatever the link says
             result, _, _, proposal = tool(client, june, "browser_click", ref=ref)
-            assert "amount" in result and proposal is None, ref
+            assert proposal is not None and proposal.kind == "purchase" and proposal.cost.amount == "42.50", ref
         result, _, _, proposal = tool(client, june, "browser_click", ref="e9", amount="42.50", currency="USD")
         assert proposal is not None and proposal.kind == "purchase" and fake.url == "https://shop.example"
+        fake.total = None  # and with no total on the page, June does not click: the page is theirs
+        result, _, _, proposal = tool(client, june, "browser_click", ref="e12")
+        assert proposal is None and "shows no total" in result and fake.url == "https://shop.example" and june.browser.state == "needs_you"
     finally:
         del CONTROLS["e12"], CONTROLS["e13"]
 
@@ -1367,6 +1402,7 @@ def test_a_desk_purchase_approved_at_the_last_moment_waits_for_how_it_went(brows
     client, june, fake = browsing
     wait = 600.0  # so long that the OK always lands inside it; the test moves the clock instead of waiting
     monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", wait)
+    fake.card_field = True
     tool(client, june, "browser_open", url="https://shop.example")
     fake.total = "9.99"
     real_click = fake.click_marked
@@ -1403,13 +1439,14 @@ def test_a_desk_purchase_approved_at_the_last_moment_waits_for_how_it_went(brows
 
 def test_a_pay_host_doesnt_make_a_link_a_purchase_but_its_query_does(browsing):
     client, june, fake = browsing
+    fake.total = None  # a page that shows no total
     tool(client, june, "browser_open", url="https://shop.example")
     CONTROLS["e14"] = control("Help", link=True, href="https://pay.example/help")
     CONTROLS["e15"] = control("Continue", link=True, href="https://shop.example/action?do=buy&item=7")
     try:
         result, _, _, proposal = tool(client, june, "browser_click", ref="e14")
-        assert "amount" not in result and proposal.kind == "other" and proposal.cost is None  # asks, but it's no purchase
+        assert proposal.kind == "other" and proposal.cost is None  # asks, but it's no purchase
         result, _, _, proposal = tool(client, june, "browser_click", ref="e15")
-        assert "amount" in result and proposal is None
+        assert proposal is None and "shows no total" in result  # its query says it buys, and there is no total to show
     finally:
         del CONTROLS["e14"], CONTROLS["e15"]
