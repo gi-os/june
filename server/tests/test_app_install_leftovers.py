@@ -157,12 +157,16 @@ def test_a_file_or_a_link_in_pending_goes_and_what_a_link_points_to_stays(tmp_pa
 
 def test_an_app_removed_before_its_install_finished_cant_be_put_back(tmp_path):
     rig = make_rig(tmp_path)
-    install_id = play(lambda: rig.install(write_app(tmp_path / "library")))
-    record = rig.packages.store.get(install_id)
-    record.installing = True  # removed while its first runs went
-    rig.packages.store.save(record)
-    removed = play(lambda: rig.packages.remove(install_id))
-    aside = removed["undo"]["args"]["aside"]
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        record = rig.packages.store.get(install_id)
+        record.installing = True  # removed while its first runs went
+        rig.packages.store.save(record)
+        removed = await rig.packages.remove(install_id)
+        return install_id, removed["undo"]["args"]["aside"]
+
+    install_id, aside = play(scenario)
     assert rig.packages.can_put_back(install_id, aside) is False
     with pytest.raises(ApiError) as refused:
         rig.packages.put_back(install_id, aside)
