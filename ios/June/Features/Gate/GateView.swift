@@ -5,7 +5,7 @@ struct GateView: View {
     @Environment(GateStore.self) private var gate
 
     var body: some View {
-        Form {
+        SheetForm {
             if let current = gate.gate {
                 statusSection(current)
                 if let count = current.unsignedApprovers, count > 0 { unsignedSection(count) }
@@ -27,7 +27,6 @@ struct GateView: View {
         }
         .navigationTitle("June's gate")
         .navigationBarTitleDisplayMode(.inline)
-        .sheetGround()
         .task { await gate.load() }
         .refreshable { await gate.load() }
     }

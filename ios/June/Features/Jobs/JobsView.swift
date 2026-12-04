@@ -5,7 +5,7 @@ struct JobsView: View {
     @Environment(JobsStore.self) private var jobs
 
     var body: some View {
-        List {
+        SheetList {
             if jobs.jobs.isEmpty, !jobs.isLoading {
                 Text("No jobs yet. Ask June in chat to remind you of something, or to do it on a schedule.").foregroundStyle(Color.ink3)
             }
@@ -25,7 +25,6 @@ struct JobsView: View {
         }
         .navigationTitle("Jobs")
         .navigationBarTitleDisplayMode(.inline)
-        .sheetGround()
         .task { await jobs.load() }
         .refreshable { await jobs.load() }
     }
@@ -57,7 +56,7 @@ struct JobDetailView: View {
     private var job: Job? { jobs.jobs.first { $0.id == jobID } }
 
     var body: some View {
-        Form {
+        SheetForm {
             if let job {
                 Section {
                     LabeledContent("Runs", value: job.when)
@@ -106,7 +105,6 @@ struct JobDetailView: View {
         }
         .navigationTitle(job?.title ?? "Job")
         .navigationBarTitleDisplayMode(.inline)
-        .sheetGround()
         .task { if let job { await jobs.loadRuns(job) } }
         // A run that was started is followed until it is over (cancelled when this screen goes).
         .task(id: job?.running) { if job?.running == true { await jobs.followRun(id: jobID) } }

@@ -13,7 +13,7 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var store = store
         NavigationStack {
-            Form {
+            SheetForm {
                 if let link = store.pairingLink {
                     Section {
                         LabeledContent("Server", value: link.serverName)
@@ -252,7 +252,6 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .sheetGround()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

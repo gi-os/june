@@ -6,7 +6,7 @@ struct DevicesView: View {
     @State private var asking: Device?
 
     var body: some View {
-        List {
+        SheetList {
             ForEach(gate.devices) { device in
                 row(device)
             }
@@ -19,7 +19,6 @@ struct DevicesView: View {
         }
         .navigationTitle("Devices")
         .navigationBarTitleDisplayMode(.inline)
-        .sheetGround()
         .task { await gate.loadDevices() }
         .refreshable { await gate.loadDevices() }
         .confirmationDialog(asking.map { "Unpair \(DeviceText.name($0))?" } ?? "", isPresented: Binding(

@@ -6,7 +6,7 @@ struct AutonomyView: View {
     @Environment(GateStore.self) private var gate
 
     var body: some View {
-        Form {
+        SheetForm {
             if let autonomy = gate.autonomy {
                 Section {
                     ForEach(autonomy.groups) { group in
@@ -58,7 +58,6 @@ struct AutonomyView: View {
         }
         .navigationTitle("On her own")
         .navigationBarTitleDisplayMode(.inline)
-        .sheetGround()
         .task { await gate.loadAutonomy() }
         .refreshable { await gate.loadAutonomy() }
     }

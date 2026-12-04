@@ -133,7 +133,7 @@ struct NewTaskSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            SheetForm {
                 Section {
                     TextField("Title", text: $title)
                         .frame(minHeight: 44)
@@ -153,7 +153,6 @@ struct NewTaskSheet: View {
             }
             .navigationTitle("New task")
             .navigationBarTitleDisplayMode(.inline)
-            .sheetGround()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() }.frame(minHeight: 44) }
                 ToolbarItem(placement: .topBarTrailing) {

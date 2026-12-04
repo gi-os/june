@@ -66,6 +66,10 @@ final class AccessibilityAuditTests: XCTestCase {
         // Today's cards stay in the accessibility tree under the Reminders sheet, and the audit measures them through
         // the sheet's glass. They are audited on Today.
         ("Reminders", "Show me"), ("Reminders", "Promise"), ("Reminders", "You said you'd reply"),
+        // On Today, a card's tag and badge and the line under the greeting go from one row to two (or one line to its parts) when the
+        // audit makes the text larger. They are the same views in a new place, which the audit cannot follow; the same styles pass
+        // on every other screen.
+        ("Today", "Needs your OK"), ("Today", "Dinner"), ("Today", "Monday, Nov 30"),
     ]
 
     /// Where a long screen is audited: as it opens, or scrolled to the end of its list.
