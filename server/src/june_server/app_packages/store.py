@@ -151,6 +151,16 @@ def _write(path: Path, text: str, mode: int = 0o600) -> None:
         raise
 
 
+def _clear(path: Path) -> bool:
+    """Remove a folder with what it holds, or a file or a link (never what a link points to). Whether it's gone."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        with contextlib.suppress(OSError):
+            path.unlink()
+    return not os.path.lexists(path)
+
+
 def _copy_package(package: Package, into: Path) -> None:
     """Exactly the files the digest names, as plain files: mode 600, or 700 where the package's was 755."""
     if into.exists():
@@ -202,14 +212,19 @@ class Store:
         return bool(INSTALL_ID.match(install_id)) and (self.folder(install_id) / "app.json").is_file()
 
     def get(self, install_id: str) -> Record:
-        """Raises KeyError for an unknown app."""
+        """Raises KeyError for an unknown app, and for an ``app.json`` that isn't a record (``[]``, ``{}``, a bad field)."""
         path = self.folder(install_id) / "app.json"
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raise KeyError(install_id) from None
-        accounts = [AccountRecord(**{k: v for k, v in item.items() if k in AccountRecord.__dataclass_fields__}) for item in raw.pop("accounts", [])]
-        return Record(**{k: v for k, v in raw.items() if k in Record.__dataclass_fields__}, accounts=accounts)
+        if not isinstance(raw, dict):
+            raise KeyError(install_id)
+        try:
+            accounts = [AccountRecord(**{k: v for k, v in item.items() if k in AccountRecord.__dataclass_fields__}) for item in raw.pop("accounts", [])]
+            return Record(**{k: v for k, v in raw.items() if k in Record.__dataclass_fields__}, accounts=accounts)
+        except (TypeError, AttributeError):
+            raise KeyError(install_id) from None
 
     def all(self) -> list[Record]:
         found = []
@@ -329,6 +344,13 @@ class Store:
             self._forget_old()
             return aside
 
+    def discard(self, install_id: str) -> None:
+        """An app that never finished installing: its folder and its keys go now, with nothing kept aside (``remove`` is
+        for an installed app). A later install of the same package can get the same id, so no key of this one may stay."""
+        with self._lock:
+            shutil.rmtree(self.folder(install_id), ignore_errors=True)
+            _clear(self.root / ".keys" / install_id)
+
     def taken(self, aside: Path) -> bool:
         """Whether an app removed to ``aside`` can't come back: its id, or its package under another id (installed again
         since), is live. One package is installed once."""
@@ -337,6 +359,11 @@ class Store:
             return True
         package_id = self._json(aside / "app.json").get("package_id", "")
         return bool(package_id) and self.by_package(package_id) is not None
+
+    def never_installed(self, aside: Path) -> bool:
+        """Whether an app removed to ``aside`` was removed while its first runs went (it still says ``installing``). It
+        can't be put back: its install failed when it was removed, and its tools may never have been listed and pinned."""
+        return bool(self._json(aside / "app.json").get("installing"))
 
     def put_back(self, aside: Path) -> Record:
         """Undo a remove: the package, state, cache, settings and modes come back. Accounts must sign in again, and its
@@ -370,30 +397,33 @@ class Store:
         """At start, what a server that stopped mid-way left (issue 583). Every staged copy goes: a restart ends the cards
         they were for. So does an app folder that never got its ``app.json`` (cut off as it was made), and an install whose
         first runs never finished (``installing``): its card already says it may not have happened, and now it didn't.
-        A folder whose ``app.json`` can't be read stays, with a warning: it may be an app with keys. Returns what went."""
+        Such an app's keys go with it, and so do keys no app folder owns (left by a cut-off install before this check).
+        A folder whose ``app.json`` can't be read stays, with its keys and a warning: it may be an app. Returns what went."""
         gone: list[str] = []
         if not self.root.is_dir():
             return gone
         with self._lock:
             pending = self.root / ".pending"
             for path in sorted(pending.iterdir()) if pending.is_dir() else []:
-                shutil.rmtree(path, ignore_errors=True)
-                gone.append(f".pending/{path.name}")
+                if _clear(path):
+                    gone.append(f".pending/{path.name}")
             for path in sorted(self.root.iterdir()):
                 if not INSTALL_ID.match(path.name) or path.is_symlink() or not path.is_dir():
                     continue
-                if not (path / "app.json").exists():
-                    shutil.rmtree(path, ignore_errors=True)
+                if (path / "app.json").exists():
+                    try:
+                        if not self.get(path.name).installing:
+                            continue
+                    except KeyError:
+                        log.warning("app packages: %s has an app.json that can't be read; left as it is", path.name)
+                        continue
+                self.discard(path.name)
+                if not os.path.lexists(path):
                     gone.append(path.name)
-                    continue
-                try:
-                    cut_off = self.get(path.name).installing
-                except KeyError:
-                    log.warning("app packages: %s has an app.json that can't be read; left as it is", path.name)
-                    continue
-                if cut_off:
-                    shutil.rmtree(path, ignore_errors=True)
-                    gone.append(path.name)
+            keys = self.root / ".keys"
+            for path in sorted(keys.iterdir()) if keys.is_dir() else []:
+                if INSTALL_ID.match(path.name) and not os.path.lexists(self.root / path.name) and _clear(path):
+                    gone.append(f".keys/{path.name}")
         return gone
 
     def stage(self, package: Package) -> Path:

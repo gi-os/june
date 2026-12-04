@@ -93,9 +93,11 @@ App rooms get their own, which reads inside https:
   update's list marks each file `added`, `changed` (its bytes or its mode) or `removed`, and `?old=true` returns the
   installed version's text. Once the card ends, its copy is gone and so are its files (`404`).
 - **Nothing half-done is kept.** The copy goes when its card ends: denied, installed, failed, or run out (on the next
-  round, within seconds). An install is saved with `installing` until its first runs finish. At start, every staged
-  copy goes (a restart ends the cards), and so do an app folder with no `app.json` and an install still `installing`:
-  after a restart the app is in the list, or nothing is. A folder whose `app.json` can't be read is left, with a warning.
+  round, within seconds). An install is saved with `installing` until its first runs finish, and one that fails goes
+  with any key an account got meanwhile. At start, every staged copy goes (a restart ends the cards), and so do an app
+  folder with no `app.json` and an install still `installing`, each with its keys, and keys that no app folder owns:
+  after a restart the app is in the list, or nothing is. A folder whose `app.json` can't be read, or isn't a record, is
+  left with its keys, with a warning. An app removed before its install finished can't be put back.
 - **Updates.** A catalog app whose new version reaches no further (the same kinds, hosts, queries, accounts, scopes,
   tool classes, requests, runs, links and skill text) and keeps its name updates on its own, keeping the old version
   for roll back. A new name asks, like more reach: the name says who speaks on its cards, and the card shows both.

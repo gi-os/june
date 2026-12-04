@@ -557,7 +557,7 @@ class Packages:
                 self.store.save(done)
             except BaseException:
                 await self.runtime.stop(record.install_id)
-                shutil.rmtree(self.store.folder(record.install_id), ignore_errors=True)
+                self.store.discard(record.install_id)  # with any key an account got during the first runs
                 raise
             return record
 
@@ -830,7 +830,8 @@ class Packages:
 
     def can_put_back(self, install_id: str, aside: str) -> bool:
         folder = self.store.root / ".removed" / aside
-        return aside.startswith(f"{install_id}.") and "/" not in aside and folder.is_dir() and not self.store.taken(folder)
+        return (aside.startswith(f"{install_id}.") and "/" not in aside and folder.is_dir() and not self.store.taken(folder)
+                and not self.store.never_installed(folder))  # fmt: skip
 
     async def take_back_update(self, install_id: str, version: str) -> Record:
         """What June Did's Roll back: the version before ``version``, while the app is still on it. Its tools room
@@ -857,6 +858,8 @@ class Packages:
             raise ApiError(409, "conflict", "This can't be put back any more")  # gone after 7 days
         if self.store.taken(folder):
             raise ApiError(409, "conflict", "It's installed again")
+        if self.store.never_installed(folder):
+            raise ApiError(409, "conflict", "It was removed before it finished installing, so it can't be put back")
         try:
             record = self.store.put_back(folder)
         except FileExistsError:
