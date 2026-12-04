@@ -200,7 +200,7 @@ def test_every_order_obeys_the_rule_with_keys_on(real_settings, start_keys, tmp_
     path = keys.keys.cfg.secrets / "outlook.json"
     for number, order in enumerate(SAMPLE_ON):
         ms = FakeMicrosoft()
-        keys.keys.upstream = lambda host, ms=ms: FakeConnection(ms, host)
+        keys.keys.outlook_upstream = lambda host, ms=ms: FakeConnection(ms, host)
         keys.keys.outlook.path.unlink(missing_ok=True)  # nothing left from the case before
         keys.keys.outlook.floor_path.unlink(missing_ok=True)
         outlook = Outlook(settings, tmp_path / f"case{number}", keys=KeysClient(keys.keys.cfg.socket, timeout=20))
