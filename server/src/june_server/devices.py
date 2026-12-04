@@ -55,7 +55,7 @@ from . import clock, intents
 from .errors import ApiError
 from .home import PAIRING_CODE_FILE, write_private
 from .models import iso
-from .saving import NotSaved, Saver
+from .saving import NotSaved, Saver, cause, words
 from .signing import WAITING, Moving, check_code
 
 log = logging.getLogger("june.pairing")
@@ -118,12 +118,14 @@ def _refused(message: str) -> ApiError:
 
 class RemovalNotSaved(NotSaved):
     """A device was removed in memory (its token is refused, what it held has ended) but the file could not be written.
-    It is a ``NotSaved``, as every change that takes power away and could not be written is: ``kept`` is true."""
+    It is a ``NotSaved``, as every change that takes power away and could not be written is: ``kept`` is true. The words are
+    the saver's own, the same as for every other change that is not saved yet: June saves it herself as soon as there is room,
+    so there is nothing to do but free some space (removing it again would only find it gone)."""
 
-    def __init__(self) -> None:
+    def __init__(self, problem: NotSaved | None = None) -> None:
         super().__init__(
-            "The device is removed for now, but the removal could not be saved. Free some space on the disk and remove the device again, or it comes back when June restarts.",
-            kept=True,
+            problem.message if problem is not None else "June couldn't save that. It is on now, but a restart would undo it. June keeps trying.",
+            kept=True, why=problem.why if problem is not None else "",
         )
 
 
@@ -399,16 +401,18 @@ class Devices:
         with self._changing():  # reads the file, and drops what is unsaved from what it read
             self._save()  # raises NotSaved again while there is no room; the saver keeps waiting
 
-    def _save_removal(self, digest: str) -> bool:
+    def _save_removal(self, digest: str) -> NotSaved | None:
         """Save after a removal. If it can't be written the device stays removed in memory and is never read back from
-        the file. False then."""
+        the file, and what went wrong comes back (the saver's own words). None when it was saved."""
         try:
             self._save()
-            return True
+            return None
         except (OSError, NotSaved) as problem:  # the saver turns a failed write into NotSaved: it is the one that comes here
             self._unsaved.add(digest)
             log.warning("Could not save a device's removal (%s)", getattr(problem, "why", "") or getattr(problem, "strerror", "") or type(problem).__name__)
-            return False
+            if isinstance(problem, NotSaved):
+                return problem
+            return NotSaved(words(problem, takes=True), kept=True, why=cause(problem))
 
     # -- the window --
 
@@ -570,9 +574,10 @@ class Devices:
         """Forget a token. It stops working at once."""
         with self._changing():
             record = self._devices.pop(_digest(token), None)
-            saved = True
+            unsaved = None
             if record is not None:
-                saved = self._save_removal(_digest(token))
+                unsaved = self._save_removal(_digest(token))
+                saved = unsaved is None
                 try:
                     if self.on_revoke:
                         self.on_revoke(token)
@@ -581,8 +586,8 @@ class Devices:
                     self._noted("device_removed", record, clean_name(record.get("device_name")) or "itself", record["id"], how)
         if record is not None:
             self._gone(record)
-            if not saved:
-                raise RemovalNotSaved()
+            if unsaved is not None:
+                raise RemovalNotSaved(unsaved)
 
     def while_known(self, token: str, work: Callable[[], None]) -> bool:
         """Run ``work`` only if this device is still paired, with revoking held off meanwhile (here and in other
@@ -1010,26 +1015,29 @@ class Devices:
         found += self._sign_ins()
         return sorted(found, key=lambda item: item["paired_at"])
 
-    def revoke_id(self, device_id: str, because: str | None = None, by: str = "", actor: str = "") -> dict | None:
+    def revoke_id(self, device_id: str, because: str | None = None, by: str = "", actor: str = "", once: bool = False) -> dict | None:
         """Remove the device with this id. Its token stops working at once. None if there is no such device.
         For an app that signed in, that ends its connection: its access and refresh tokens.
 
         A device that was waiting, or one removed ``because`` its request ran out (``"expired"``), is remembered, so it is
         told what happened when it comes back: ``"denied"`` unless ``because`` says otherwise. ``by`` and ``actor`` are the
-        name and id of what removed it (a device, ``terminal``), for the log."""
+        name and id of what removed it (a device, ``terminal``), for the log. ``once``: nothing will try again (a command
+        that ends), so a removal that could not be saved is not one, and the log line says the device is still paired."""
         with self._changing():
             for digest, record in self._devices.items():
                 if record["id"] == device_id:
                     was_held = is_held(record)
                     del self._devices[digest]
-                    saved = self._save_removal(digest)
+                    unsaved = self._save_removal(digest)
                     # removed in effect, written or not yet (saving.py): in the log either way, and the line says which
-                    self._noted("device_removed", record, by or "server", actor, "" if saved else "not saved yet")
+                    how = "" if unsaved is None else ("could not be saved, so it is still paired" if once else "not saved yet")
+                    self._noted("device_removed", record, by or "server", actor, how)
                     removed = {**record, "device_name": clean_name(record.get("device_name"))}
                     break
             else:
                 removed = None
-            if removed is not None and (was_held or because):
+            if removed is not None and (was_held or because) and not (once and unsaved is not None):
+                # (not for a removal a command could not save: that is not one, the device is still paired and still waits)
                 state = because or "denied"
                 cookies = self.cookies_of(device_id) if self.cookies_of is not None else []
                 self.remember_not_approved([digest, *cookies], state, removed["device_name"])
@@ -1037,8 +1045,8 @@ class Devices:
                     self._event(state, _public(removed), "the device itself" if actor and actor == device_id else by)
         if removed is not None:
             self._gone(removed)
-            if not saved:
-                raise RemovalNotSaved()
+            if unsaved is not None:
+                raise RemovalNotSaved(unsaved)
             return removed
         app = next((item for item in self._sign_ins() if item["id"] == device_id), None)
         if app is not None and self._connections().revoke(device_id):

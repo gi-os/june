@@ -50,6 +50,7 @@ from .config import PrivateFileError, Settings, private_text, under_data_dir
 from .errors import ApiError
 from .models import Body, Model
 from .saving import Saver
+from .memory.personal import stays_personal
 
 log = logging.getLogger("june.push")
 
@@ -765,6 +766,7 @@ class Notifier:
         wanted = {SOURCE_CATEGORY.get(kind, kind) for kind in categories}
         return bool(
             wanted & self.blocked()
+            or stays_personal(text)  # a push never carries words that stay personal (#457): only June's generic ones
             or privacy.touches(text)
             or privacy.touches_spaces(text)
             or _TOUCHES["money"].search(text)

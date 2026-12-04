@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -45,7 +46,18 @@ def _wait_until_up(address: str, tools: Tools) -> bool:
 
 def devices_command(argv: list[str], tools: Tools) -> int:
     """``june devices``, ``june devices approve <id>`` and ``june devices revoke <id>``. They work on the files, so June need
-    not be running (a server that is running notices the change)."""
+    not be running (a server that is running notices the change). A warning from the files it works on is not for what it
+    prints: it says what happened in its own words, and nothing else."""
+    june = logging.getLogger("june")
+    quiet = logging.NullHandler()  # with a handler on the way, Python prints no warning of its own to the terminal
+    june.addHandler(quiet)
+    try:
+        return _devices_command(argv, tools)
+    finally:
+        june.removeHandler(quiet)
+
+
+def _devices_command(argv: list[str], tools: Tools) -> int:
     parser = argparse.ArgumentParser(prog="june devices", description=HELP["devices"])
     parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it, else in ~/.june)")
     parser.add_argument("--data-dir", type=Path, help="the server's data folder, for a server started by hand from another folder (it prints it when it starts)")
@@ -97,7 +109,7 @@ def devices_command(argv: list[str], tools: Tools) -> int:
 
         devices.note = Sentinel(folder, repair=False).admin  # the gate's log, as the server writes it
         try:
-            removed = devices.revoke_id(args.device, by="terminal")
+            removed = devices.revoke_id(args.device, by="terminal", once=True)
         except RemovalNotSaved:  # a full disk: nothing was written, so it is still paired
             say(f"Could not remove {args.device}: the change could not be saved, so nothing was removed and it is still paired. Free some space and run this again.")
             return 1
