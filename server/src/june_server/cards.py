@@ -60,6 +60,8 @@ FILE = "cards.json"
 PENDING = "cards-pending.json"  # cards June asked the service for and may not have heard back about
 LOOK_FOR = 60 * 60.0  # how long June keeps looking for a card whose answer she never got
 MOST_PENDING = 50
+MARK = re.compile(r"#[0-9a-f]{8}")  # what a request's mark looks like: the end of a card's memo
+LOOK_AT_MOST = 24 * 60 * 60.0  # a note whose look keeps failing is dropped after a day, with a warning
 MOST_PAGES = 10  # pages of cards the service lists, 50 a page, when she looks for one
 MOST_KEPT = 500
 PRIVACY = "https://api.privacy.com/v1"
@@ -273,6 +275,8 @@ class PrivacyIssuer:
     async def find(self, mark: str, since: dt.datetime) -> list[str]:
         """The cards made since ``since`` that are not closed and whose memo ends with ``mark``: the card of a request that
         June stopped waiting for, which the service may have made after all."""
+        if not MARK.fullmatch(mark):
+            return []  # a short or empty mark would match every card
         begin = (since - dt.timedelta(hours=1)).astimezone(dt.UTC).date().isoformat()
         found: list[str] = []
         for page in range(1, MOST_PAGES + 1):
@@ -515,7 +519,7 @@ class Cards:
             log.warning("%s can't be read; June can't look for cards made late", PENDING)
             return
         for mark, asked in raw.items() if isinstance(raw, dict) else []:
-            if isinstance(mark, str) and isinstance(asked, str):
+            if isinstance(mark, str) and isinstance(asked, str) and MARK.fullmatch(mark):  # an odd one could match every card
                 self._pending[mark] = asked
 
     def _save_pending(self) -> None:
@@ -580,7 +584,7 @@ class Cards:
         except OSError:
             self._in_flight.discard(mark)
             self._pending.pop(mark, None)
-            raise CardError("June couldn't write down the card she was about to ask for. Nothing was paid.", none_left=True) from None
+            raise CardError("June couldn't write down the card she was about to ask for", none_left=True) from None
         try:
             issued = await self.issuer.create(total, f"June: {merchant[:40]} {mark}")
         except CardError as problem:
@@ -623,16 +627,21 @@ class Cards:
         once its card was closed, or after an hour in which none showed."""
         if self.issuer is None or not self._pending:
             return
-        known = {card.token for card in self._items.values()}
         for mark, asked in list(self._pending.items()):
-            if mark in self._in_flight:
+            # Each note is looked at when its turn comes, not as the sweep began: a request that was waiting for its answer may have
+            # been answered while an earlier note was looked up, and then its card is June's, not one to close.
+            if mark not in self._pending or mark in self._in_flight:
                 continue
             when = _time(asked)
             try:
                 tokens = await self.issuer.find(mark, when)
             except CardError as problem:
                 log.info("couldn't look for a one-time card made late: %s", problem)
+                if clock.now() >= when + dt.timedelta(seconds=LOOK_AT_MOST):
+                    log.warning("gave up looking for a one-time card made late: the card service hasn't answered in a day")
+                    self._forget(mark)
                 continue
+            known = {card.token for card in self._items.values()}
             shut = True
             for token in tokens:
                 if token in known:

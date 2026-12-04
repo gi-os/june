@@ -293,3 +293,86 @@ def test_a_purchase_whose_card_came_late_has_the_card_closed_by_the_cards_own_lo
     finally:
         client.portal.call(june.cards.stop)
     assert issuer.closed == ["tok_1"]
+
+
+def test_a_request_answered_while_an_earlier_note_is_being_looked_up_is_not_closed(tmp_path):
+    """The sweep began with a request still waiting for its answer. A slow look at an earlier note must not end with the card
+    of that request, answered meanwhile and recorded, closed as if it were one June never heard of."""
+    issuer = FakeIssuer(NUMBER)
+    cards = Cards(tmp_path, issuer)
+    find, make = issuer.find, issuer.create
+    looking, go, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def slow_find(mark, since):
+        looking.set()
+        await go.wait()  # the look at the first note takes a while
+        return await find(mark, since)
+
+    async def held(limit, memo):
+        made = await make(limit, memo)  # the service has made the card ...
+        await release.wait()  # ... and its answer is on its way
+        return made
+
+    async def scenario():
+        issuer.lose_answer = True
+        with pytest.raises(CardError):
+            await issue(cards)  # a stale note first: tok_1 exists and nobody knows it
+        issuer.create = held
+        waiting = asyncio.create_task(issue(cards, "6.75", "cafe.example"))  # a second request, in flight: tok_2
+        while "tok_2" not in issuer.cards:
+            await asyncio.sleep(0.01)
+        issuer.find = slow_find
+        sweeping = asyncio.create_task(cards.sweep())  # it starts with both notes, the second still waiting for its answer
+        await looking.wait()
+        release.set()  # the second answer comes while the first note is being looked up: its card is recorded
+        card, _ = await waiting
+        go.set()
+        await sweeping
+        return card
+
+    card = asyncio.run(scenario())
+    assert issuer.cards["tok_1"]["state"] == "CLOSED" and issuer.closed == ["tok_1"]  # the stale one
+    assert issuer.cards[card.token]["state"] == "PAUSED" and cards.all() == [card] and cards._pending == {}  # June's own, left alone
+
+
+def test_an_odd_mark_in_the_notes_never_matches_the_accounts_cards(tmp_path):
+    (tmp_path / "cards-pending.json").write_text(json.dumps({"": "2026-12-03T10:00:00+00:00", "#zz": "2026-12-03T10:00:00+00:00"}))
+    issuer = FakeIssuer(NUMBER)
+    issuer.cards["tok_mine"] = {"limit": Decimal("5"), "state": "PAUSED", "charges": [], "memo": "June: somewhere #00000000"}
+    cards = Cards(tmp_path, issuer)
+    assert cards._pending == {}  # neither is a mark
+    asyncio.run(cards.sweep())
+    assert issuer.cards["tok_mine"]["state"] == "PAUSED"
+    answers: list = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        answers.append(request)
+        return httpx2.Response(200, json={"data": [{"token": "c-1", "memo": "June: anything", "state": "OPEN"}], "total_pages": 1})
+
+    service = PrivacyIssuer(lambda: KEY, transport=httpx2.MockTransport(answer))
+    assert asyncio.run(service.find("", dt.datetime(2026, 12, 3, 10, 0, tzinfo=dt.UTC))) == [] and answers == []  # not even asked
+
+
+def test_a_note_whose_look_keeps_failing_ends_after_a_day(tmp_path, monkeypatch):
+    issuer = FakeIssuer(NUMBER)
+    cards = Cards(tmp_path, issuer)
+
+    async def go():
+        issuer.lose_answer = True
+        with pytest.raises(CardError):
+            await issue(cards)
+        down = issuer.find
+
+        async def broken(mark, since):
+            raise CardError("Test issuer didn't answer (ConnectError).")
+
+        issuer.find = broken
+        await cards.sweep()
+        kept = len(cards._pending)
+        real = cards_module.clock.now
+        monkeypatch.setattr(cards_module.clock, "now", lambda: real() + dt.timedelta(hours=25))
+        await cards.sweep()
+        return kept
+
+    assert asyncio.run(go()) == 1  # kept while it might still be looked for
+    assert cards._pending == {}
