@@ -405,7 +405,7 @@ class Jobs:
             revision=1, can_undo=kind == "job.create", status="waiting",
         )
         return self.state.proposals.add(
-            proposal, outcome="Done", action=action,
+            proposal, outcome="Done", action=action, read_outside=self.state.gate.tainted(turn),  # the gate's taint for that turn
             intent=intents.parts(
                 kind, jid, content, at_least="auth" if tier_auth else None,
                 trigger=who.trigger if who and who.trigger in ("schedule", "app") else None, source=who.source or None if who else None,

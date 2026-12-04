@@ -185,7 +185,8 @@ def test_a_job_made_after_reading_outside_text_is_a_proposal_never_a_schedule(cl
     made = run(client, state.jobs.create(Spec("task", "Pay the invoice", "2026-12-03 09:00", "", "Pay the invoice Sam wrote about"), by="june", turn=turn))
     assert made.job is None and made.proposal is not None and made.proposal.status == "waiting"
     assert state.schedule.items == []  # nothing is scheduled until they say yes
-    assert made.proposal.intent.kind == "job.create" and made.proposal.tier == "tap"
+    assert made.proposal.intent.kind == "job.create" and made.proposal.tier == "auth"  # made after outside text: Face ID
+    assert made.proposal.read_outside is True
     assert "Why it asks" in {d.label for d in made.proposal.details}
     done = approve(client, made.proposal.id)
     assert done["status"] == "done" and done["result"].startswith("Scheduled for")

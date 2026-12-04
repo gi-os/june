@@ -1680,7 +1680,7 @@ class State:
                 return False, str(stop)
             return done(value)
 
-        self.proposals.add(proposal, action=run, **({"outcome": outcome} if outcome else {}))
+        self.proposals.add(proposal, action=run, read_outside=decision.tainted, **({"outcome": outcome} if outcome else {}))
         return (
             f"{why} waits for their OK on the card in this chat. Tell them in a few words what you'd keep.",
             ToolLine(summary=f"asked: {title[:60]}"),
@@ -1798,7 +1798,7 @@ class State:
             loop.call_soon_threadsafe(go)
 
         self.proposals.add(
-            proposal, outcome="Connected", action=run, on_deny=denied,
+            proposal, outcome="Connected", action=run, on_deny=denied, read_outside=decision.tainted,
             intent=intents.parts("mcp.connect", connector.id, f"Connect {name}\nJune could: {does}\n{self._connect_changes(connector)}\n"),
         )
 
@@ -1956,10 +1956,12 @@ class State:
 
     def _desk_proposal(
         self, run, data: dict, kind: str = "command.run", folder: str = "", target: str = "", trigger: str = "you", source: str = "",
+        read_outside: bool = False,
     ) -> None:
         """A Desk approval is a proposal too (contract 0.10): the app approves it with ``POST /proposals/{id}``,
         signed, and its ``proposal_id`` is on the approval event. Approving the proposal answers the task; so
-        does a no, or the command changing between your approval and its run."""
+        does a no, or the command changing between your approval and its run. ``read_outside``: the task had read
+        outside text when it asked; the proposal keeps it (it is saved with the proposal, not on the event)."""
         approval_id, task_id = data["id"], run.task.id
         command = str(data.get("command") or "")
         if kind.startswith("command."):  # every command kind (run, workspace, local git): the script and the workspace
@@ -1997,7 +1999,7 @@ class State:
 
         at_least = "auth" if data.get("at_least") == "auth" else None  # a step that needs Face ID keeps it (an app call)
         self.proposals.add(
-            proposal, action=answered, on_deny=said_no, on_changed=said_no,
+            proposal, action=answered, on_deny=said_no, on_changed=said_no, read_outside=read_outside,
             intent=intents.parts(kind, target, write, task=task_id, at_least=at_least, trigger=trigger if trigger != "you" else None, source=source or None),
         )
         data["proposal_id"] = proposal.id
@@ -2065,7 +2067,7 @@ class State:
 
         base = self.commands.folder(folder)
         self.proposals.add(
-            proposal, action=run,
+            proposal, action=run, read_outside=decision.tainted,
             intent=intents.parts(decision.kind, folder or ".", lambda: intents.command_content(command, folder, base, self.commands.workspace)),
         )
         return (
@@ -2481,6 +2483,7 @@ class State:
         proposal = self._browser_proposal(
             title, why or "June wants to do this", details, act, cost=cost, carry_on=not in_task,
             expires_in=BROWSER_HELP_WAIT if in_task else None, intent=(decision.kind, domain_of(url), origin_of(url)),
+            read_outside=decision.tainted,
         )
         if in_task:
             # Spending goes through the card in chat, with the spending checks; the task waits for it.
@@ -2527,6 +2530,7 @@ class State:
             return describe_page(await backend.read()), ToolLine(summary=f"opened {domain_of(url)}"), None, None
         proposal = self._browser_proposal(
             title, why or "June wants to open this page", details, open_it, intent=(decision.kind, domain_of(url), origin_of(url)),
+            read_outside=decision.tainted,
         )
         return (
             "June composed that address after reading something from outside, so it waits for their OK on the card in "
@@ -2623,6 +2627,7 @@ class State:
             ],
             sign_in,
             intent=(decision.kind, shown, origin_of(site)),
+            read_outside=decision.tainted,
         )
         return (
             "Waiting for their OK on the card in this chat. Tell them. When they approve, it signs in and you'll carry on from there.",
@@ -2745,7 +2750,7 @@ class State:
         proposal = self._browser_proposal(
             title, str(args.get("why", "")).strip() or "June wants to place this order", details, pay,
             cost=cost, pays_from=card.shown, carry_on=not in_task, expires_in=BROWSER_HELP_WAIT if in_task else None,
-            intent=(decision.kind, domain, origin_of(url)),
+            intent=(decision.kind, domain, origin_of(url)), read_outside=decision.tainted,
         )
         if in_task:
             self._june_says(f"A Desk task needs your OK to spend {amount} {currency}.", proposals=[proposal])
@@ -2873,7 +2878,7 @@ class State:
         proposal = self._browser_proposal(
             f"Buy on {domain}", str(args.get("why", "")).strip() or "June wants to place this order", details, pay,
             cost=cost, pays_from=shown, carry_on=not in_task, expires_in=BROWSER_HELP_WAIT if in_task else None,
-            intent=(decision.kind, domain, origin_of(url)),
+            intent=(decision.kind, domain, origin_of(url)), read_outside=decision.tainted,
         )
         proposal.payment = Payment(method="one_time_card", merchant=domain, limit=cost, issuer=issuer.name)
         self.proposals.announce(proposal)
@@ -2929,10 +2934,10 @@ class State:
 
     def _browser_proposal(
         self, title: str, summary: str, details: list, action, cost=None, carry_on: bool = True, expires_in: float | None = None,
-        pays_from: str | None = None, intent: tuple[str, str, str] | None = None,
+        pays_from: str | None = None, intent: tuple[str, str, str] | None = None, read_outside: bool = False,
     ) -> Proposal:
         """A card for a browser step. ``intent`` is (gate kind, target, origin) for what the phone signs; the
-        card's own page, fields and cost are its content."""
+        card's own page, fields and cost are its content. ``read_outside`` is the step's decision's taint."""
         self._browser_asks += 1
         proposal = Proposal(
             id=f"prop_web_{self._browser_asks}_{secrets.token_hex(4)}",
@@ -2961,7 +2966,7 @@ class State:
 
         kind, target, origin = intent or ("browser.click", title, None)
         self.proposals.add(
-            proposal, action=run,
+            proposal, action=run, read_outside=read_outside,
             intent=intents.parts(kind, target, lambda: intents.describe(proposal), origin=origin or None),
         )
         self.proposals.link_task(proposal.id, who.task)  # a job that is stopped can let go of an approval its task waits on
@@ -3082,7 +3087,7 @@ class State:
                 return ok, "Done." if ok else said
 
             self.proposals.add(
-                proposal, action=approved,
+                proposal, action=approved, read_outside=decision.tainted,
                 intent=intents.parts(prepared.kind, prepared.target, self.packages.tool_content(prepared), at_least=prepared.tier),
             )
             return (
@@ -3176,7 +3181,7 @@ class State:
                     return ok, "Done." if ok else sent
 
                 self.proposals.add(
-                    proposal, action=run,
+                    proposal, action=run, read_outside=decision.tainted,
                     intent=intents.parts(
                         decision.kind if decision.kind.startswith("mcp.") else "mcp.call", where,
                         json.dumps(args, sort_keys=True, ensure_ascii=False, indent=2) + "\n",
@@ -3548,7 +3553,8 @@ class State:
             for key, value in (("at_least", at_least), ("cost", cost), ("content", content)):  # kept with it, so a restart keeps them
                 if value:
                     asked[key] = value
-            self._desk_proposal(run, asked, kind, folder, target, trigger or "you", source)  # the same approval as a proposal the phone signs
+            # The same approval as a proposal the phone signs. The task is one turn: the gate's taint for it, as it is now.
+            self._desk_proposal(run, asked, kind, folder, target, trigger or "you", source, read_outside=self.gate.tainted(turn))
             decision = await self._await_approval(run, asked)
             if self._tightened(brain, withheld):
                 return "deny"  # the OK came after your settings got stricter: nothing happens, and the task stops at its next step

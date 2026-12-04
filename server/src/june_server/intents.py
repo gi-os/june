@@ -156,10 +156,11 @@ def verify(key: str, signature: str, message: bytes) -> bool:
 # --- tiers and grants -----------------------------------------------------------------------------
 
 
-def tier_for(kind: str, amount: str | None = None, at_least: str | None = None) -> str:
-    """Which key must sign: ``auth`` for the kinds in AUTH, every command kind (``command.*``) and anything that
-    spends; ``tap`` otherwise. ``at_least`` can raise it to ``auth``, never lower it."""
-    if kind in AUTH or kind.startswith("command.") or amount or at_least == "auth":
+def tier_for(kind: str, amount: str | None = None, at_least: str | None = None, read_outside: bool = False) -> str:
+    """Which key must sign: ``auth`` for the kinds in AUTH, every command kind (``command.*``), anything that
+    spends, and anything raised after the task read outside text (``read_outside``), so the owner looks with Face ID
+    whatever the app does; ``tap`` otherwise. ``at_least`` can raise it to ``auth``, never lower it."""
+    if kind in AUTH or kind.startswith("command.") or amount or at_least == "auth" or read_outside:
         return "auth"
     return "tap"
 
@@ -278,7 +279,7 @@ def from_proposal(proposal: Proposal) -> Parts:
 def make(proposal: Proposal, made: Parts, content: str) -> Intent:
     """A new intent for this revision of ``proposal``, with a new nonce."""
     amount = proposal.cost.amount if proposal.cost else None
-    tier = tier_for(made.kind, amount, made.at_least)
+    tier = tier_for(made.kind, amount, made.at_least, read_outside=bool(proposal.read_outside))
     return Intent(
         v=VERSION,
         proposal_id=proposal.id,

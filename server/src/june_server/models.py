@@ -196,6 +196,8 @@ class Proposal(Model):
     tier: Tier | None = None
     intent: Intent | None = None
     grant_options: list[Grant] | None = None
+    # Contract 0.10: June raised it after the task read outside text (the gate's taint). Only ever true; left out otherwise.
+    read_outside: bool | None = None
     approved_by: ApprovedBy | None = None
     payment: Payment | None = None  # contract 0.11: a purchase with a one-time card says what pays and what was charged
 

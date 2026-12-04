@@ -216,12 +216,16 @@ class Proposals:
         intent: Parts | None = None,
         on_deny: Callable[[], None] | None = None,
         on_changed: Callable[[], None] | None = None,
+        read_outside: bool = False,
     ) -> Proposal:
         """Keep a proposal. ``resume`` is a small JSON dict naming what could rebuild the action after a restart (saved, not used yet).
 
         ``intent`` says what the action is, for the intent the phone signs (``intents.parts``). Without it the
         proposal's own title, details and cost are its content. ``on_deny`` runs when the owner says no; ``on_changed`` when
-        the approved action can't run because what it would do changed."""
+        the approved action can't run because what it would do changed. ``read_outside`` is the gate's taint for the turn
+        that raised it (``Decision.tainted``): the proposal says so, and its tier is ``auth`` (``intents.tier_for``)."""
+        if read_outside:
+            proposal.read_outside = True
         # Nothing waits for ever: a day at most, an hour if it spends money.
         latest = clock.now() + (LIFETIME_WITH_COST if proposal.cost else LIFETIME)
         if proposal.expires_at is None or proposal.expires_at > latest:
