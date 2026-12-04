@@ -57,6 +57,17 @@ async function whoAmI() {
   return me;
 }
 
+// The phone may have let this browser in (or taken it out) since the page opened: look at its own record again.
+// A problem looking leaves what is shown as it is.
+async function refreshMe() {
+  try {
+    await whoAmI();
+  } catch {
+    // keep what is shown
+  }
+  showBanner();
+}
+
 function signedOut() {
   me = null;
   top.hidden = true;
@@ -434,6 +445,7 @@ function message(item) {
 // --- approvals ---
 
 async function approvals() {
+  await refreshMe(); // so Approve is usable as soon as the phone has let this browser in, without a visit to Devices
   let list;
   try {
     list = await get("proposals?status=waiting");
@@ -620,6 +632,15 @@ document.getElementById("sign-out").addEventListener("click", (event) => busy(ev
 
 window.addEventListener("hashchange", () => {
   if (me) route();
+});
+
+// Back in this tab after a while (maybe after letting this browser in on the phone): look again, and if what it can do
+// changed while Approvals is open, show it.
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState !== "visible" || !me) return;
+  const could = Boolean(me.can_approve);
+  await refreshMe();
+  if (me && Boolean(me.can_approve) !== could && location.hash.startsWith("#approvals")) route();
 });
 
 start();

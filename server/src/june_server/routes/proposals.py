@@ -106,7 +106,7 @@ def grant_maker(state: State, task_id: str | None = None):
         cap = Money(amount=approval.grant_cap, currency=intent.currency or "USD") if approval.grant_cap else None
         grants.add(
             kind=intent.kind, target=intent.target, mode=approval.grant, cap=cap, until=until, task_id=task_id, trigger=intent.trigger or "you", source=intent.source,
-            approved_by=proposal.approved_by, proposal_id=proposal.id,
+            approved_by=proposal.approved_by, proposal_id=proposal.id, made_by="device",
         )
 
     return make

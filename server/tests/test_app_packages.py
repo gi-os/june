@@ -115,7 +115,7 @@ def test_removing_takes_its_keys_and_grants_and_can_be_undone_for_a_week(tmp_pat
         install_id = await rig.install(write_app(tmp_path / "library"))
         account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
         rig.packages.put_key(install_id, account, REAL_TOKEN)
-        rig.grants.add(kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until", until=(dt.datetime.now(dt.UTC) + dt.timedelta(days=5)).isoformat(),
+        rig.grants.add(made_by="terminal", kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until", until=(dt.datetime.now(dt.UTC) + dt.timedelta(days=5)).isoformat(),
                        trigger="you", approved_by="test")
         done = await rig.packages.remove(install_id)
         return install_id, account, done
