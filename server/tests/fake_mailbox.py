@@ -24,15 +24,15 @@ class FakeMailbox:
     def accounts(self) -> list[str]:
         return [self.account]
 
-    def file_draft(self, draft_id, to, subject, text, *, account=None, replace=None) -> Copy:
+    def file_draft(self, draft_id, to, subject, text, *, account=None, replace=None, reply=None) -> Copy:
         if self.down:
             raise MailError(self.down)
         if replace is not None:
             self.inside.pop(replace.message_id, None)
         self._count += 1
         copy = Copy(account or self.account, self.folder, "<" + f"{draft_id}.{self._count}" + "@draft.june" + ".invalid>", fingerprint(text))
-        self.filed.append({"draft": draft_id, "to": list(to), "subject": subject, "text": text, "replaced": replace.message_id if replace else None})
-        self.inside[copy.message_id] = {"to": list(to), "subject": subject, "text": text}
+        self.filed.append({"draft": draft_id, "to": list(to), "subject": subject, "text": text, "replaced": replace.message_id if replace else None, **({"reply": reply} if reply else {})})
+        self.inside[copy.message_id] = {"to": list(to), "subject": subject, "text": text, **({"reply": reply} if reply else {})}
         return copy
 
     def remove_copy(self, copy: Copy) -> str:

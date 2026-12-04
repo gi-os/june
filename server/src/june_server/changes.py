@@ -17,7 +17,6 @@ from . import clock
 from .activity import ActivityLog, Undo
 from .commands import MOST_FILE
 from .errors import ApiError
-from .proposals import draft_card
 from .push import DESK_PROPOSAL
 from .memory.store import WikiError
 
@@ -302,9 +301,9 @@ class Changes:
                 await self.state.save_to_mail(draft.id, owner=True)
             except ApiError:
                 restored = self.state.drafts.revise(draft.id, newer)
-                self.state.today.put(draft_card(restored))
+                self.state.today.put(self.state.drafts.card(restored))
                 raise
-        self.state.today.put(draft_card(restored))  # the card copies the words: put the restored ones on Today
+        self.state.today.put(self.state.drafts.card(restored))  # the card copies the words: put the restored ones on Today
 
     def _copy_is_there(self, args: dict) -> bool:
         """Whether the copy this entry is about is the one in the Drafts folder now: not after a later save replaced it

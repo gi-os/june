@@ -9,7 +9,7 @@ struct PinnedView: View {
     @State private var loaded = false
 
     var body: some View {
-        Form {
+        SheetForm {
             editor(.profile, title: "Profile", text: $profile,
                    footer: "Who you are, the people and places that matter, how your weeks go. June reads this every time.")
             editor(.instructions, title: "Instructions", text: $instructions,

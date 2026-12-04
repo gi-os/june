@@ -13,7 +13,7 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var store = store
         NavigationStack {
-            Form {
+            SheetForm {
                 if let link = store.pairingLink {
                     Section {
                         LabeledContent("Server", value: link.serverName)
@@ -160,7 +160,7 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                     .disabled(privacy.privacy == nil)
                     ForEach(Privacy.categories, id: \.self) { category in
-                        Toggle("Never send \(category.capitalized)", isOn: Binding(
+                        Toggle("Never send \(category.lowercased())", isOn: Binding(
                             get: { privacy.privacy?.neverSend.contains(category) ?? false },
                             set: { on in Task { await privacy.setNeverSend(category, on) } }))
                             .tint(.clay)
