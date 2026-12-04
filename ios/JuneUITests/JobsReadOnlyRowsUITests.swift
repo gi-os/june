@@ -9,7 +9,11 @@ final class JobsReadOnlyRowsUITests: XCTestCase {
 
     private func openJob(_ app: XCUIApplication, _ id: String) {
         let row = app.descendants(matching: .any)["job-\(id)"].firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 15), "No row for \(id)")
+        _ = row.waitForExistence(timeout: 10)
+        // The list builds its rows as they scroll in, and the sheet may be half height.
+        var swipes = 0
+        while !(row.exists && row.isHittable) && swipes < 6 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(row.exists, "No row for \(id)")
         row.tap()
     }
 
@@ -47,6 +51,7 @@ final class JobsReadOnlyRowsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["openJobApp"].exists, "No way to the app's page")
         for id in ["pauseJob", "runJob", "deleteJob"] { XCTAssertFalse(app.buttons[id].exists, "\(id) on an app row") }
         app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Jobs"].waitForExistence(timeout: 10), "Did not go back to Jobs")
         openJob(app, "job_nightly")
         XCTAssertTrue(app.descendants(matching: .any)["jobReadOnlyNote"].firstMatch.waitForExistence(timeout: 10), "No note on the nightly row")
         for id in ["pauseJob", "runJob", "deleteJob", "openJobApp"] { XCTAssertFalse(app.buttons[id].exists, "\(id) on the nightly row") }
