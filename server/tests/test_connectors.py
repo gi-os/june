@@ -21,7 +21,7 @@ import contract
 from conftest import PAIR_CODE
 from fake_anthropic import fake_claude, tool_call  # noqa: F401 (fixture)
 from fake_oauth_mcp import INJECTION, Running, query_of
-from helpers import fails, live, ok, until
+from helpers import approve_waiting, fails, live, ok, set_privacy, until
 from june_server import clock, connector_catalog
 from june_server.app import create_app
 from june_server.config import (
@@ -775,7 +775,12 @@ def test_a_suggestion_sends_nothing_to_any_service(june, acme, fake_model):
 
 
 def keep_home(client, *ids):
-    return client.patch("/v1/settings/privacy", json={"never_send": list(ids)})
+    """Set what is kept home, as the owner does on the phone: a source taken out waits for the key, and is approved."""
+    answer = client.patch("/v1/settings/privacy", json={"never_send": list(ids)})
+    if answer.status_code == 200 and answer.json().get("proposal"):
+        approve_waiting(client, answer.json()["proposal"])
+        return client.get("/v1/settings/privacy")
+    return answer
 
 
 def claude_server(real_settings, acme, **changes):
@@ -924,7 +929,7 @@ def test_a_message_that_names_a_connector_kept_home_stays_home_on_auto(june):
 
 def test_the_cloud_off_means_no_cloud_agent_sees_a_connector(june, acme, fake_claude):
     sign_in(june, acme)
-    assert june.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200
+    set_privacy(june, {"cloud": "never"})
     fails(june.post("/v1/chat/messages", json={"text": "find my garden page", "agent": "claude"}), 409, "conflict")
     assert fake_claude.calls == [] and acme.calls == []
 

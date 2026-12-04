@@ -54,7 +54,7 @@ import sys
 import threading
 import time
 from collections import defaultdict, deque
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from fnmatch import fnmatchcase
@@ -575,7 +575,7 @@ class Sentinel:
             except (OSError, ValueError):
                 raw = {}
             raw = raw if isinstance(raw, dict) else {}
-            self._mark = (seen, {key: str(raw.get(key) or "") for key in ("since", "by", "reason")})
+            self._mark = (seen, {key: str(raw.get(key) or "") for key in ("since", "by", "reason", "kind")})
         return self._mark[1]
 
     @property
@@ -1553,6 +1553,30 @@ class Sentinel:
             why = self.log_problem()
             return f"June can't write her log ({why})" if why else ""
 
+    def read_back(self, before: int | None = None) -> Iterator[dict[str, Any]]:
+        """The lines of the log, newest first, those with a ``seq`` below ``before``. Reads the file backwards in blocks, so
+        a long log is not read whole. A line that isn't one of ours is passed over. Changes nothing. Nothing when there is no
+        log yet; ``OSError`` when it can't be read."""
+        try:
+            handle = open(self.audit_path, "rb")
+        except FileNotFoundError:
+            return
+        with handle:
+            position, carried = handle.seek(0, os.SEEK_END), b""
+            while position > 0:
+                step = min(65536, position)
+                position -= step
+                handle.seek(position)
+                lines = (handle.read(step) + carried).split(b"\n")  # the older block, then the start of the line it ends in
+                carried = lines[0] if position > 0 else b""  # this block's first line may be cut: it goes with the next, older one
+                for raw in reversed(lines[1:] if position > 0 else lines):
+                    try:
+                        entry = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(entry, dict) and isinstance(entry.get("seq"), int) and (before is None or entry["seq"] < before):
+                        yield entry
+
     def summary(self) -> dict[str, Any]:
         """For a status screen: paused or not, today's spending, and the log's last line."""
         with self._lock:
@@ -1563,6 +1587,8 @@ class Sentinel:
                 "paused": paused is not None,
                 "paused_since": (paused or {}).get("since") or None,
                 "paused_reason": (paused or {}).get("reason") or None,
+                "paused_by": (paused or {}).get("by") or None,
+                "paused_kind": (paused or {}).get("kind") or None,  # terminal, gate or device: its own word, not a name anyone types
                 "profile": self._policy.profile,
                 "spent_today": str(self.spent_today()),
                 "daily_spending_cap": str(cap) if cap is not None else None,

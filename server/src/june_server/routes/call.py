@@ -96,23 +96,23 @@ async def call(socket: WebSocket) -> None:
                 spoken.append(piece)
                 await send({"type": "words", "turn": turn, "text": piece})
                 timing.setdefault("first words sent", _now())
-            said = chat_tidy("".join(spoken))
+            said = state.call_checked(chat_tidy("".join(spoken)), timing)
             await send({"type": "said", "turn": turn, "text": said, "interrupted": False})
-            if state.real and (kept := state.keep_call_answer(said)):
+            if state.real and (kept := state.keep_call_answer(said, timing)):
                 history.append(kept)
         except asyncio.CancelledError:
             timing["stopped"] = True
-            said = "".join(spoken).strip()
+            said = state.call_checked("".join(spoken).strip(), timing)
             await send({"type": "said", "turn": turn, "text": said, "interrupted": True})
-            if state.real and said and (kept := state.keep_call_answer(said + "…")):
+            if state.real and said and (kept := state.keep_call_answer(said + "…", timing)):
                 history.append(kept)
             raise
         except ModelError as problem:
-            said = "".join(spoken).strip()
+            said = state.call_checked("".join(spoken).strip(), timing)
             if said:
                 await send({"type": "said", "turn": turn, "text": said, "interrupted": True})
                 if state.real:
-                    state.keep_call_answer(said + "…")  # what the phone already spoke stays in the history
+                    state.keep_call_answer(said + "…", timing)  # what the phone already spoke stays in the history
             await send({"type": "error", "code": "unavailable", "message": state.model_down(state.fast_brain, problem)})
         finally:
             timing["said"] = _now()
@@ -162,7 +162,7 @@ async def call(socket: WebSocket) -> None:
                 await stop()  # a new say stops the answer in flight
                 if state.real:
                     # Kept at once, whatever happens to the answer; the model gets it as the question.
-                    state.add_your_message(text)
+                    state.add_your_message(text, style=False)  # speech turned into text is not how they write
                     history.append(state.messages[-1])
                     trim(history)
                 current["answer"] = asyncio.create_task(answer(str(control.get("id") or f"t{turns}"), text, heard))
