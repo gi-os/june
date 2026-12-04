@@ -601,6 +601,8 @@ class AutonomyService:
         for key, value in changes.items():
             shown = SHOWN_AS.get(value) if key.startswith("group:") else ("on" if value is True else "off" if value is False else "none" if value is None else plain(value))
             self.sentinel.admin("autonomy", key.removeprefix("group:"), f"{how}: {shown}", by=by)
+        if money or "signed_only" in changes:
+            self.sentinel.changed()  # the gate shows the caps and signed only: its watchers look again
         if unsaved is not None:
             raise unsaved
 
