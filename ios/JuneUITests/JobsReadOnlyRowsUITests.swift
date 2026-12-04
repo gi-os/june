@@ -13,15 +13,29 @@ final class JobsReadOnlyRowsUITests: XCTestCase {
         row.tap()
     }
 
+    /// Settings > Jobs. Settings is a long list that builds its rows as they scroll in.
     @MainActor
     private func launchJobs() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneWelcomed", "YES",
-                               "-JuneTab", "today", "-JuneNoGate", "YES", "-JuneOpenLink", "june://settings"]
+                               "-JuneTab", "today", "-JuneNoGate", "YES"]
         app.launch()
+        let gear = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(gear.waitForExistence(timeout: 15), "No Settings button on Today")
+        gear.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15), "Settings did not open")
         let jobs = app.descendants(matching: .any)["openJobs"].firstMatch
-        XCTAssertTrue(jobs.waitForExistence(timeout: 15), "No Jobs in Settings")
+        // The sheet opens half height: pull it up so more rows are on screen.
+        let grabber = app.buttons["Sheet Grabber"].firstMatch
+        if !jobs.isHittable, grabber.exists {
+            grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
+        }
+        var swipes = 0
+        while !jobs.isHittable && swipes < 10 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(jobs.waitForExistence(timeout: 5), "No Jobs in Settings")
         jobs.tap()
+        XCTAssertTrue(app.navigationBars["Jobs"].waitForExistence(timeout: 10), "Jobs didn't open")
         return app
     }
 
