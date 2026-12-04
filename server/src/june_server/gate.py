@@ -40,8 +40,10 @@ turn started with.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import dataclasses
+import functools
 import shlex
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -165,6 +167,18 @@ class Hand:
         self.turn: dict | None = None  # the turn it belongs to, set by ``Gate.act`` (a command in the workroom needs it)
 
 
+def marking(hand: Hand, before: Callable[[], None]) -> Hand:
+    """The same hand, saying ``before`` right before it does its step. Whatever stops it earlier (the gate's last look, a
+    refusal) never reaches ``before``: nothing had moved."""
+    go = hand._go
+
+    async def marked() -> Any:
+        before()
+        return await go()
+
+    return Hand(hand.what, marked, hand._outcome)
+
+
 def _sync(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[], Awaitable[Any]]:
     async def go() -> Any:
         return function(*args, **kwargs)
@@ -239,7 +253,21 @@ def command(commands: _commands.Commands, line: str, *, shell: bool, folder: str
     async def go() -> tuple[int, str]:
         if commands.where(line, shell=shell) == "room":
             return await commands.run_in_room(line, folder=folder, turn=hand.turn)
-        return await asyncio.to_thread(commands.run, line, shell=shell, folder=folder)
+        stop = _commands.StopHandle()
+        token = _commands.CURRENT_STOP.set(stop)  # the worker thread takes this context with it
+        try:
+            work = asyncio.ensure_future(asyncio.to_thread(commands.run, line, shell=shell, folder=folder))
+        finally:
+            _commands.CURRENT_STOP.reset(token)
+        try:
+            return await asyncio.shield(work)  # the thread is not the caller's to drop: it ends only when the command has
+        except asyncio.CancelledError:
+            # The task was stopped. The command is ended (its group, after a short grace time, then killed) and waited for, so
+            # nothing it started runs on after the task is gone. Only then does the cancellation go on, and the gate records it.
+            await asyncio.to_thread(stop.stop)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(asyncio.shield(work), _commands.GRACE_SECONDS + 10)
+            raise
 
     hand = Hand("command", go, lambda result: f"exit {result[0]}")
     return hand
@@ -346,13 +374,15 @@ def fill_one_time_card(backend, vault, stand_in: str, origin: str, may=None) -> 
     return Hand("fill the card", go, str)
 
 
-def open_card_and_press(cards, card_id: str, backend, pin: str) -> Hand:
+def open_card_and_press(cards, card_id: str, backend, pin: str, opened: Callable[[], None] | None = None) -> Hand:
     """A one-time card is opened for its charge only now, when the gate has already held the cost (``Gate.do`` runs
-    the caps first), and the order button is pressed. Until this moment nothing can charge it. Returns whether it was
-    pressed."""
+    the caps first), and the order button is pressed. Until this moment nothing can charge it. ``opened`` is said once the
+    card is open, right before the press: from there a failure may have paid. Returns whether it was pressed."""
 
     async def go() -> bool:
         await cards.open(card_id)
+        if opened is not None:
+            opened()
         return await backend.click_marked(pin)
 
     return Hand("press the order button", go, lambda done: "ok" if done else "page changed")
@@ -435,9 +465,10 @@ def sign_in(work) -> Hand:
     return Hand("sign in to a service", work)
 
 
-def connect(connector) -> Hand:
-    """Say yes to a service June signed in to (``connectors.Connector.approve``): after this its tools are hers to use."""
-    return Hand("connect a service", connector.approve)
+def connect(connector, about: str | None = None) -> Hand:
+    """Say yes to a service June signed in to (``connectors.Connector.approve``): after this its tools are hers to use.
+    ``about`` names the sign-in the OK is for, for a connector that checks it (Outlook): any other is left alone."""
+    return Hand("connect a service", connector.approve if about is None else functools.partial(connector.approve, about))
 
 
 def mcp_call(hub, server: str, tool: str, arguments: dict, session: int | None = None, account: str | None = None) -> Hand:

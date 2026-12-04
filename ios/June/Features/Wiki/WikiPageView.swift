@@ -70,10 +70,10 @@ struct WikiPageView: View {
             }
         }
         .imageViewer($viewing)
-        .alert("Could not save.", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+        .alert("Could not save", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
-            if let notice { Text(notice) }
+            if let notice { Text(ErrorText.askingToTryAgain(notice)) }
         }
     }
 
@@ -436,6 +436,10 @@ private extension View {
 /// Chips that wrap onto new lines.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
+    /// An item wider than the row is asked to fit it (its label wraps), where it would otherwise keep its own width and
+    /// make the layout wider than its row. Left off, items keep their own width; Today's cards turn it on at the
+    /// largest text sizes, where one long label would push the whole page wider than the screen.
+    var fitsWideItems = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         arrange(width: proposal.width ?? .infinity, subviews: subviews).size
@@ -445,25 +449,32 @@ struct FlowLayout: Layout {
         let result = arrange(width: bounds.width, subviews: subviews)
         for (index, origin) in result.origins.enumerated() {
             subviews[index].place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
-                                  proposal: .unspecified)
+                                  proposal: result.proposals[index])
         }
     }
 
-    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, origins: [CGPoint]) {
+    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, origins: [CGPoint], proposals: [ProposedViewSize]) {
         var origins: [CGPoint] = []
+        var proposals: [ProposedViewSize] = []
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, maxX: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+            var proposal = ProposedViewSize.unspecified
+            var size = view.sizeThatFits(proposal)
+            if fitsWideItems, size.width > width {
+                proposal = ProposedViewSize(width: width, height: nil)
+                size = view.sizeThatFits(proposal)
+            }
             if x > 0, x + size.width > width {
                 x = 0
                 y += rowHeight + spacing
                 rowHeight = 0
             }
             origins.append(CGPoint(x: x, y: y))
+            proposals.append(proposal)
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
             maxX = max(maxX, x - spacing)
         }
-        return (CGSize(width: maxX, height: y + rowHeight), origins)
+        return (CGSize(width: maxX, height: y + rowHeight), origins, proposals)
     }
 }

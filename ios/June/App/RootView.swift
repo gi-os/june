@@ -5,6 +5,20 @@ struct RootView: View {
     @Environment(SetupStore.self) private var setupStore
     @Environment(NotificationsStore.self) private var notifications
     @Environment(ThreadsStore.self) private var threads
+    // The rest of the stores, only to hand them to a sheet (see `withStores`).
+    @Environment(ActionsStore.self) private var actionsStore
+    @Environment(LiveCardsStore.self) private var liveCardsStore
+    @Environment(PrivacyStore.self) private var privacyStore
+    @Environment(MeetingsStore.self) private var meetingsStore
+    @Environment(MoneyStore.self) private var moneyStore
+    @Environment(AppsStore.self) private var appsStore
+    @Environment(DeskStore.self) private var deskStore
+    @Environment(ActivityStore.self) private var activityStore
+    @Environment(JobsStore.self) private var jobsStore
+    @Environment(PinnedStore.self) private var pinnedStore
+    @Environment(PlacesStore.self) private var placesStore
+    @Environment(GateStore.self) private var gateStore
+    @Environment(RemindersStore.self) private var remindersStore
 
     /// Presents setup when the server wants it (or `-JuneSetup YES`) and the person hasn't closed it.
     private var setupBinding: Binding<Bool> {
@@ -15,7 +29,7 @@ struct RootView: View {
     /// One sheet at a time. Welcome, Setup, Settings and meetings can present on any layout.
     /// Other details are sheets on the phone and show on the spread in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
-        case welcome, firstRun, setup, settings, activity, notificationSettings
+        case welcome, firstRun, setup, settings, activity, notificationSettings, gate(GateRoute)
         case proposal(String), draft(DraftRoute), money, browser, reminders, apps(AppsRoute), wiki(WikiRoute), meeting(String)
 
         var id: String {
@@ -26,6 +40,7 @@ struct RootView: View {
             case .settings: "settings"
             case .activity: "activity"
             case .notificationSettings: "notificationSettings"
+            case .gate(let route): "gate:\(route)"
             case .proposal(let id): "proposal:\(id)"
             case .draft(let route): "draft:\(route.id)"
             case .money: "money"
@@ -45,6 +60,7 @@ struct RootView: View {
         if store.showSettings { return .settings }
         if store.activityRoute { return .activity }
         if store.notificationSettingsRoute { return .notificationSettings }
+        if let route = store.gateRoute { return .gate(route) }
         if let id = store.meetingRoute { return .meeting(id) }
         if wide { return nil }
         if let id = store.proposalRoute { return .proposal(id) }
@@ -75,6 +91,7 @@ struct RootView: View {
         case .settings: store.showSettings = false
         case .activity: store.activityRoute = false
         case .notificationSettings: store.notificationSettingsRoute = false
+        case .gate: store.gateRoute = nil
         case .proposal: store.proposalRoute = nil
         case .draft: store.draftRoute = nil
         case .money: store.moneyRoute = false
@@ -95,6 +112,7 @@ struct RootView: View {
         case .settings: SettingsView()
         case .activity: ActivitySheet()
         case .notificationSettings: NotificationSettingsSheet()
+        case .gate(let route): GateRouteSheet(route: route)
         case .proposal(let id): ProposalSheet(proposalID: id)
         case .draft(let route): DraftSheet(draftID: route.id, fallbackText: route.text)
         case .money: MoneyView()
@@ -106,6 +124,18 @@ struct RootView: View {
         }
     }
 
+    /// Hands a sheet its stores itself. A sheet is built while the window is still laying out, and what it carries over from this
+    /// view can then be missing them: the Mac build quit with "No Observable object of type AppStore found" as Settings and
+    /// What June Did opened. A view inside the sheet looks them up in the sheet's own tree, where they are always set.
+    private func withStores<Content: View>(_ content: Content) -> some View {
+        content
+            .environment(store).environment(setupStore).environment(actionsStore).environment(liveCardsStore)
+            .environment(privacyStore).environment(meetingsStore).environment(moneyStore).environment(appsStore)
+            .environment(deskStore).environment(notifications).environment(activityStore)
+            .environment(jobsStore).environment(pinnedStore).environment(placesStore).environment(threads)
+            .environment(gateStore).environment(remindersStore)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let wide = SpreadLayout.isWide(width: geo.size.width)
@@ -115,26 +145,28 @@ struct RootView: View {
                 .onChange(of: wide) { _, now in store.isWide = now }
                 .sheet(item: Binding(get: { activeSheet(wide: wide) },
                                      set: { if $0 == nil { dismissSheet(wide: wide) } })) { sheet in
-                    sheetContent(sheet).consentSheet(wide: sheetsWide).sized(sheetsWide)
+                    withStores(sheetContent(sheet).consentSheet(wide: sheetsWide).sized(sheetsWide))
                 }
                 // Only while no other sheet is up; every sheet above carries its own, so a cloud question
                 // is always reachable.
                 .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil && threads.open == nil)
                 // A side thread, from Chat or from a card.
-                .sheet(item: Bindable(threads).open) { ThreadView(thread: $0) }
+                .sheet(item: Bindable(threads).open) { withStores(ThreadView(thread: $0)) }
                 .environment(\.juneWide, wide)
                 // For sheets that open at half height: they need to know when the window is too short for that.
                 .environment(\.windowHeight, geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
         }
         .background(Color.paper.ignoresSafeArea())
-        .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {
+        .alert("Open this on iPad or Mac", isPresented: Bindable(store).showDeskNotice) {
             Button("OK", role: .cancel) {}
+        } message: {
+            Text("Tasks open in the Desk, which is on iPad and Mac.")
         }
         // A Today card's Connect that did not end connected.
         .alert("Could not connect", isPresented: Binding(get: { setupStore.linkFailure != nil },
                                                          set: { if !$0 { setupStore.linkFailure = nil } }),
                presenting: setupStore.linkFailure) { failure in
-            Button("Try Again") { Task { await setupStore.connectLink(failure.id) } }
+            Button("Try again") { Task { await setupStore.connectLink(failure.id) } }
             Button("Cancel", role: .cancel) {}
         } message: { failure in
             Text(failure.message)
@@ -144,14 +176,14 @@ struct RootView: View {
                                                            set: { if !$0 { setupStore.waitingLink = nil } }),
                presenting: setupStore.waitingLink) { waiting in
             Button("OK", role: .cancel) {}
-            Button("Sign In Again") { Task { await setupStore.connectLink(waiting.id, signInAgain: true) } }
+            Button("Sign in again") { Task { await setupStore.connectLink(waiting.id, signInAgain: true) } }
         } message: { waiting in
             Text("\(waiting.name) is signed in. Answer its OK on Today, or sign in again to replace it.")
         }
         // After pairing, once the person is back on the main screen: one line on why, then the system's question.
         .alert("Turn on notifications?", isPresented: notificationOffer) {
-            Button("Turn On") { Task { await notifications.requestPermission() } }
-            Button("Not Now", role: .cancel) {}
+            Button("Turn on") { Task { await notifications.requestPermission() } }
+            Button("Not now", role: .cancel) {}
         } message: {
             Text("June can tell you when something needs you.")
         }

@@ -217,6 +217,8 @@ def _gate(state, where: str = "local") -> list[str]:
         return ["- couldn't read the gate's state right now"]
     if status.get("policy_problem"):
         return ["- stopped: June's policy file can't be read, so she does nothing, reading included, until it is fixed"]
+    if status.get("log_problem"):
+        return ["- stopped: June can't write her log, so she does nothing but read until it is fixed"]
     if status.get("paused"):
         # The owner's own words for the pause can say anything (where they are): only the model at home reads them.
         why = f" ({status['paused_reason']})" if where == "local" and status.get("paused_reason") else ""

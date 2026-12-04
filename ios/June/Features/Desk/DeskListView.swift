@@ -53,7 +53,7 @@ struct DeskListView: View {
     private var empty: some View {
         VStack(spacing: 8) {
             Spacer()
-            Text(desk.isLoading ? "Loading" : (desk.errorMessage ?? "No tasks yet."))
+            Text(desk.isLoading ? "Loading" : (desk.errorMessage ?? "No tasks yet. Tap the plus button to give June one."))
                 .font(.subheadline).foregroundStyle(Color.ink2)
             Spacer()
         }
@@ -93,7 +93,7 @@ extension DeskTask.Status {
     var label: String {
         switch self {
         case .working: "Working"
-        case .needsYou: "Needs you"
+        case .needsYou: "Needs your OK"
         case .done: "Done"
         case .failed: "Failed"
         }
@@ -133,13 +133,13 @@ struct NewTaskSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            SheetForm {
                 Section {
                     TextField("Title", text: $title)
                         .frame(minHeight: 44)
                     Picker("Agent", selection: $agentId) {
                         ForEach(ready) { agent in
-                            Text("\(agent.name) · \(agent.where == .cloud ? "Cloud" : "On your Mac")").tag(agent.id)
+                            Text("\(agent.name) · \(agent.where == .cloud ? "Cloud" : "At home")").tag(agent.id)
                         }
                     }
                     .frame(minHeight: 44)

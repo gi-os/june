@@ -52,6 +52,11 @@ ACCOUNT_ID = re.compile(r"[a-z0-9]{1,12}")
 MOST_ACCOUNTS = 5  # besides the first
 STATE_LIFETIME = 600.0  # seconds a sign-in's state is good for, when it comes back to the app link
 SHARED_CLIENT_ID = "https://raw.githubusercontent.com/gi-os/june/main/docs/oauth/client.json"  # the project's shared client ID metadata document
+# Whether that address serves the document with a JSON content type, as a service that checks it needs. GitHub's raw address
+# answers ``text/plain`` and that can't be changed there, so a service that checks would refuse every sign-in that names it:
+# while this is false the shared document is not used and June registers, as in 0.9. Move the file to an address that serves
+# JSON (GitHub Pages for ``docs/``, say), change ``SHARED_CLIENT_ID`` and the file's own ``client_id`` to it, and set this true.
+SHARED_CLIENT_SERVED_AS_JSON = False
 SHARED_REDIRECT = "june://oauth/callback"  # where a sign-in with it comes back to: the app, which hands it to POST /oauth/callback
 
 # --- which tools change something --------------------------------------------------------
@@ -264,6 +269,8 @@ class Connector(McpSignIn):
         return self.mode == "ask" and not self.allow_changes and bool(self.settings.write_scopes.strip()) and self.tokens is not None and self.tokens.signed_in()
 
     def account_status(self) -> str:
+        if self.wider and self.status == "error":
+            return "needs_sign_in"
         if self.status == "on":
             return "needs_sign_in" if self.needs_write_sign_in() else "on"
         return {"connecting": "connecting", "error": "error"}.get(self.status, "needs_sign_in")
@@ -302,8 +309,21 @@ class Connector(McpSignIn):
     async def _asked_to_sign_in(self, _url: str) -> None:
         """The service wants you to sign in again, and nobody is there to: say so in Setup and stop using it."""
         self.expired = True
-        self.status, self.detail = "error", "Sign in again"
+        if not self.wider:  # a refresh granting more than was asked for has said why already
+            self.status, self.detail = "error", "Sign in again"
         raise RuntimeError("signed out")
+
+    def wider_key(self, extra: list[str], refresh: bool) -> None:
+        """A changed sign-in (issue 610), as Outlook treats other scopes than it asked for. At a sign-in the key is refused
+        and nothing is kept. At a refresh the account's tokens and the owner's OK go: what it was approved for is not what
+        the service now hands out, so it signs in again and the owner is asked again."""
+        log.warning("%s: the service granted %d scope(s) more than June asked for: %s", self.id, len(extra), "refresh turned down" if refresh else "sign-in refused")
+        if refresh and self.tokens is not None:
+            self.tokens.drop_tokens(approval=True)
+            self.expired = True
+            self.generation += 1  # an OK or a grant for the sign-in before acts on nothing now
+            self.sign_in_changed(self.id, self.account_id)
+        super().wider_key(extra, refresh)
 
     async def begin_sign_in(self) -> ConnectResult:
         if not self._upgrading:
@@ -709,10 +729,10 @@ class Connectors:
 
     async def _name_june(self, connector: Connector, base: str) -> None:
         """How June names herself to this service, and where the sign-in comes back. A service that takes a client ID
-        metadata document gets June's address (``[connectors] client_metadata_url``, or the project's shared document,
-        whose sign-ins come back to the app link); any other keeps the 0.9 registration."""
+        metadata document gets June's address (``[connectors] client_metadata_url``, or the project's shared document once
+        it is served with a JSON content type, whose sign-ins come back to the app link); any other keeps the 0.9 registration."""
         own = self.settings.client_metadata_url
-        document = own or SHARED_CLIENT_ID
+        document = own or (SHARED_CLIENT_ID if SHARED_CLIENT_SERVED_AS_JSON else "")
         if self.settings.metadata_documents and document and await connector.service_takes_documents():
             connector.metadata_url = document
             connector.callback_url = f"{base}/connectors/callback" if own else SHARED_REDIRECT

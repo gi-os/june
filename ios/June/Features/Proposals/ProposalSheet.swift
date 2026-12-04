@@ -151,7 +151,7 @@ struct ProposalSheet: View {
         if p.intent != nil { fullContent(p) }
 
         if !p.canUndo && p.status == .waiting {
-            Label("Can't be undone", systemImage: "exclamationmark.triangle")
+            Label("Cannot be undone", systemImage: "exclamationmark.triangle")
                 .font(.footnote.weight(.medium)).foregroundStyle(Color.clayText)
                 .background(Color.paper)
         }
@@ -165,7 +165,7 @@ struct ProposalSheet: View {
     /// What it does, and to whom or where, straight from the intent. The total, also from the intent, is in the cost card.
     private func intentCard(_ intent: Intent) -> some View {
         var rows: [(String, String)] = [("Action", IntentWords.action(intent.kind))]
-        if !intent.target.isEmpty { rows.append((IntentWords.targetLabel(intent.kind), intent.target)) }
+        if !intent.target.isEmpty { rows.append((IntentWords.targetLabel(intent.kind), IntentWords.target(intent.kind, intent.target))) }
         if let origin = intent.origin { rows.append((intent.kind == "device.add" ? "Returns to" : "Site", origin)) }
         if let started = IntentWords.trigger(intent.trigger) { rows.append(("Started by", started)) }
         return rowsCard(rows)
@@ -324,7 +324,7 @@ struct ProposalSheet: View {
     @ViewBuilder
     private func statusAndButtons(_ p: Proposal) -> some View {
         if expired(p) {
-            statusLine("clock.badge.xmark", "This expired.", tint: .ink2)
+            statusLine("clock.badge.xmark", "Expired", tint: .ink2)
         } else {
             switch p.status {
             case .waiting:
@@ -336,7 +336,7 @@ struct ProposalSheet: View {
                 } else {
                     VStack(spacing: 10) {
                         if actions.waitingToBeLetIn, p.intent != nil {
-                            Text("This phone can't approve yet. Allow it on a device you already use.")
+                            Text("This phone cannot approve yet. Allow it on a device you already use.")
                                 .font(.footnote).foregroundStyle(Color.ink2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -359,11 +359,11 @@ struct ProposalSheet: View {
             case .done:
                 statusLine("checkmark.circle.fill", p.result ?? "Done", tint: .sageText)
             case .failed:
-                statusLine("xmark.octagon.fill", p.result ?? "Could not finish this.", tint: .clayText)
+                statusLine("xmark.octagon.fill", p.result ?? "Could not finish", tint: .clayText)
             case .denied:
-                statusLine("hand.raised.fill", "You said no.", tint: .ink2)
+                statusLine("hand.raised.fill", "Denied", tint: .ink2)
             case .expired:
-                statusLine("clock.badge.xmark", "This expired.", tint: .ink2)
+                statusLine("clock.badge.xmark", "Expired", tint: .ink2)
             }
         }
     }
@@ -485,7 +485,7 @@ struct ProposalSheet: View {
         } catch {
             working = false
             confirming = false
-            message = (error as? PhoneKeys.Failure).map(ProposalCheck.message(for:)) ?? "Could not sign this."
+            message = (error as? PhoneKeys.Failure).map(ProposalCheck.message(for:)) ?? "Could not approve this."
         }
     }
 
@@ -550,7 +550,7 @@ enum IntentWords {
         case "skill.install": "Add a skill"
         case "calendar.write": "Change your calendar"
         case "reminder.write": "Change your reminders"
-        case "mail.file": "File mail"
+        case "mail.file": "Sort mail"
         case "app.write": "Change an app"
         case "booking": "Book"
         default: kind.hasPrefix("command.") ? "Run a command" : kind
@@ -569,6 +569,17 @@ enum IntentWords {
         case "device.add": "Device"
         case "policy.change": "Setting"
         default: kind.hasPrefix("command.") ? "Folder" : "On"
+        }
+    }
+
+    /// What the row names. A setting is named as its screen is, not by the key the signed message carries (what is signed
+    /// stays as it is); a key this app does not know is shown as it came.
+    static func target(_ kind: String, _ target: String) -> String {
+        guard kind == "policy.change" else { return target }
+        switch target {
+        case "autonomy": return "What June may do on her own"
+        case "gate": return "Safety"
+        default: return target
         }
     }
 

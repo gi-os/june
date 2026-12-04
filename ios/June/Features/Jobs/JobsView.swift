@@ -5,9 +5,9 @@ struct JobsView: View {
     @Environment(JobsStore.self) private var jobs
 
     var body: some View {
-        List {
+        SheetList {
             if jobs.jobs.isEmpty, !jobs.isLoading {
-                Text("Nothing scheduled.").foregroundStyle(Color.ink3)
+                Text("No jobs yet. Ask June in chat to remind you of something, or to do it on a schedule.").foregroundStyle(Color.ink3)
             }
             ForEach(jobs.jobs) { job in
                 NavigationLink {
@@ -33,7 +33,9 @@ struct JobsView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(job.title).font(.body.weight(.semibold)).foregroundStyle(Color.ink)
             Text(job.when).font(.subheadline).foregroundStyle(Color.ink3)
-            Text(JobText.next(job)).font(.footnote).foregroundStyle(job.paused ? Color.ochreText : Color.ink3)
+            if let next = JobText.next(job) {
+                Text(next).font(.footnote).foregroundStyle(job.paused ? Color.ochreText : Color.ink3)
+            }
             if let last = job.last {
                 Text(JobText.runLine(last)).font(.footnote).foregroundStyle(last.result == .failed ? Color.clayText : Color.ink3)
                     .lineLimit(2)
@@ -54,14 +56,14 @@ struct JobDetailView: View {
     private var job: Job? { jobs.jobs.first { $0.id == jobID } }
 
     var body: some View {
-        Form {
+        SheetForm {
             if let job {
                 Section {
                     LabeledContent("Runs", value: job.when)
-                    LabeledContent("Next", value: JobText.next(job))
+                    if let next = JobText.next(job) { LabeledContent("Next", value: next) }
                     LabeledContent("What it may do", value: JobText.acts(job))
                     if let grants = job.grantIds, !grants.isEmpty {
-                        LabeledContent("Grants", value: grants.count == 1 ? "1 grant" : "\(grants.count) grants")
+                        LabeledContent("What you allowed", value: grants.count == 1 ? "1 allowed action" : "\(grants.count) allowed actions")
                     }
                     if let prompt = job.prompt, !prompt.isEmpty { LabeledContent("Does", value: prompt) }
                 } header: {
@@ -113,7 +115,7 @@ struct JobDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("It stops running, and its grants end.")
+            Text("It stops running, and what you allowed for it ends.")
         }
     }
 }

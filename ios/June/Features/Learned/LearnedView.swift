@@ -43,12 +43,23 @@ struct LearnedView: View {
 
     private static let words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
 
+    /// "Nothing learned yet", "One change", "Two changes" up to "Nine changes", then "12 changes".
+    static func changesLine(_ count: Int) -> String {
+        switch count {
+        case ..<1: "Nothing learned yet. June looks for patterns overnight and lists them here."
+        case 1: "One change"
+        case 2...9: "\(words[count]) changes"
+        default: "\(count) changes"
+        }
+    }
+
     private var header: some View {
         let count = selected?.changes.count ?? 0
         return VStack(alignment: .leading, spacing: 6) {
-            Text("While you slept").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
+            Text("Learned").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
+            Text("While you slept").font(.footnote).foregroundStyle(Color.ink3)
             HStack(spacing: 12) {
-                Text(count == 0 ? "No changes yet" : "\(Self.words[min(count, 9)]) \(count == 1 ? "change" : "changes") · all can be undone")
+                Text(Self.changesLine(count))
                     .font(.footnote).foregroundStyle(Color.ink3)
                 Spacer(minLength: 0)
                 NavigationLink {
@@ -128,7 +139,7 @@ struct LearnedView: View {
                     .foregroundStyle(Color.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 if let score = night.score {
-                    Text("Test score \(score.before) to \(score.after) · \(score.questions) questions")
+                    Text("Test score went from \(score.before) to \(score.after) · \(CountText.count(score.questions, "question"))")
                         .font(.caption).foregroundStyle(Color.ink2)
                 }
                 if let voice = night.voice?.summary {
@@ -168,7 +179,7 @@ struct LearnedView: View {
 
 extension DraftEditScore {
     var summary: String {
-        "\(percent)% average edit · \(drafts) approved \(drafts == 1 ? "draft" : "drafts")"
+        "You changed about \(percent)% of each draft · \(drafts) \(drafts == 1 ? "draft" : "drafts") approved"
     }
 }
 

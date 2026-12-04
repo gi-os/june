@@ -10,12 +10,12 @@ final class LearnedUITests: XCTestCase {
     @MainActor
     func testWritingStyleCanBeHiddenAndFixed() {
         let app = XCUIApplication()
-        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneTab", "learned"]
+        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneWelcomed", "YES", "-JuneTab", "learned"]
         app.launch()
 
         let score = app.staticTexts["nightDraftEditScore"]
         XCTAssertTrue(score.waitForExistence(timeout: 15))
-        XCTAssertEqual(score.label, "12% average edit · 3 approved drafts")
+        XCTAssertEqual(score.label, "You changed about 12% of each draft · 3 drafts approved")
         app.buttons["Night of Nov 28"].tap()
         XCTAssertFalse(score.exists)
         app.buttons["How you write"].tap()
@@ -31,7 +31,7 @@ final class LearnedUITests: XCTestCase {
         app.buttons["Fix: \(text)"].tap()
         let alert = app.alerts["Fix writing style"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        XCTAssertTrue(alert.staticTexts["Write a replacement for “\(text)”."].exists)
+        XCTAssertTrue(alert.staticTexts["Write a replacement for \"\(text)\"."].exists)
         let field = alert.textFields.firstMatch
         field.tap()
         field.typeText("Start with the answer.")
@@ -49,7 +49,7 @@ final class LearnedUITests: XCTestCase {
         // The latest night with changes (Nov 29) opens first.
         let voice = app.staticTexts["nightVoice"]
         XCTAssertTrue(voice.waitForExistence(timeout: 15), "No bot check on Nov 29")
-        XCTAssertEqual(voice.label, "Sounded like a bot 3 of 120 times · 3 rewritten · 1 of 20 on the test set")
+        XCTAssertEqual(voice.label, "3 of 120 things June wrote sounded like a bot, and she rewrote 3 · 1 of 20 test answers did")
 
         app.buttons["Night of Nov 28"].tap()
         XCTAssertTrue(voice.waitForExistence(timeout: 5))

@@ -123,8 +123,18 @@ def _source_id(source: str, item_id: str) -> str:
     return "src_" + hashlib.sha256(f"{source}:{item_id}".encode()).hexdigest()[:16]
 
 
+def _zoned(moment: dt.datetime) -> dt.datetime | None:
+    """``moment`` in the server's time zone, or None when it can't be shown there: a date at the edge of what a date can
+    hold (the year 1, the year 9999) falls out of range in a zone to the west or the east of UTC."""
+    try:
+        return moment.astimezone(clock.now().tzinfo)
+    except (OverflowError, ValueError):
+        return None
+
+
 def _day(item: IngestItem) -> dt.date | None:
-    return item.at.astimezone(clock.now().tzinfo).date() if item.at else None
+    local = _zoned(item.at) if item.at else None
+    return local.date() if local is not None else None
 
 
 PLACED = ("photos", "location")
@@ -142,7 +152,7 @@ def _local(raw) -> dt.datetime | None:
         return None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=dt.timezone.utc)
-    return moment.astimezone(clock.now().tzinfo)
+    return _zoned(moment)
 
 
 class Importer:
@@ -153,6 +163,9 @@ class Importer:
         self._made_path = data_dir / "mine" / "made.json"
         # item key -> [[page_id, fact_id], ...]: the facts each item made
         self._made: dict[str, list[list[str]]] = self._load(self._made_path, {})
+        # source -> (how its file looked, what was read from it): see ``view``
+        self._views: dict[str, tuple[tuple[int, int, int] | None, dict[str, dict]]] = {}
+        self._saved: dict[str, int] = {}  # source -> how many times this process has saved its file
         # Called with (source, ids of the items kept) after each batch, for the background worker's queue.
         self.on_taken: Callable[[str, list[str]], None] | None = None
         # Called with (source, ids of items deleted on the phone), or (source, None) when the whole source is forgotten.
@@ -187,15 +200,38 @@ class Importer:
         except (OSError, ValueError):
             return empty
 
-    @staticmethod
-    def _save(path: Path, value) -> None:
+    def _save(self, path: Path, value) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         scratch = path.with_suffix(".tmp")
         scratch.write_text(json.dumps(value, indent=1, default=str))
         scratch.replace(path)
+        if path.parent == self.folder:
+            self._saved[path.stem] = self._saved.get(path.stem, 0) + 1  # what was read before is out of date
 
     def items(self, source: str) -> dict[str, dict]:
+        """The source's items, read from its file each time: a copy the caller may change (and save back)."""
         return self._load(self.folder / f"{source}.json", {})
+
+    def stamp(self, source: str) -> tuple[int, int, int] | None:
+        """How the source's file looks now: its size, its time and how many times this process has saved it. Anything
+        kept from a reading of the file is out of date when this has changed. None when there is no file."""
+        try:
+            info = (self.folder / f"{source}.json").stat()
+        except OSError:
+            return None
+        return info.st_size, info.st_mtime_ns, self._saved.get(source, 0)
+
+    def view(self, source: str) -> dict[str, dict]:
+        """The source's items, for reading only. The file is parsed once and kept until it changes, so a screen that
+        reads it several times (Today, a day, the Map) parses it once. What it returns is shared: never change it. Code
+        that changes items reads them with ``items``."""
+        stamp = self.stamp(source)
+        kept = self._views.get(source)
+        if kept is not None and kept[0] == stamp:
+            return kept[1]
+        found = self._load(self.folder / f"{source}.json", {})
+        self._views[source] = (stamp, found)
+        return found
 
     def mark_done(self, source: str, item_id: str) -> dict | None:
         """An item (a reminder) is done: June says so now, and the phone sends it the same way when it has done it
@@ -548,18 +584,23 @@ class Importer:
         return Counter(tuple(ref) for refs in self._made.values() if isinstance(refs, list) for ref in refs)
 
     def _forget(
-        self, source: str, item_id: str, scrub: bool = False, support: Counter | None = None, derived: bool = True, own: bool = True
+        self, source: str, item_id: str, scrub: bool = False, support: Counter | None = None, derived: bool = True, own: bool = True,
+        taken: dict | None = None,
     ) -> None:
         """Remove the facts an item made before, so sending it again doesn't double them.
 
         With ``scrub`` the words are not kept on the page as "no longer true" either. That is for
         facts that are forgotten, not replaced (mail and Messages). With ``support``, a fact that
         another item of the same source also stands behind stays until the last one is gone.
-        ``own`` is the importer's facts, ``derived`` what the background worker made from the item."""
+        ``own`` is the importer's facts, ``derived`` what the background worker made from the item. ``taken``
+        (``{"notes": {}, "removed": []}``) collects what went, so it can be put back."""
         store = self.wiki.store
         keys = ([f"{source}:{item_id}"] if own else []) + ([f"{DERIVED}{source}:{item_id}"] if derived else [])
         for key in keys:
-            for page_id, fact_id in self._made.pop(key, []):
+            entries = self._made.pop(key, [])
+            if taken is not None and entries:
+                taken["notes"][key] = entries
+            for page_id, fact_id in entries:
                 if support is not None:
                     support[(page_id, fact_id)] -= 1
                     if support[(page_id, fact_id)] > 0:
@@ -567,22 +608,36 @@ class Importer:
                 try:
                     words = next((f.text for f in store.get(page_id).facts if f.id == fact_id), None) if scrub else None
                     store.remove_fact(page_id, fact_id)
+                    if taken is not None:
+                        taken["removed"].append([page_id, fact_id])
                     if scrub and words is not None:
                         store.scrub_history(page_id, {words})
                 except (NoSuchPage, NoSuchFact, OwnersWord):
                     continue  # gone already, or you made it yours
 
-    def drop_derived(self, source: str, item_ids: Iterable[str]) -> None:
-        """Remove what the background worker made from these items, and nothing the importer made."""
+    def drop_derived(self, source: str, item_ids: Iterable[str], *, change: str | None = None) -> dict:
+        """Remove what the background worker made from these items, and nothing the importer made.
+
+        With ``change`` the removal is one wiki change under that id, so it can be taken back. Returns what went:
+        ``{"notes": {key: entries}, "removed": [[page id, fact id], ...]}``; ``restore_notes`` puts the notes back."""
+        taken: dict = {"notes": {}, "removed": []}
         with self._lock:
             store = self.wiki.store
             before = store.head()
-            with store.batch(f"Forget what June read from {source} items", sources=[source]):
+            with store.batch(f"Forget what June read from {source} items", sources=[source], change=change):
                 for item_id in item_ids:
-                    self._forget(source, item_id, scrub=source in READ_BY_JUNE, derived=True, own=False)
+                    self._forget(source, item_id, scrub=source in READ_BY_JUNE, derived=True, own=False, taken=taken)
             self._save(self._made_path, self._made)
             if store.head() != before:
                 self.wiki.index.rebuild(store.pages(), store.head())
+        return taken
+
+    def restore_notes(self, notes: dict) -> None:
+        """Put back the notes ``drop_derived`` returned, after its wiki change was undone."""
+        with self._lock:
+            for key, entries in notes.items():
+                self._made.setdefault(key, entries)
+            self._save(self._made_path, self._made)
 
     def _page(self, kind: str, title: str, summary: str = ""):
         """The page with this title, made if there is none. A summary given here is June's own words about your

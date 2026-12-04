@@ -13,7 +13,9 @@ final class SetupStore {
     private(set) var isLoading = false
     /// Source ids with a connect or disconnect in flight.
     private(set) var busy: Set<String> = []
-    var errorMessage: String?
+    var errorMessage: String? { didSet { if errorMessage == nil { errorTitle = nil } } }
+    /// What the alert for `errorMessage` says did not work: "Could not turn on Calendar".
+    var errorTitle: String?
     /// One short line per source after a connect ("Sent 1,240 items", "Calendar access is off. …").
     private(set) var notes: [String: String] = [:]
     /// Sources whose phone permission was refused, so the screen can offer Settings.
@@ -49,9 +51,19 @@ final class SetupStore {
         return api
     }
 
-    private func fail(_ error: Error) {
+    private func fail(_ error: Error, _ title: String) {
         if error.isCancellation { return }
+        errorTitle = title
         errorMessage = error.userMessage
+    }
+
+    /// "Could not turn on Calendar" for a source on the phone, the Mac or the server, "Could not connect Notion" for a service.
+    static func failedToStart(_ source: Source) -> String {
+        source.isConnector ? "Could not connect \(source.name)" : "Could not turn on \(source.name)"
+    }
+
+    static func failedToStop(_ source: Source) -> String {
+        source.isConnector ? "Could not disconnect \(source.name)" : "Could not turn off \(source.name)"
     }
 
     /// Setup state, questions and profile together.
@@ -79,7 +91,7 @@ final class SetupStore {
             styleCheck = nil
             return true
         } catch {
-            fail(error)
+            fail(error, "Could not save your choice")
             return false
         }
     }
@@ -93,7 +105,7 @@ final class SetupStore {
             guard !Task.isCancelled, app.apiVersion == version else { return }
             setup = value
             app.setup = value
-        } catch { if !quiet { fail(error) } }
+        } catch { if !quiet { fail(error, "Could not load your sources") } }
     }
 
     /// The full list for "More to Connect". `quiet`: a server without connectors (before 0.9) just shows none.
@@ -103,7 +115,7 @@ final class SetupStore {
             let value = try await client().connectors()
             guard !Task.isCancelled, app.apiVersion == version else { return }
             connectors = value
-        } catch { if !quiet { fail(error) } }
+        } catch { if !quiet { fail(error, "Could not load services") } }
     }
 
     /// What `/setup` says about a source right now. Nil when it is not listed, which is how an `off` connector looks.
@@ -118,11 +130,11 @@ final class SetupStore {
     }
 
     func loadQuestions() async {
-        do { questions = try await client().setupQuestions() } catch { fail(error) }
+        do { questions = try await client().setupQuestions() } catch { fail(error, "Could not load questions") }
     }
 
     func loadProfile() async {
-        do { profile = try await client().profile() } catch { fail(error) }
+        do { profile = try await client().profile() } catch { fail(error, "Could not load what June learned") }
     }
 
     /// Starts connecting a source. The result says what to do next (open a URL, ask for the phone
@@ -134,19 +146,19 @@ final class SetupStore {
             let response = try await client().connectSource(id: source.id)
             await refresh(after: source)
             return response
-        } catch { fail(error); return nil }
+        } catch { fail(error, Self.failedToStart(source)); return nil }
     }
 
     func disconnect(_ source: Source, forget: Bool = false) async {
         busy.insert(source.id)
         defer { busy.remove(source.id) }
         failed.remove(source.id)
-        do { try await client().disconnectSource(id: source.id, forget: forget); await refresh(after: source) } catch { fail(error) }
+        do { try await client().disconnectSource(id: source.id, forget: forget); await refresh(after: source) } catch { fail(error, Self.failedToStop(source)) }
     }
 
     /// Sends a batch of phone items (up to 500). Returns what the server took and refused.
-    func ingest(_ source: IngestSource, items: [IngestItem]) async -> IngestResponse? {
-        do { return try await client().ingest(source: source, items: items) } catch { fail(error); return nil }
+    func ingest(_ source: IngestSource, items: [IngestItem], title: String = "Could not send your items") async -> IngestResponse? {
+        do { return try await client().ingest(source: source, items: items) } catch { fail(error, title); return nil }
     }
 
     /// Connects a source and does what the server asks: sign in on the web, read the phone, or point to the Mac.
@@ -299,11 +311,11 @@ final class SetupStore {
                 let items = try await PhoneReaders.read(k)
                 for start in stride(from: 0, to: items.count, by: 500) {
                     let batch = Array(items[start..<min(start + 500, items.count)])
-                    guard let result = await ingest(k, items: batch) else { await loadSetup(); return }
+                    guard let result = await ingest(k, items: batch, title: Self.failedToStart(source)) else { await loadSetup(); return }
                     sent += result.accepted
                     refused += result.refusedCount
-                    var note = "Sent \(sent.formatted(.number.locale(Locale(identifier: "en_US")))) items"
-                    if refused > 0 { note += ", \(refused) skipped" }
+                    var note = "Sent \(CountText.items(sent))"
+                    if refused > 0 { note += ", \(CountText.number(refused)) skipped" }
                     notes[source.id] = note
                 }
             }
@@ -313,7 +325,7 @@ final class SetupStore {
             notes[source.id] = error.userMessage
             if error.isDenied { denied.insert(source.id) }
         } catch {
-            fail(error)
+            fail(error, Self.failedToStart(source))
         }
     }
 
@@ -377,13 +389,13 @@ final class SetupStore {
         do {
             try await client().answerQuestion(id: question.id, answer: text)
             questions.removeAll { $0.id == question.id }
-        } catch { fail(error) }
+        } catch { fail(error, "Could not save your answer") }
     }
 
     func decide(_ item: ProfileItem, _ decision: ProfileDecisionRequest.Decision, text: String? = nil) async {
         do {
             let updated = try await client().decideProfile(id: item.id, decision: decision, text: text)
             if let i = profile.firstIndex(where: { $0.id == item.id }) { profile[i] = updated }
-        } catch { fail(error) }
+        } catch { fail(error, "Could not save your change") }
     }
 }

@@ -203,6 +203,7 @@ class WikiStore:
         self._lock = threading.RLock()
         self._batch: dict | None = None
         self._seen = ""  # the commit the pages in memory were read at
+        self._changes = 0
         self._open()
 
     # --- git ---
@@ -292,7 +293,15 @@ class WikiStore:
             if self._batch is None and self._ref() != self._seen:
                 self._scan()
 
+    @property
+    def version(self) -> int:
+        """A number that changes whenever the pages in memory do, also when another process committed. Anything kept
+        from reading the pages is out of date when it changes."""
+        self._fresh()
+        return self._changes
+
     def _scan(self) -> None:
+        self._changes += 1
         self._pages, self._paths, self._names, self.broken = {}, {}, {}, {}
         self._seen = self._ref()
         for folder in FOLDERS.values():
@@ -305,12 +314,14 @@ class WikiStore:
                 self._remember(page, path)
 
     def _remember(self, page: Page, path: Path) -> None:
+        self._changes += 1
         self._forget(page.id)
         self._pages[page.id], self._paths[page.id] = page, path
         for name in (page.title, *page.aliases):
             self._names[name.casefold()] = page.id
 
     def _forget(self, page_id: str) -> None:
+        self._changes += 1
         self._pages.pop(page_id, None)
         self._paths.pop(page_id, None)
         self._names = {name: owner for name, owner in self._names.items() if owner != page_id}
@@ -832,6 +843,17 @@ class WikiStore:
         found = self._git("log", "--format=%H", "--fixed-strings", f"--grep=June-Change: {change}").split()
         # --grep matches anywhere in the message; keep only real trailer lines.
         return [sha for sha in found if f"June-Change: {change}" in self._git("log", "-1", "--format=%B", sha).splitlines()]
+
+    def facts_added_by(self, change: str) -> list[tuple[str, str]]:
+        """``(page id, fact id)`` of the facts a change added that are still on their pages: what is left of it, when
+        later changes took some away (so reverting the change as a whole can't be clean any more)."""
+        added: set[str] = set()
+        for sha in self.commits_of(change):
+            for line in self._git("show", "--format=", "-U0", sha).splitlines():
+                if line.startswith("+") and not line.startswith("+++"):
+                    added.update(re.findall(r"\^(fact_[A-Za-z0-9_]+)", line))
+        self._fresh()
+        return [(page.id, fact.id) for page in self._pages.values() for fact in page.facts if fact.id in added]
 
     def undo(self, change: str, *, by: str = "you") -> list[str]:
         """Take back everything committed under a change id. Returns the files touched."""

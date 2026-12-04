@@ -31,7 +31,7 @@ async def create_task(body: TaskBody, state: State = Depends(get_state)) -> Task
     if agent is None:
         raise ApiError(422, "invalid_request", "agent_id: no such agent")
     if not agent.ready:
-        raise ApiError(409, "conflict", f"{agent.name} is not ready")
+        raise ApiError(409, "conflict", state.why_not_ready(agent))
     state.uploads.refs(body.images, "images")  # the agents don't look at them yet, but they must exist
     if state.real:
         return state.start_task(body.title, agent, body.prompt)
