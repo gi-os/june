@@ -695,7 +695,7 @@ class BrainWatch:
         reply, acted = None, False
         thread = message.thread or MAIN  # answered where it was asked
         try:
-            async for kind, value in self.state.think(self._late_prompt(message), brain, thread=thread, notes=notes):
+            async for kind, value in self.state.think(self._late_prompt(message), brain, thread=thread, notes=notes, their_message=message.text):
                 if kind == "done":
                     reply = value
                 elif kind in ("tool", "proposal"):

@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from fake_anthropic import KEY, fake_claude, tool_call  # noqa: F401 (fixture)
-from helpers import until
+from helpers import set_privacy, until
 from june_server.config import (
     BrainSettings,
     GpuSettings,
@@ -612,7 +612,7 @@ def test_an_ok_after_the_cloud_is_turned_off_runs_nothing_and_asks_nothing(make,
     fake_claude.replies += [tool_call(ECHO, text="hi"), "asked. say the word"]
     card = proposal_of(send(client, text="say hi with the demo tool", agent="claude"))
     asked_of_claude = len(fake_claude.calls)
-    assert client.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200  # while the card waits
+    set_privacy(client, {"cloud": "never"})  # while the card waits
     approve(client, card)
     until(lambda: status_of(client, card) in ("done", "failed"))
     assert status_of(client, card) == "failed"
@@ -625,7 +625,7 @@ def test_an_ok_after_more_is_kept_home_doesnt_run_either(make, fake_model, fake_
     client = make(demo(marker))
     fake_claude.replies += [tool_call(ECHO, text="hi"), "asked"]
     card = proposal_of(send(client, text="say hi with the demo tool", agent="claude"))
-    client.patch("/v1/settings/privacy", json={"cloud": "allowed", "never_send": ["messages", "health", "money", "location", "calendar"]})
+    set_privacy(client, {"cloud": "allowed", "never_send": ["messages", "health", "money", "location", "calendar"]})
     approve(client, card)
     until(lambda: status_of(client, card) in ("done", "failed"))
     assert status_of(client, card) == "failed" and ran(marker) == []

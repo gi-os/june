@@ -62,6 +62,7 @@ MOST_OF_ONE_THING = 20
 LIFETIME = dt.timedelta(hours=24)  # how long a proposal can wait, at most
 LIFETIME_WITH_COST = dt.timedelta(hours=1)  # and one that spends money
 KEEP_DAYS = 7  # days of approved amounts kept; only today's count against the cap
+REMOVED = "The phone that approved this was removed before it started, so nothing ran."
 NOT_DECIDED = "June restarted before this was decided. Ask again."
 NOT_FINISHED = "June restarted while this was running. It may or may not have happened. Check before you try again."
 CHANGED = "Not done: what it would do changed after you approved it. Ask again to see the new version."
@@ -81,6 +82,8 @@ class Approver:
 
 
 class Proposals:
+    device_here: Callable[[str], bool] | None = None  # whether the device that approved is still paired (set by the app)
+
     def __init__(
         self, delay: float, on_change: Callable[[Proposal], None] | None = None, path: Path | None = None,
     ) -> None:
@@ -523,6 +526,13 @@ class Proposals:
         return intents.digest(now) == proposal.intent.digest
 
     async def _do(self, proposal: Proposal) -> None:
+        by = proposal.approved_by.device_id if proposal.approved_by else None
+        if by and self.device_here is not None and not await asyncio.to_thread(self.device_here, by):
+            proposal.status = "failed"  # the phone that said yes was removed before this started: nothing runs
+            proposal.result = REMOVED
+            self._changed(proposal)
+            self._said_no(proposal.id, changed=True)
+            return
         if not await asyncio.to_thread(self._still_signed, proposal):  # reading files: not on the event loop
             # A script edited after you approved it, a cart whose total changed: nothing runs.
             self.not_spent(proposal.id)  # and so nothing was paid
