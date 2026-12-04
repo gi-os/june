@@ -301,8 +301,8 @@ def test_privacy_on_a_claude_server(on_claude):
     assert refused["error"]["message"] == "June runs on Claude on this server"
     after = on_claude.get("/v1/settings/privacy").json()
     assert after["cloud"] == "allowed" and after["never_send"] == ["mail", "messages", "meetings", "health", "money", "location"]  # nothing of that patch applied
-    changed = ok(on_claude.patch("/v1/settings/privacy", json={"never_send": ["mail", "money"]}), contract.PRIVACY)
-    assert changed["never_send"] == ["mail", "money"]
+    changed = ok(on_claude.patch("/v1/settings/privacy", json={"never_send": ["mail", "meetings", "money"]}), contract.PRIVACY)
+    assert changed["never_send"] == ["mail", "meetings", "money"]
     assert ok(on_claude.patch("/v1/settings/privacy", json={"cloud": "ask"}), contract.PRIVACY)["cloud"] == "allowed"
 
 
@@ -386,7 +386,7 @@ def test_a_check_in_on_claude_uses_the_fast_model(on_claude, fake_claude, when):
 def test_never_send_stays_out_of_what_claude_reads(on_claude, fake_claude):
     add_page(on_claude, "Maya", [("Maya likes green tea", None), (PRIVATE, "message")])
     add_page(on_claude, "Dan", [(EMAIL_ONLY, "mail")])
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "mail"]})
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "mail", "meetings"]})
     fake_claude.replies += [tool_call("search_memory", query="Maya"), "she likes green tea. the rest I can't see"]
     events = send(on_claude, text="what do you know about Maya and Dan")
     # What June recalled for the prompt is what the app is told she used.
@@ -395,7 +395,7 @@ def test_never_send_stays_out_of_what_claude_reads(on_claude, fake_claude):
     prompt = json.dumps(first.body)
     assert "Maya likes green tea" in prompt
     assert "Lisbon" not in prompt and "lease" not in prompt and "### Dan" not in prompt
-    assert "## What you can't see" in first.body["system"] and "mail, messages" in first.body["system"]
+    assert "## What you can't see" in first.body["system"] and "mail, meetings, messages" in first.body["system"]
     # The lookup Claude asked for leaves them out too.
     result = second.body["messages"][-1]["content"][0]["content"]
     assert "green tea" in result and "Lisbon" not in result and "lease" not in result
@@ -432,11 +432,11 @@ def _message(client, role, text, message_id, where=None):
 def test_a_check_in_leaves_out_what_stays_home(on_claude, fake_claude, when):
     fake_claude.replies.append("NOTHING")
     send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["calendar", "reminders"]})
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["calendar", "reminders", "meetings"]})
     assert look(on_claude) == "nothing"
     asked = fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
     assert "Dentist" not in asked and "calendar" not in asked.split("Kept at home")[0]
-    assert "Kept at home, so you can't see it: calendar, recordings, reminders." in asked  # said once, never "nothing on"
+    assert "Kept at home, so you can't see it: calendar, meetings, recordings, reminders." in asked  # said once, never "nothing on"
 
 
 def test_the_line_for_a_day_leaves_out_what_stays_home(on_claude, fake_claude):
@@ -463,7 +463,7 @@ def test_what_a_wiki_page_may_show(real_settings):
     whole = page("Whole", fact("a", None), fact("b", "chat"))
     part = page("Part", fact("a", None), fact("b", "message"))
     gone = page("Gone", fact("a", "mail"), fact("b", "meeting"))
-    kept = shielded([whole, part, gone], {"messages", "mail", "recordings"})
+    kept = shielded([whole, part, gone], {"messages", "mail", "meetings", "recordings"})
     assert [p.title for p in kept] == ["Whole", "Part"]
     assert kept[0] is whole  # nothing lost, nothing changed
     assert [f.text for f in kept[1].facts] == ["a"] and kept[1].summary == ""  # a summary may be made of what was dropped
@@ -760,7 +760,7 @@ def test_what_you_chose_to_keep_home_survives_a_restart(real_settings, fake_clau
     for settings in (dataclasses.replace(real_settings, brain=BrainSettings(provider="claude")), real_settings):
         first = start(settings)
         try:
-            first.patch("/v1/settings/privacy", json={"never_send": ["mail", "calendar", "money"]})
+            first.patch("/v1/settings/privacy", json={"never_send": ["mail", "calendar", "meetings", "money"]})
             if settings.brain.provider == "local":
                 first.patch("/v1/settings/privacy", json={"cloud": "allowed"})
         finally:
@@ -768,7 +768,7 @@ def test_what_you_chose_to_keep_home_survives_a_restart(real_settings, fake_clau
         again = start(settings)
         try:
             kept = again.get("/v1/settings/privacy").json()
-            assert kept["never_send"] == ["mail", "calendar", "money"] and kept["cloud"] == "allowed"
+            assert kept["never_send"] == ["mail", "calendar", "meetings", "money"] and kept["cloud"] == "allowed"
         finally:
             again.__exit__(None, None, None)
     # A server that runs on Claude stays "allowed", whatever an older file said.
@@ -776,7 +776,7 @@ def test_what_you_chose_to_keep_home_survives_a_restart(real_settings, fake_clau
     path.write_text(json.dumps({"cloud": "never", "never_send": ["mail"], "remembered": []}))
     third = start(dataclasses.replace(real_settings, brain=BrainSettings(provider="claude")))
     try:
-        assert third.get("/v1/settings/privacy").json() == {"cloud": "allowed", "never_send": ["mail"], "remembered": []}
+        assert third.get("/v1/settings/privacy").json() == {"cloud": "allowed", "never_send": ["mail", "meetings"], "remembered": []}  # saved before meetings joined: added
     finally:
         third.__exit__(None, None, None)
 
@@ -908,14 +908,14 @@ def test_a_saved_never_survives_a_stint_on_claude(real_settings, fake_claude, fr
     path.write_text(json.dumps({"cloud": "never", "never_send": ["mail"], "remembered": []}))
     claude = start(dataclasses.replace(real_settings, brain=BrainSettings(provider="claude")))
     try:
-        claude.patch("/v1/settings/privacy", json={"never_send": ["mail", "calendar"]})
+        claude.patch("/v1/settings/privacy", json={"never_send": ["mail", "calendar", "meetings"]})
         assert claude.get("/v1/settings/privacy").json()["cloud"] == "allowed"  # on Claude it always is
     finally:
         claude.__exit__(None, None, None)
     assert json.loads(path.read_text())["cloud"] == "never"  # but the saved one is still the one from home
     home = start(real_settings)
     try:
-        assert home.get("/v1/settings/privacy").json() == {"cloud": "never", "never_send": ["mail", "calendar"], "remembered": []}
+        assert home.get("/v1/settings/privacy").json() == {"cloud": "never", "never_send": ["mail", "calendar", "meetings"], "remembered": []}
     finally:
         home.__exit__(None, None, None)
 

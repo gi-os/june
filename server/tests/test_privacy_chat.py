@@ -37,9 +37,9 @@ def test_privacy_starts_careful(client):
 
 def test_changing_privacy(client):
     changed = ok(client.patch("/v1/settings/privacy", json={"cloud": "allowed"}), contract.PRIVACY)
-    assert changed["cloud"] == "allowed" and len(changed["never_send"]) == 5 and changed["remembered"] == []
-    changed = ok(client.patch("/v1/settings/privacy", json={"never_send": ["money", "mail"]}), contract.PRIVACY)
-    assert (changed["cloud"], sorted(changed["never_send"])) == ("allowed", ["mail", "money"])
+    assert changed["cloud"] == "allowed" and len(changed["never_send"]) == 6 and changed["remembered"] == []
+    changed = ok(client.patch("/v1/settings/privacy", json={"never_send": ["money", "mail", "meetings"]}), contract.PRIVACY)
+    assert (changed["cloud"], sorted(changed["never_send"])) == ("allowed", ["mail", "meetings", "money"])
     assert client.get("/v1/settings/privacy").json() == changed
 
     fails(client.patch("/v1/settings/privacy", json={"never_send": ["shoes"]}), 422, "invalid_request")
@@ -236,4 +236,4 @@ def test_a_real_server_with_a_paired_phone_but_no_saved_privacy_keeps_the_old_de
         assert first.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Phone"}).status_code == 200
     (folder / "privacy.json").unlink()  # as if it had never saved any
     with TestClient(create_app(real_settings), client=("127.0.0.1", 50000)) as again:
-        assert sorted(again.app.state.june.privacy.settings.never_send) == sorted(["messages", "health", "money", "location"])
+        assert sorted(again.app.state.june.privacy.settings.never_send) == sorted(["messages", "health", "money", "location", "meetings"])  # and meetings, with their card (#763)

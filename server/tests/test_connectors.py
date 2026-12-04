@@ -788,11 +788,11 @@ def claude_tools(fake_claude, number=-1) -> list[str]:
 
 def test_a_connector_id_can_go_in_never_send(june):
     changed = ok(keep_home(june, "money", ACME), contract.PRIVACY)
-    assert changed["never_send"] == ["money", ACME]
-    assert ok(june.get("/v1/settings/privacy"), contract.PRIVACY)["never_send"] == ["money", ACME]
+    assert changed["never_send"] == ["meetings", "money", ACME]  # taking meetings out asks first (#763)
+    assert ok(june.get("/v1/settings/privacy"), contract.PRIVACY)["never_send"] == ["meetings", "money", ACME]
     fails(keep_home(june, "money", "con_nothing"), 422, "invalid_request")  # a service this server doesn't know
     fails(keep_home(june, "shoes"), 422, "invalid_request")
-    assert ok(keep_home(june), contract.PRIVACY)["never_send"] == []
+    assert ok(keep_home(june), contract.PRIVACY)["never_send"] == ["meetings"]
 
 
 def test_a_connector_kept_home_stays_kept_home_after_a_restart(real_settings, acme):
@@ -804,20 +804,20 @@ def test_a_connector_kept_home_stays_kept_home_after_a_restart(real_settings, ac
         first.__exit__(None, None, None)
     second = start(settings)
     try:
-        assert second.get("/v1/settings/privacy").json()["never_send"] == ["mail", ACME]
+        assert second.get("/v1/settings/privacy").json()["never_send"] == ["mail", "meetings", ACME]
     finally:
         second.__exit__(None, None, None)
     # Even when the config doesn't list the service for a while: if it comes back, it is still kept home.
     third = start(dataclasses.replace(settings, connectors=ConnectorSettings()))
     try:
-        assert third.get("/v1/settings/privacy").json()["never_send"] == ["mail", ACME]
+        assert third.get("/v1/settings/privacy").json()["never_send"] == ["mail", "meetings", ACME]
         assert keep_home(third, "mail", ACME).status_code == 200  # what the app reads is what it may send back
         fails(keep_home(third, "mail", "con_other"), 422, "invalid_request")
     finally:
         third.__exit__(None, None, None)
     fourth = start(settings)
     try:
-        assert fourth.get("/v1/settings/privacy").json()["never_send"] == ["mail", ACME]
+        assert fourth.get("/v1/settings/privacy").json()["never_send"] == ["mail", "meetings", ACME]
     finally:
         fourth.__exit__(None, None, None)
 

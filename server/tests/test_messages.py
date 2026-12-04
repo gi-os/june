@@ -325,5 +325,5 @@ def test_claude_reading_through_mcp_does_not_see_facts_from_messages(rig, chat):
     found = said(rig.client, token, "search_memory", query="dinner Saturday")
     assert "invited you to dinner" not in found
     # Mail is the same once the owner adds it to never_send.
-    rig.client.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "mail"]})
-    assert hidden.hidden_kinds(rig.state.privacy.settings.never_send) == {"message", "mail"}
+    rig.client.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "mail", "meetings"]})
+    assert hidden.hidden_kinds(rig.state.privacy.settings.never_send) == {"message", "mail", "meeting"}
