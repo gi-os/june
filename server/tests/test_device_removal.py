@@ -420,6 +420,30 @@ def test_a_removed_devices_frame_on_an_open_call_is_not_acted_on(client, remove,
     assert client.app.state.june.messages == kept
 
 
+@pytest.mark.parametrize("remove", REMOVALS)
+def test_a_removed_devices_input_on_an_open_live_view_is_not_acted_on(browsing, remove, monkeypatch):
+    """The same for the live view: with the close from ``watch`` and the check between frames taken away, only the check on
+    each received frame stands. The tap is not given to the browser and the socket closes."""
+    client, june, fake = browsing
+
+    async def no_watch(*args, **kwargs):
+        return asyncio.create_task(asyncio.sleep(3600))
+
+    monkeypatch.setattr("june_server.routes.browser.watch", no_watch)
+    monkeypatch.setattr("june_server.routes.browser.TOKEN_CHECK", 3600.0)
+    token, device_id = pair(client)
+    with client.websocket_connect("/v1/browser/live", headers={"Authorization": f"Bearer {token}"}) as socket:
+        socket.receive_json()
+        socket.receive_json()
+        remove(client, device_id, token)
+        socket.send_json({"type": "tap", "x": 3, "y": 4})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            while True:
+                socket.receive_json()
+    assert closed.value.code == 1008
+    assert ("tap", 3.0, 4.0) not in fake.inputs
+
+
 # --- every stream sends through the one helper, and a removed device is sent nothing ---
 
 SSE_ROUTES = ["/v1/today/stream", "/v1/tasks/{task_id}/events", "/v1/chat/messages", "/v1/chat/messages/{message_id}/reply"]
