@@ -290,7 +290,8 @@ TRIGGERS = [
     "验证码", "验证码是", "582913 是", "Ihr Bestätigungscode lautet", "인증번호는", "https://example.test/reset?token=", "key=", "password hunter2 ",
     "password ", "set to ", "has been set to ", "Recovery codes\n\n", "Backup codes\n\nA1B2-C3D4\n\n", "tango-61 is your",
     "pass:", "your pass:", "Use ", "Use 482913 to confirm ", "Your code is ", "Code: [ ", "password will be ", "password for the portal, as you asked, is ",
-    "Your code:\n\n4,\n", "https://example.test/v?id=", "mnemonic: ",
+    "Your code:\n\n4,\n", "https://example.test/v?id=", "mnemonic: ", "Your password is below:\n\n", "Your password was reset. Use ", "Netflix pass: ",
+    "Set the password to ", "Enter 482913 to ",
 ]
 FILLERS = [
     " ", "\t", ".", "a", "1 ", "-", "\n", " \n", "\n ", "\r\n", "\u00a0", "\n\n", "A1B2-C3D4\n\n",
