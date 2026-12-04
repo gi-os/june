@@ -395,9 +395,13 @@ def fill_card(backend, card: dict, origin: str) -> Hand:
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
 
 
-def draft_to_mail(writer, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace=None) -> Hand:
-    """Put an email draft in the owner's Drafts folder (``inbox/drafts_folder.py``). Returns the ``Copy`` that was made."""
-    return Hand("save a draft", lambda: asyncio.to_thread(writer.file_draft, draft_id, to, subject, text, account=account, replace=replace), lambda copy: "ok")
+def draft_to_mail(writer, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace=None, reply: str | None = None) -> Hand:
+    """Put an email draft in the owner's Drafts folder (``inbox/drafts_folder.py``). Returns the ``Copy`` that was made.
+    ``reply`` is the Message-ID of the mail it answers, so the copy shows in their mail app as a reply."""
+    return Hand(
+        "save a draft", lambda: asyncio.to_thread(writer.file_draft, draft_id, to, subject, text, account=account, replace=replace, reply=reply),
+        lambda copy: "ok",
+    )
 
 
 def draft_taken_back(writer, copy) -> Hand:
