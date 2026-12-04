@@ -357,6 +357,9 @@ final class AppStore {
         return true
     }
 
+    /// The session pairing talks through. Tests replace it with one that answers by itself.
+    @ObservationIgnored var pairingSession: URLSession = HTTPJuneAPI.defaultSession
+
     /// Asks `server` for a token and saves it for that address only, with new signing keys when this phone can make them.
     /// Nothing else changes, so a code the server turns down leaves the current server and its pairing as they were.
     private func requestToken(server: String, code: String) async -> PairResponse? {
@@ -366,9 +369,9 @@ final class AppStore {
         pairingNote = nil
         defer { isPairing = false }
         do {
-            let unpaired = try HTTPJuneAPI(serverAddress: server, token: nil)
+            let unpaired = try HTTPJuneAPI(serverAddress: server, token: nil, session: pairingSession)
             let keys = await Self.keysForPairing()
-            let answer = try await unpaired.pair(code: trimmed, deviceName: "iPhone", keys: keys?.publicKeys)
+            let answer = try await unpaired.pair(code: trimmed, deviceName: DeviceName.current, keys: keys?.publicKeys)
             // `server` was captured before the request, so the token is saved for the server that issued it
             // even if the field changed meanwhile.
             Keychain.set(answer.token, for: Keys.token(for: server))
