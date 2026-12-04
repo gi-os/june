@@ -8,7 +8,7 @@ struct ThreadsListView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            SheetList {
                 Section {
                     if threads.threads.isEmpty, !threads.isLoading {
                         Text("No threads yet. Ask about a message or a card to start one.").foregroundStyle(Color.ink3)

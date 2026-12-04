@@ -298,12 +298,14 @@ def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
     device_id = record["id"]
 
     async def let_in() -> tuple[bool, str]:
-        if not devices.let_in(device_id, keys):  # the keys you saw, or none: never ones added after
+        who = proposals.get(added.id).approved_by  # the device that said yes, for the gate's log
+        said_yes = {"by": (who.name if who else "") or "", "actor": (who.device_id if who else "") or ""}
+        if not devices.let_in(device_id, keys, **said_yes):  # the keys you saw, or none: never ones added after
             return False, f"{name} isn't paired any more, or its keys changed. Ask again."
         return True, f"{name} can approve now."
 
     def turn_away() -> None:
-        devices.revoke_id(device_id)  # only on your no; if its keys changed before it ran, it stays, to be asked again
+        devices.revoke_id(device_id, by="a no on its card")  # only on your no; if its keys changed before it ran, it stays, to be asked again
 
     added = proposals.add(
         proposal, action=let_in, on_deny=turn_away,
