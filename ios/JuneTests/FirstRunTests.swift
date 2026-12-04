@@ -68,7 +68,7 @@ struct FirstRunTests {
         m.pasteLink()
         #expect(m.pasteProblem == "Paste the link the computer showed.")
         m.pasted = "hello"; m.pasteLink()
-        #expect(m.pasteProblem == "That isn't a June link. Use https, or a Tailscale address." && m.step == .pair)
+        #expect(m.pasteProblem == "That is not a June link. Use https, or a Tailscale address." && m.step == .pair)
         m.pasted = "http://192.0.2.7:8787/pair#code=abc123"      // plain http on a home network is not allowed
         m.pasteLink()
         #expect(m.step == .pair && m.pasteProblem != nil)
