@@ -47,6 +47,8 @@ When that list has entries, the release pull request gives them their number, th
 
 To find a place this list misses, search for the old number: `git grep -n -F '0.NN' -- docs/api.md server/src server/tests tools`.
 
+The text of `docs/api.md` also names the number without writing it: an entry written between releases says "new in the next contract version" (or "joined in", or "before"). Give each of those the number too ("new in 0.NN"), so that the words don't point at the release after this one. The comments in `server/tests/contract.py` say it too. Find them all with `git grep -n -i 'next contract version' -- docs/api.md server ios tools`. After the change, that search finds nothing.
+
 A contract pull request that was written before the release has its entry under the old heading. After the release it moves the entry under the new "Next version" heading when it merges `main`; a merge can leave it under `### 0.NN` without a clash, so look.
 
 Label that pull request `contract` too, and get the server side's approval: it touches `server/`. `tools/release-check` refuses a release where the number in `docs/api.md` and the server's differ. With no entries under "Next version", skip this.
