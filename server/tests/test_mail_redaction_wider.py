@@ -204,5 +204,11 @@ def test_facts_held_under_the_old_rules_are_dropped_at_start_when_they_now_mask(
     assert len(held(rig).all()) == 1 + len(WORDS)
     assert held(rig).drop_unsafe(lambda text: learn._clean_of_secrets(text) and importer.take_out_secrets(text) == text) == len(WORDS)
     assert [item["text"] for item in held(rig).all()] == [kept[0]["text"]]
-    rig.inbox._drop_unsafe_held()  # and again at the next start: nothing more to drop, nothing changes
+    held(rig)._write([rest, *old_way])  # the old facts are there again, as on a server that has not started with the new rules yet
+    rig.inbox._drop_unsafe_held()  # what the start does: the owner is told with a count, and nothing of the words
     assert [item["text"] for item in held(rig).all()] == [kept[0]["text"]]
+    told = [item for item in rig.state.activity.page().items if "waiting for your review" in item.title]
+    assert [item.title for item in told] == [f"Removed {len(WORDS)} facts waiting for your review"]
+    assert not any(value in f"{item.title} {item.detail}" for item in told for _, value in WORDS)
+    rig.inbox._drop_unsafe_held()  # and again at the next start: nothing more to drop, nothing more said
+    assert len([i for i in rig.state.activity.page().items if "waiting for your review" in i.title]) == 1

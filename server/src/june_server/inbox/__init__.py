@@ -279,6 +279,11 @@ class Inbox:
             return
         if gone:
             log.info("Dropped %s waiting facts that hold a code or a password under the current rules", gone)
+            # The owner is told, with a count and nothing of the words: it is on the list they review, so it shows in What June Did.
+            self.state.record_change(
+                "changed", f"Removed {gone} fact{'s' if gone != 1 else ''} waiting for your review",
+                detail="They held a code or a password.", on_her_own=True,
+            )
 
     async def stop(self) -> None:
         task, self._task = self._task, None
