@@ -1124,9 +1124,8 @@ def test_the_workroom_is_warmed_when_the_server_starts_so_the_first_command_does
     class Counting(Fake):
         prepared = 0
 
-        async def prepare(self):
+        async def warm(self):
             Counting.prepared += 1
-            await super().prepare()
 
     warm = Rooms(rig.settings, rig.gate, backend=Counting(), mode="auto")
     asyncio.run(warm.warm())
@@ -1138,7 +1137,7 @@ def test_the_workroom_is_warmed_when_the_server_starts_so_the_first_command_does
 
 def test_a_workroom_that_cannot_warm_up_only_logs_it(rig):
     class Broken(Fake):
-        async def prepare(self):
+        async def warm(self):
             raise OSError("no vm")
 
     asyncio.run(Rooms(rig.settings, rig.gate, backend=Broken(), mode="auto").warm())  # does not raise
@@ -1162,3 +1161,35 @@ def test_a_real_server_warms_the_workroom_when_it_starts(settings, tmp_path, mon
     with TestClient(create_app(dataclasses.replace(settings, source=config)), client=("127.0.0.1", 50000)):
         pass
     assert warmed == [1]
+
+
+def test_warming_a_lima_vm_starts_one_that_is_stopped_and_creates_nothing(monkeypatch):
+    from june_server import workroom
+
+    calls = []
+
+    async def listed(argv):
+        return "other Running\n"  # no june-workroom VM yet
+
+    async def run(argv):
+        calls.append(argv[1])
+
+    monkeypatch.setattr(workroom, "_output", listed)
+    monkeypatch.setattr(workroom, "_call", run)
+    lima = workroom.Lima("limactl")
+    asyncio.run(lima.warm())
+    assert calls == []  # nothing is created or downloaded for a VM that is not there
+
+    async def stopped(argv):
+        return f"{lima.VM} Stopped\n"
+
+    monkeypatch.setattr(workroom, "_output", stopped)
+    asyncio.run(lima.warm())
+    assert calls == ["start"]  # a stopped one is only started: no room, no command inside
+
+    async def running(argv):
+        return f"{lima.VM} Running\n"
+
+    monkeypatch.setattr(workroom, "_output", running)
+    asyncio.run(lima.warm())
+    assert calls == ["start"]

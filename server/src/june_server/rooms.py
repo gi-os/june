@@ -809,12 +809,13 @@ class Rooms:
     # --- rooms ---
 
     async def warm(self) -> None:
-        """Start what the workroom runs on (a Mac's VM) when the server starts, so the first approved command does not wait
-        about a minute for it. A failure is only logged: the command that needs it says what is wrong."""
+        """Start what the workroom runs on, if it is already there (a Mac's stopped VM), when the server starts, so the first
+        approved command does not wait about a minute for it. It only boots: nothing is created, downloaded or run inside, and
+        no room is started. A failure is only logged: the command that needs it says what is wrong."""
         if not self.on:
             return
         try:
-            await self.backend.prepare()
+            await self.backend.warm()
         except asyncio.CancelledError:
             raise
         except Exception as problem:  # noqa: BLE001

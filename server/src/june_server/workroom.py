@@ -143,6 +143,10 @@ class Backend:
     async def prepare(self) -> None:
         """Whatever must exist before the room starts (a network, a VM)."""
 
+    async def warm(self) -> None:
+        """Make the first room start sooner, when the server starts and no one has asked for anything yet. Only what is
+        already here and only boots: it creates nothing, downloads nothing and runs nothing inside. Nothing by default."""
+
     def start_command(self) -> list[str]:
         raise NotImplementedError
 
@@ -238,6 +242,14 @@ class Lima(Backend):
         if self.VM not in status:
             await _call([self.program, "create", "--name", self.VM, *self.CREATE])
         if status.get(self.VM) != "Running":
+            await _call([self.program, "start", "--tty=false", self.VM])
+
+    async def warm(self) -> None:
+        """Start the VM if it exists and is stopped (about a minute). A VM that does not exist is not created here: that
+        downloads an image, and it waits for the first thing that needs a room."""
+        listed = await _output([self.program, "list", "--format", "{{.Name}} {{.Status}}"])
+        status = dict(line.split(" ", 1) for line in listed.splitlines() if " " in line)
+        if self.VM in status and status[self.VM] != "Running":
             await _call([self.program, "start", "--tty=false", self.VM])
 
     def start_command(self) -> list[str]:
