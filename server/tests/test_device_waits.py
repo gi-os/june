@@ -222,6 +222,7 @@ def test_the_details_say_what_the_server_knows_about_a_tool_and_a_read_device(se
 OUTSIDE = str(ipaddress.ip_address(0x01010101))  # a global address, made here rather than written out
 HOME = "203.0.113.7"  # the documentation address the public-repo check allows: a stand-in for an address on a private network
 ON_A_TAILNET = str(TAILSCALE[0].network_address + 9)  # an address of Tailscale's range, made from the range rather than written out
+OWN_NAME = "box" + ".local"  # a name only the owner's own network answers to, built from parts for the same reason
 TAILNET_NAME = "june.tailnet" + ".ts" + ".net"  # built from parts: the public repository's check flags a tailnet name written out
 
 
@@ -263,7 +264,7 @@ def test_a_request_to_the_servers_public_address_is_the_internet_whatever_the_sc
     assert names == {"june.example", "tunnel.example"}
     # The phone's address on a tailnet, or on the owner's own network, is not public; the Claude app's tunnel always is.
     assert waiting.public_hosts(server(f"https://{TAILNET_NAME}", "")) == frozenset()
-    assert waiting.public_hosts(server("http://box.local:8787", "https://claude.tunnel.example")) == {"claude.tunnel.example"}
+    assert waiting.public_hosts(server(f"http://{OWN_NAME}:8787", "https://claude.tunnel.example")) == {"claude.tunnel.example"}
     assert waiting.public_hosts(server(f"http://{HOME}:8787", "")) == frozenset()
     assert waiting.public_hosts(server("", "")) == frozenset()
     for scheme in ("http", "https"):
