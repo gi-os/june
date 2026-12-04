@@ -59,6 +59,7 @@ from dataclasses import dataclass, field
 
 from . import clock
 from .brain import ModelError, describe, looks_broken, recall, scheduled, tidy
+from .activity import Undo
 from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
 from .life import _event_line, _hhmm
@@ -868,6 +869,66 @@ class Worker:
             if record.get("undone"):
                 self.state.undone.add(record["id"])
 
+    def _take_back_photo_notes(self, ids: list[str], days: set[dt.date]) -> None:
+        """What June read from photo days that now have nothing on the calendar goes (a photo count was all there was to
+        say). That is a change to memory, so it is one wiki change with a line in What June Did and an Undo, and the
+        Learned lines that added those facts are brought up to date."""
+        change = f"chg_worker_photos_{secrets.token_hex(4)}"
+        taken = self.state.importer.drop_derived("photos", ids, change=change)
+        if not taken["removed"]:
+            return
+        n, day_count = len(taken["removed"]), len(days)
+        self.state.record_change(
+            "removed",
+            f"Took back what I'd read from {plural(day_count, 'day')} of photos",
+            detail=f"{plural(n, 'note')} removed. The photo counts on those pages stay.",
+            why="Nothing on your calendar those days, so a count of photos was all there was to go on.",
+            on_her_own=True,
+            undo=Undo("photos.restore", "Undo", {"change": change, "notes": taken["notes"]}),
+            count=n,
+            noun="note",
+        )
+        self._reconcile_photo_lines()
+
+    def restore_photo_notes(self, args: dict) -> None:
+        """Undo for ``_take_back_photo_notes`` (the Undo in What June Did): put the notes back, as they were."""
+        wiki = self.state.mine
+        try:
+            wiki.store.undo(args["change"])
+        except UndoConflict:
+            raise ApiError(409, "conflict", "Later changes built on this one, so it can't be undone cleanly") from None
+        except WikiError:
+            raise ApiError(409, "conflict", "This can't be undone any more") from None
+        wiki.index.rebuild(wiki.store.pages(), wiki.store.head())
+        self.state.importer.restore_notes(args.get("notes") or {})
+        self._reconcile_photo_lines()
+
+    def _reconcile_photo_lines(self) -> None:
+        """Learned lines that say "Added N facts from your photos" count what is still there: a line with nothing left is
+        hidden (it can't offer a Remove that does nothing), and one that comes back with an Undo is shown again. A line
+        you removed yourself stays removed."""
+        store = self.state.mine.store
+        with self._kept_lock:
+            for record in self.changes.values():
+                if record.get("kind") != "facts" or record.get("source") != "photos":
+                    continue
+                if record.get("undone") and not record.get("cleaned"):
+                    continue
+                left = len(store.facts_added_by(record["id"]))
+                made = (record.get("counts") or {}).get("facts", 0)
+                if not made:
+                    continue
+                if left == 0:
+                    record["undone"] = record["cleaned"] = True
+                    self.state.undone.add(record["id"])
+                else:
+                    record["undone"] = record["cleaned"] = False
+                    self.state.undone.discard(record["id"])
+                    record["counts"]["facts"] = min(made, left)
+                    record["text"] = self._words(record)
+                    self._show(record)
+            self._write("changes.json", list(self.changes.values()))
+
     def undo(self, change_id: str) -> None:
         """Take back one of this worker's Learned entries (called by `State.undo`)."""
         record = self.changes[change_id]
@@ -875,7 +936,15 @@ class Worker:
         try:
             wiki.store.undo(change_id)
         except UndoConflict:
-            raise ApiError(409, "conflict", "Later changes built on this one, so it can't be undone cleanly") from None
+            if record["kind"] != "facts":
+                raise ApiError(409, "conflict", "Later changes built on this one, so it can't be undone cleanly") from None
+            # Some of what it added was taken away since (see ``_take_back_photo_notes``): Remove takes what is left.
+            with wiki.store.batch(f"Remove what June added ({change_id})", job="worker"):
+                for page_id, fact_id in wiki.store.facts_added_by(change_id):
+                    try:
+                        wiki.store.remove_fact(page_id, fact_id)
+                    except (NoSuchPage, OwnersWord, WikiError):
+                        continue  # gone already, or you made it yours
         except WikiError as problem:
             log.info("Nothing to take back for %s: %s", change_id, problem)
         wiki.index.rebuild(wiki.store.pages(), wiki.store.head())
@@ -1041,10 +1110,15 @@ class Worker:
             found, done = self._groups(source, ids, items, "calendar" not in withheld)
             fresh: list[Group] = []
             stale: list[str] = []
+            plain_ids: list[str] = []
+            plain_days: set[dt.date] = set()
             for group in found:
                 seen = (self.kept.get("seen") or {}).get(group.key)
                 if group.plain:
-                    stale += group.ids  # what the calendar made of these photos is gone: no model is asked, the reading goes
+                    # What the calendar made of these photos is gone: no model is asked, the reading goes. It is a change to
+                    # what June knows, so it is written down in What June Did, with an Undo (see ``_take_back_photo_notes``).
+                    plain_ids += group.ids
+                    plain_days.add(group.day)
                     done += group.ids
                     with self._kept_lock:
                         (self.kept.get("seen") or {}).pop(group.key, None)
@@ -1057,6 +1131,8 @@ class Worker:
                 stale += group.ids  # not what was read before (a photo added, the calendar of that day edited): what it found goes
             if stale:
                 await asyncio.to_thread(importer.drop_derived, source, stale)
+            if plain_ids:
+                await asyncio.to_thread(self._take_back_photo_notes, plain_ids, plain_days)
             if done:
                 self._unqueue(source, done)
             if fresh:

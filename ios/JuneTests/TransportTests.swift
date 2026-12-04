@@ -31,8 +31,8 @@ struct TransportTests {
 struct ErrorMessageTests {
 
     @Test func networkErrorsArePlain() {
-        #expect(URLError(.cannotFindHost).userMessage == "Could not find the server. Check that Tailscale is on.")
-        #expect(URLError(.timedOut).userMessage == "Could not reach the server. Check that Tailscale is on.")
+        #expect(URLError(.cannotFindHost).userMessage == "Could not reach the server. Check that it is on, and that this phone is on home Wi-Fi or Tailscale.")
+        #expect(URLError(.timedOut).userMessage == "Could not reach the server. Check that it is on, and that this phone is on home Wi-Fi or Tailscale.")
         #expect(URLError(.appTransportSecurityRequiresSecureConnection).userMessage == "Use https for this server.")
         #expect(URLError(.serverCertificateUntrusted).userMessage == "Could not connect securely to the server.")
     }

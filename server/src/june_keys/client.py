@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 from pathlib import Path
 from typing import Any
 
@@ -11,9 +12,11 @@ from . import wire
 class KeysError(Exception):
     """Keys said no, or didn't answer. The message is plain and never holds a secret."""
 
-    def __init__(self, message: str, status: int = 0) -> None:
+    def __init__(self, message: str, status: int = 0, kind: str = "", code: str = "") -> None:
         super().__init__(message)
         self.status = status
+        self.kind = kind  # for Outlook: sign_in, later or refused (see june_keys.microsoft)
+        self.code = code
 
 
 class KeysClient:
@@ -27,8 +30,8 @@ class KeysClient:
         except wire.Unreachable:
             raise KeysError("June's keys don't answer. Check that the Keys service runs on the home server.") from None
         if status != 200:
-            said = value.get("error") if isinstance(value, dict) else None
-            raise KeysError(str(said or "June's keys said no."), status)
+            said = value if isinstance(value, dict) else {}
+            raise KeysError(str(said.get("error") or "June's keys said no."), status, str(said.get("kind") or ""), str(said.get("code") or ""))
         return value, uid
 
     def status(self) -> tuple[dict, int | None]:
@@ -66,6 +69,51 @@ class KeysClient:
             response = connection.getresponse()
             return response.status, response.read(1_000_000)
         except OSError:
+            raise KeysError("June's keys don't answer. Check that the Keys service runs on the home server.") from None
+        finally:
+            connection.close()
+
+    # --- Outlook (june_keys.outlook): Keys holds the tokens, Core never sees them ---
+
+    def outlook_trade(
+        self, client_id: str, authority: str | None, code: str, verifier: str, tenant: str, pin: tuple[str, str] | None, epoch: int,
+    ) -> dict:
+        """Hand Keys a sign-in's code and PKCE verifier, with the epoch it started under. Answers the tenant and user it signed in as."""
+        value, _ = self._ask("POST", "/outlook/trade", {
+            "client_id": client_id, "authority": authority or "", "code": code, "verifier": verifier, "tenant": tenant,
+            "pin": list(pin) if pin else None, "epoch": epoch,
+        })
+        return value if isinstance(value, dict) else {}
+
+    def outlook_check(self) -> None:
+        """That Keys has a working token (refreshed if it had to be). Never the token."""
+        self._ask("POST", "/outlook/check", {})
+
+    def outlook_clear(self, epoch: int) -> bool:
+        """A disconnect (or an abandoned sign-in) at ``epoch``: Keys raises its floor to it and removes the tokens if
+        they were kept at that epoch or older, never newer ones."""
+        value, _ = self._ask("POST", "/outlook/clear", {"epoch": epoch})
+        return bool(isinstance(value, dict) and value.get("cleared"))
+
+    def outlook_get(self, target: str, headers: dict | None = None, most: int = 8_000_000) -> tuple[int, dict, bytes]:
+        """One Graph read through Keys: (status, the answer's headers, at most ``most`` bytes of its body)."""
+        import json
+
+        connection = wire.UnixConnection(self.socket, self.timeout)
+        try:
+            connection.request("GET", "/outlook/graph" + target, headers={**(headers or {}), "x-june-most": str(most)})
+            response = connection.getresponse()
+            kept = {name.lower(): value for name, value in response.getheaders()}
+            raw = response.read(most)
+            if response.status >= 400 and kept.get("content-type", "").startswith("application/json"):
+                try:
+                    said = json.loads(raw)
+                except ValueError:
+                    said = None
+                if isinstance(said, dict) and said.get("kind") in ("sign_in", "later", "refused"):  # Keys' own answer, not Graph's
+                    raise KeysError(str(said.get("error") or "June's keys said no."), response.status, said["kind"], str(said.get("code") or ""))
+            return response.status, kept, raw
+        except (OSError, http.client.HTTPException):
             raise KeysError("June's keys don't answer. Check that the Keys service runs on the home server.") from None
         finally:
             connection.close()

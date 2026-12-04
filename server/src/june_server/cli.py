@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import dataclasses
 import logging
 import os
@@ -13,7 +14,7 @@ from pathlib import Path
 import uvicorn
 
 from . import CONTRACT_VERSION, __version__
-from .config import find_config, load_settings
+from .config import find_config, load_or_exit, load_settings
 from .home import base_folder, resolve_config
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -67,6 +68,18 @@ class Server(uvicorn.Server):
         super().handle_exit(sig, frame)
 
 
+def log_config() -> dict:
+    """uvicorn's logging, with the access line written from the message like every other line.
+
+    ``install_log_redaction`` folds a record's arguments into its message, and redacts it, when the
+    record is made. uvicorn's own access formatter reads those arguments, so with it every request
+    wrote a traceback to the log instead of its line.
+    """
+    config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    config["formatters"]["access"] = dict(config["formatters"]["default"])
+    return config
+
+
 def installed_config(explicit: Path | None) -> Path | None:
     """The config for a server started by hand, found the way ``june setup`` and ``june doctor`` find it.
 
@@ -108,6 +121,8 @@ def check(argv: list[str]) -> None:
 
     print(f"June server {__version__}, API contract v{CONTRACT_VERSION}")
     line("Config", None if settings.source is None else True, str(settings.source or "none found, using built-in defaults"))
+    for warning in settings.warnings:
+        line("Config", None, f"warning: {warning}")
 
     folder = settings.server.data_dir
     try:
@@ -267,7 +282,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    settings = dataclasses.replace(load_settings(installed_config(args.config)), pair_code=args.pair_code)
+    settings = dataclasses.replace(load_or_exit(installed_config(args.config), "june-server"), pair_code=args.pair_code)
     host = args.host or settings.server.host
     port = args.port or settings.server.port
     from .app import create_app  # here, not at the top: the whole app is slow to load, and `june --help` and most commands don't start it
@@ -297,7 +312,7 @@ def main(argv: list[str] | None = None) -> None:
             print("         server can try to guess it.")
     print(flush=True, end="")
 
-    config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=5)
+    config = uvicorn.Config(app, host=host, port=port, log_config=log_config(), timeout_graceful_shutdown=5)
     Server(config, on_exit=app.state.june.close_streams).run()
 
 

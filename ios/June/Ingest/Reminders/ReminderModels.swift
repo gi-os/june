@@ -216,7 +216,7 @@ extension Array where Element == ReminderItem {
 /// "Today, 9:00 AM", "Tomorrow", "Mon, Dec 7".
 enum ReminderDueText {
     static func text(_ due: ReminderDue, now: Date = .now, calendar: Calendar = .current) -> String {
-        let locale = Locale(identifier: "en_US")
+        let locale = calendar.locale ?? .autoupdatingCurrent
         let date = due.date(in: calendar)
         let day: String
         if calendar.isDate(date, inSameDayAs: now) {
