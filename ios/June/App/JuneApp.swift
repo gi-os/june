@@ -78,6 +78,8 @@ struct JuneApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                // One accent for the whole app: clay (docs/design.md). Controls without their own tint use it.
+                .tint(.clay)
                 .environment(store)
                 .environment(setupStore)
                 .environment(actions)
