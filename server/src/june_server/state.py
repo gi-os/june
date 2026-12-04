@@ -500,6 +500,7 @@ class State:
         self.privacy.on_change = self.services.drop_unkept
         # Mail and Messages, read for real on a home server (see inbox/).
         self.inbox = Inbox(self)
+        self.outlook.forget_read = self.inbox.forget_outlook  # a sign-out takes the work account's mail with it
         self.mail_drafts = ImapDrafts(self.inbox.accounts)  # the owner's Drafts folder (a test puts a fake here)
         self.onboarding = Onboarding(
             settings,
@@ -1785,6 +1786,7 @@ class State:
                     # What it can read at all: connected, and not kept home from this model (nor by a kept space).
                     withheld = frozenset(turn.get("withheld") or ())
                     can_read = self.inbox.readable(withheld | self.agent_tools._in_kept_spaces(withheld))
+                    can_read = {"mail" if source == "outlook" else source for source in can_read}  # work mail passes the gate as mail
                     wanted = str(args.get("source") or "").strip().lower()
                     counts = bool(can_read & {wanted} if wanted else can_read)  # nothing to read: the tool says why, using no limit
                 if name == "search_messages" and counts and not str(args.get("source") or "").strip():

@@ -78,7 +78,7 @@ log = logging.getLogger("june.outlook")
 ID = "con_outlook"
 NAME = "Outlook"
 # What this release does, in the Setup row and after "June could" on the OK card. Reading comes with the mail reader.
-DOES = "Keep your work account signed in. Reading it comes in a later update"
+DOES = "Read your work mail. Calendar and contacts come later"
 STATE_LIFETIME = 600.0  # seconds a sign-in's state is good for
 LIMIT = 70.0  # seconds any one call to Microsoft or Keys may take under the lifecycle lock (rule 1)
 REFRESH_BEFORE = 300.0  # seconds before an access token runs out that it is refreshed
@@ -165,6 +165,7 @@ class Outlook:
         self.ask_to_connect: Callable[[Outlook], None] = lambda outlook: None  # the ``mcp.connect`` OK
         self.keep_home: Callable[[str], None] = lambda category: None  # puts a category in never_send
         self.sign_in_changed: Callable[[str, str], None] = lambda connector_id, account_id: None
+        self.forget_read: Callable[[], None] = lambda: None  # drops the mail read from the account (``Inbox.forget_outlook``)
 
     # --- the lifecycle lock and the epoch (rules 1 and 2) ---
 
@@ -290,6 +291,7 @@ class Outlook:
                 self.vault.clear()
             self.status, self.detail = "off", self.blocked
             self.sign_in_changed(ID, "main")
+            self.forget_read()  # what was read from this account goes with its sign-in: the next one may be another account
             log.info("%s signed out", ID)
             if self.keys is not None:
                 await self._clear_keys(epoch)  # what Keys holds at this epoch or older, never anything newer (rule 4)
@@ -357,7 +359,7 @@ class Outlook:
     async def decline(self, about: str | None = None) -> None:
         await self.sign_out(about)
 
-    async def disconnect(self, forget: bool) -> None:  # noqa: ARG002 - nothing has been read yet, so nothing more to forget
+    async def disconnect(self, forget: bool) -> None:  # noqa: ARG002 - a sign-out always forgets what was read (sign_out)
         await self.sign_out()
 
     def set_label(self, label: str) -> None:

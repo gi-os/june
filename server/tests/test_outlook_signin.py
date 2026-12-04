@@ -166,10 +166,10 @@ def test_signing_in_keeps_the_account_home_and_waits_for_the_ok(home, ms):
     shown = {d["id"]: d["value"] for d in proposal["details"]}
     assert proposal["tier"] == "auth" and (proposal["intent"]["kind"], proposal["intent"]["target"]) == ("mcp.connect", ID)
     assert shown["changes"] == "June can only read here"
-    # This release reads nothing yet: the card and the row say so, and don't promise mail, calendar or contacts.
+    # This release reads mail only: the card and the row say so, and say calendar and contacts come later.
     for words in (proposal["summary"], shown["does"], source(home)["does"]):
-        assert "later update" in words and not any(promise in words for promise in ("read your work mail", "calendar and contacts"))
-    assert proposal["summary"] == "Outlook is signed in. June could keep your work account signed in. Reading it comes in a later update."
+        assert "read your work mail" in words.lower() and "come later" in words
+    assert proposal["summary"] == "Outlook is signed in. June could read your work mail. Calendar and contacts come later."
     decide(home, proposal)
     until(lambda: source(home)["status"] == "on")
 
