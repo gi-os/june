@@ -232,6 +232,7 @@ class ThreadRecord:
     kinds: list[str] = field(default_factory=list)  # a card's source kinds (for what stays home)
     seed_outside: str | None = None  # the seed held outside text when the thread started
     cloud_ids: list[str] | None = None  # the seed messages Claude took part in (seen with what came after them)
+    masked: bool = False  # a card's seed was masked part by part when it was made; one kept from before is masked as it is handed on
 
     def to_json(self) -> dict:
         return {
@@ -241,6 +242,7 @@ class ThreadRecord:
             "kinds": self.kinds,
             "seed_outside": self.seed_outside,
             "cloud_ids": self.cloud_ids,
+            "masked": self.masked,
         }
 
     @classmethod
@@ -252,6 +254,7 @@ class ThreadRecord:
             kinds=[str(kind) for kind in raw.get("kinds") or []],
             seed_outside=raw.get("seed_outside") or None,
             cloud_ids=[str(i) for i in raw["cloud_ids"]] if isinstance(raw.get("cloud_ids"), list) else None,
+            masked=bool(raw.get("masked")),
         )
 
 
@@ -399,7 +402,9 @@ class Chat:
         if record is None:
             return []
         if not withheld:
-            return [_masked(message) for message in record.seed] if record.card else list(record.seed)  # a card's, also one saved before
+            if record.card and not record.masked:  # a card's seed kept from before: only its text is left, so it is masked as one text
+                return [message.model_copy(update={"text": redact_all(message.text)}) for message in record.seed]
+            return list(record.seed)
         if record.card:
             card = record.seed[0] if record.seed else None
             return [
@@ -474,7 +479,7 @@ class Chat:
             updated_at=now,
             count=0,
         )
-        record = ThreadRecord(thread=thread, seed=seed, card=is_card, kinds=record_kinds)
+        record = ThreadRecord(thread=thread, seed=seed, card=is_card, kinds=record_kinds, masked=is_card)
         if not is_card:
             record.seed_outside = self.state.outside.carried(seed)
             record.cloud_ids = cloud_ids
@@ -517,17 +522,18 @@ class Chat:
 
     @staticmethod
     def _card_message(card: Card) -> Message:
-        """The card, as June has it in view: what she showed on Today, said by her. Masked (``_masked``), since it goes to
-        the model with the owner's next message."""
-        lines = [f"(The Today card they're asking about. {card.tag}: {card.title})"]
+        """The card, as June has it in view: what she showed on Today, said by her. It goes to the model with the owner's
+        next message, so it is masked with the rules every text handed on uses (``redact_all``), part by part: the title by
+        itself, the body as one text (a rule can need two of its lines), each source's title by itself."""
+        lines = [f"(The Today card they're asking about. {card.tag}: {redact_all(card.title)})"]
         if card.body:
-            lines.append(card.body)
+            lines.append(redact_all(card.body))
         if card.sources:
-            lines.append("From: " + "; ".join(source.title for source in card.sources[:8]))
-        return _masked(Message(
+            lines.append("From: " + "; ".join(redact_all(source.title) for source in card.sources[:8]))
+        return Message(
             id=f"card_{card.id}", role="june", text="\n".join(lines), created_at=card.created_at,
             memory=[], tools=[], skills=[], model="",
-        ))
+        )
 
     def _link_card(self, card_id: str, thread_id: str) -> None:
         """Tell the app the card now has a thread (a live card is sent again on Today's stream)."""
@@ -999,12 +1005,6 @@ def _short(text: str, most: int) -> str:
 
 
 PLAIN_TITLE = "About: a message"
-
-
-def _masked(message: Message) -> Message:
-    """A card's seed as it is kept and handed to the model: masked line by line with the rules every text handed on uses
-    (``redact_all``)."""
-    return message.model_copy(update={"text": "\n".join(redact_all(line) for line in message.text.split("\n"))})
 
 
 def _title(text: str) -> str:

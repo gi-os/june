@@ -12,6 +12,7 @@ import pytest
 
 from june_server import clock
 from june_server.models import Card, SourceRef
+from june_server.threads import Chat, ThreadRecord
 from test_real_server import real_settings, start  # noqa: F401 (fixtures)
 from test_redact import TOKEN, url
 from test_threads import Scripted, said, send
@@ -104,10 +105,30 @@ def test_a_cards_seed_is_masked_and_so_is_one_kept_from_before(june):
     assert "Your parcel is held at the depot" in seen and "Parcel notice" in seen
     assert "482913" not in seen and "removed]" in seen
 
-    # A seed kept before this change holds the card's words as they were: it is masked when it is handed on.
+    # A seed kept before this change holds the card's words as they were: it is masked, as one text, when it is handed on.
     record = state.chat.threads[thread["id"]]
+    assert record.masked is True and ThreadRecord.from_json({k: v for k, v in record.to_json().items() if k != "masked"}).masked is False
+    record.masked = False
     record.seed = [record.seed[0].model_copy(update={"text": f"(The Today card they're asking about.)\nFrom: {LINK}; PASSWD=Sup3rS3cret!"})]
     june.brain.then("Nothing more on it.")
     send(june, "anything else?", thread=thread["id"])
     seen = said(june.brain.prompts[-1])
     assert TOKEN[:16] not in seen and "Sup3rS3cret!" not in seen and "removed]" in seen
+
+
+def seed_of(body: str | None = None, sources: tuple[str, ...] = ()) -> str:
+    card = Card(
+        id="card_note", kind="other", tag="Mail", pebble="sage", title="A note", body=body, actions=[],
+        sources=[SourceRef(kind="mail", id=f"src_mail_{n}", title=title, at=at(9)) for n, title in enumerate(sources)], created_at=at(9),
+    )  # fmt: skip
+    return Chat._card_message(card).text
+
+
+def test_a_cards_body_is_masked_as_one_text_and_each_source_by_itself():
+    # A rule that needs two of the body's lines still finds them.
+    assert "Rq7$vLm3" not in seed_of(body="Your new password is below:\nRq7$vLm3")
+    assert "maple-Otter9" not in seed_of(body="maple-Otter9\nis your new password")
+    # A source whose mask runs to its end takes none of the sources after it.
+    seed = seed_of(sources=("the guest wifi password is lighthouse77", "Paid the gas bill", "Called the dentist back"))
+    assert "lighthouse77" not in seed and "removed]" in seed
+    assert "; Paid the gas bill; Called the dentist back" in seed
