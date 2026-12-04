@@ -51,6 +51,7 @@ from .brain import SCHEDULED, SOURCE_CATEGORY, ModelError
 from .errors import ApiError, not_found
 from .models import Card, ImageRef, Message, Proposal, Queue, QueueItem, Steer, Thread, ThreadFrom, ThreadLink, dump, iso
 from .privacy import Route
+from .saving import append_line
 from .redact_text import redact_all
 from .memory.personal import stays_personal
 
@@ -567,16 +568,14 @@ class Chat:
         """A message in a side thread, kept like main's."""
         if message.thread != thread_id:
             message = message.model_copy(update={"thread": thread_id})
+        path = self._thread_log(thread_id)
+        if path is not None:
+            append_line(path, message.model_dump_json(by_alias=True, exclude_none=True) + "\n")  # first: ``NotSaved`` keeps nothing
         self.messages.setdefault(thread_id, []).append(message)
         record = self.threads.get(thread_id)
         if record is not None:
             record.thread = record.thread.model_copy(update={"updated_at": message.created_at})
             self._save_threads()
-        path = self._thread_log(thread_id)
-        if path is not None:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as log_file:
-                log_file.write(message.model_dump_json(by_alias=True, exclude_none=True) + "\n")
         return message
 
     def page(self, thread_id: str, before: str | None, limit: int) -> list[Message]:
@@ -637,7 +636,6 @@ class Chat:
         waits = lane.working or bool(lane.jobs)
         if waits and len(lane.waiting) >= MOST_WAITING:
             raise ApiError(409, "conflict", f"{MOST_WAITING} messages are already waiting here. Wait for June to catch up.")
-        self._bring_back(thread_id)
         item = Waiting(id=state._next_message_id(), thread=thread_id, text=text, created_at=clock.now(), images=images, agent=agent)
         reply = self._reply(item)
         if waits:
@@ -646,7 +644,13 @@ class Chat:
             reply.emit("queued", {"id": item.id, "position": self.position(lane, item.id)})
         else:
             lane.current = item  # started at once: in the history now, as before there was a queue
-            self._take_in(item)
+            try:
+                self._take_in(item)
+            except ApiError:  # the disk can't take the message (``NotSaved``, a 503): nothing was started, kept or brought back
+                lane.current = None
+                self.replies.pop(item.id, None)
+                raise
+        self._bring_back(thread_id)
         self._kick(lane)
         return reply, waits
 
@@ -776,7 +780,11 @@ class Chat:
                     lane.current = lane.jobs.pop(0)
                     if isinstance(lane.current, Waiting):
                         self._save_queue()
-                        self._take_in(lane.current)
+                        try:
+                            self._take_in(lane.current)
+                        except ApiError as problem:  # the disk can't take it now: its reply says so, and the ones behind it go on
+                            self._not_taken(lane, lane.current, problem)
+                            continue
                 job = lane.current
                 try:
                     if isinstance(job, Waiting):
@@ -787,6 +795,15 @@ class Chat:
                     lane.current = None
         finally:
             lane.worker = None
+
+    def _not_taken(self, lane: Lane, item: Waiting, problem: ApiError) -> None:
+        """A message whose turn came and could not be kept in the history (a full disk): it is not answered, its reply ends with
+        the reason in words, and the lane goes on with what waits behind it."""
+        log.warning("A message waiting in chat could not be kept: %s", problem.message)
+        lane.current = None
+        reply = self.replies.get(item.id)
+        if reply is not None:
+            reply.emit("error", {"code": problem.code, "message": problem.message})
 
     def _take_in(self, item: Waiting) -> None:
         """A message's turn came: from here it's in the history, at this point in it (and with this time, so the
@@ -860,8 +877,9 @@ class Chat:
             guarded = bool(withheld) and agent != "claude" and not state.on_claude
             texts = []
             while lane.steers and not (guarded and private(lane.steers[0].text)):
-                note = lane.steers.pop(0)
-                message = state.add_your_message(note.text, None, thread=lane.thread, steer=True)
+                note = lane.steers[0]
+                message = state.add_your_message(note.text, None, thread=lane.thread, steer=True)  # the disk can't take it: it stays waiting
+                lane.steers.pop(0)
                 note.status, note.message_id = "read", message.id
                 self._tell(lane, note)
                 texts.append(note.text)

@@ -107,6 +107,39 @@ def put(path: Path, text: str, mode: int = 0o600) -> None:
         raise
 
 
+_write_bytes: Callable[[int, memoryview], int] = os.write  # how the bytes of a line go out: a test stands in for the disk with its own
+
+
+def append_line(path: Path, line: str, mode: int = 0o600) -> None:
+    """Add one line to a log, whole or not at all, and ``NotSaved`` (a 503 in words, ``kept`` false: nothing changed) when
+    it can't be. A disk that takes only part of the line (a full one) is cut back to where the line began, so the log never
+    holds half a line for the next one to be glued to. This is for what only gives something (a chat message): it never
+    takes the reserve, which is kept for a change that takes power away."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, mode)
+    except OSError as problem:
+        raise NotSaved(words(problem, takes=False), kept=False, why=cause(problem)) from None
+    try:
+        size = os.fstat(fd).st_size
+        rest = memoryview(line.encode("utf-8"))
+        try:
+            while rest:
+                written = _write_bytes(fd, rest)
+                if not written:
+                    raise OSError(errno.EIO, "short write")
+                rest = rest[written:]
+        except OSError:
+            with contextlib.suppress(OSError):  # the next writer finds it as it is, and says why it can't write
+                if os.fstat(fd).st_size > size:
+                    os.ftruncate(fd, size)
+            raise
+    except OSError as problem:
+        raise NotSaved(words(problem, takes=False), kept=False, why=cause(problem)) from None
+    finally:
+        os.close(fd)
+
+
 FIX = "Free some space on the server's disk."
 
 
