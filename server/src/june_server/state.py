@@ -356,6 +356,7 @@ class State:
         self.saver = Saver(settings.server.data_dir if self.real else None)
         self.saver.on_news = self._disk_news
         self._saver_job: asyncio.Task | None = None
+        self._log_told = 0  # how many half lines cut off the gate's log the owner has been told of (``_tell_log``)
         # Held while June runs, so `june places apply` and `undo` (they change the importer's notes on disk) can't run next to her.
         self._data_lock = hold_data_folder(settings.server.data_dir) if self.real else None
         for ref in sample.IMAGES.values():
@@ -598,6 +599,7 @@ class State:
             self.inbox.start()
         if self.real:
             self._tell_restart()
+            self._tell_log()
         if self.real and self.rooms.on:
             self._warming = asyncio.create_task(self.rooms.warm())  # the first approved command should not wait for the VM
         self.checkins.start()
@@ -648,6 +650,28 @@ class State:
                 ), where)
             except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
                 log.warning("Could not say that a restart ended %s (%s)", proposal_id, type(problem).__name__)
+
+    def _tell_log(self) -> None:
+        """A half line cut off the end of the gate's log (a power cut, a full disk) is said to the owner once: an entry in What
+        June Did and a line in the chat. Both are keyed by the number of the log line that says so, so a second start adds nothing."""
+        repairs = getattr(self.gate.sentinel, "repairs", [])
+        while self._log_told < len(repairs):
+            seq, _bytes = repairs[self._log_told]
+            self._log_told += 1
+            try:
+                self.activity.record(
+                    "other", "Set aside half a line of the log",
+                    detail="The log ended in half a line, after a power cut or a full disk. It was kept apart, and the log goes on from the last whole line.",
+                    key=f"log-repaired:{seq}",
+                )
+                message_id = f"msg_say_log_repaired_{seq}"
+                if message_id not in {m.id for m in self.messages}:
+                    self.keep(Message(
+                        id=message_id, role="june", text="My log ended in half a line, after a power cut or a full disk. I kept the half line apart, and the log goes on from the last whole line.",
+                        created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model="",
+                    ))
+            except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
+                log.warning("Could not say that half a line was cut off the log (%s)", type(problem).__name__)
 
     def _tell_tasks_cut_off(self) -> None:
         """A Desk task a restart cut off: a line in the chat, an entry in What June Did and a push, once (the activity key and
@@ -700,6 +724,8 @@ class State:
             await asyncio.gather(saver_job, return_exceptions=True)
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(self.saver.retry)  # one last try: space freed just before a restart still saves what waited
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.gate.sentinel.flush_waiting)  # and the lines of the gate's log that waited
         await self.notifier.stop()
         await self.brain_watch.stop()  # its late answers are chat turns: before the chat stops
         await self.chat.stop()
@@ -2396,14 +2422,17 @@ class State:
         """What couldn't be written is tried again every couple of seconds while any of it waits, so it is saved by itself once
         there is room, with no request and no other save needed; and the reserve is looked after every half minute (saving.py)."""
         quiet = 0.0
+        sentinel = self.gate.sentinel
         while True:
             await asyncio.sleep(SAVE_LOOK_SECONDS)
             quiet += SAVE_LOOK_SECONDS
-            if not self.saver.pending and quiet < SAVE_RESERVE_SECONDS:
+            self._tell_log()  # a half line cut off the gate's log since the last look
+            if not self.saver.pending and not sentinel.waiting_lines() and quiet < SAVE_RESERVE_SECONDS:
                 continue
             quiet = 0.0
             try:
                 await asyncio.to_thread(self.saver.retry)
+                await asyncio.to_thread(sentinel.flush_waiting)  # lines of the gate's log that could not be written yet
             except Exception:
                 log.exception("Couldn't try to save again")
 
