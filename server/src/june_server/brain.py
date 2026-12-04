@@ -794,13 +794,31 @@ def skill_counts_as(skill) -> str:
     return getattr(skill, "origin", None) or "outside"
 
 
-def recalled_outside(pages: Iterable[Page], skills: Iterable = (), text: str = "") -> bool:
+def recalled_outside(pages: Iterable[Page], skills: Iterable = (), text: str = "", alone=None) -> bool:
     """Whether what goes in the prompt for this message holds anything that isn't yours: a fact or summary
     from your own data or from outside, or the steps of a skill that isn't yours. Such a turn is tainted,
-    as after reading a web page (see ``gate.py``)."""
+    as after reading a web page (see ``gate.py``). ``alone(fact)`` names your own data that only you can have
+    written (``Importer.written_alone``): that counts as yours here."""
     words = meaningful_words(text)
-    outside = any(title_counts_as(page) != "yours" or _parts(page, words)[1] for page in pages)
+    outside = any(_shows_outside(page, words, alone) for page in pages)
     return outside or any(skill_counts_as(skill) != "yours" for skill in skills)
+
+
+def _shows_outside(page: Page, words: list[str], alone=None) -> bool:
+    if alone is None:
+        return title_counts_as(page) != "yours" or bool(_parts(page, words)[1])
+
+    def theirs(fact: Fact) -> bool:
+        return counts_as(fact) == "yours" or (counts_as(fact) == "your_data" and alone(fact))
+
+    # A page's name and June's summary came from its facts: when every one is theirs alone, so are they.
+    all_theirs = bool(page.facts) and all(theirs(fact) for fact in page.facts)
+    if title_counts_as(page) != "yours" and not all_theirs:
+        return True
+    if page.summary and not summary_held(page) and summary_counts_as(page) != "yours":
+        if not (summary_counts_as(page) == "your_data" and all_theirs):
+            return True
+    return any(not theirs(fact) for fact in _chosen(page, words))
 
 
 # --- prompt --------------------------------------------------------------------------
