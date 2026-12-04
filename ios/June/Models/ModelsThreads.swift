@@ -74,10 +74,10 @@ struct ThreadLink: Codable, Hashable, Sendable, Identifiable {
     var title: String?
     var count: Int?
 
-    /// "1 reply", "3 replies". A thread with no count yet says "Thread".
-    var repliesText: String {
+    /// "1 message", "3 messages": the same count the thread list shows, yours included. A thread with no count yet says "Thread".
+    var messagesText: String {
         guard let count, count > 0 else { return "Thread" }
-        return count == 1 ? "1 reply" : "\(count) replies"
+        return count == 1 ? "1 message" : "\(count) messages"
     }
 }
 

@@ -4,7 +4,17 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 ## Unreleased
 
-Nothing yet.
+- **Today, a day and the Map are lighter on the server when a lot is imported.** Each imported file is read once for all that a screen shows, the Map's places are worked out once until something changes, and Today's stream no longer holds up other requests while it works out its first batch.
+- **A phone can't pair over plain http any more.** June takes a pairing only over https, over Tailscale or from this computer, as approving already did and as the API contract has said since 0.10. So the setup choice "Home network only" pairs no phone: `june setup`, `june pair` and `june doctor` say so, and the choice screen and the setup guide say that anyone on the same Wi-Fi can read what the phone and June send each other. A phone that paired before keeps working for reading. To use a phone, pick Tailscale or https.
+- **Setup and doctor say what home Wi-Fi can't do.** The setup default no longer reads as if it just works, and `june doctor` warns when your setup is plain http only.
+- **SOUL.md comes from the release.** The installer copies it from the checkout it installed, and `june setup` downloads nothing.
+
+### Security
+
+- **A wrong value in the config stops the server instead of changing what it does.** Every on/off switch (`[privacy] mail`, `messages`, `work_accounts`, `[checkins] enabled`, `[worker] enabled`, `[server] docs` and the rest) takes only `true` or `false`, without quotes: a quoted `"false"` used to count as on. Numbers must be whole numbers in range, text must be text. The server says which section and key and what it accepts, in one line and with no traceback; `june doctor` and `june-server check` say the same without starting it. A file with a byte-order mark is refused with a line that says so. A misspelled key or section, which was ignored in silence, now stops the server where a typo would leave something on (`[privacy]`, `[zones]`, `[actions]`, `[outlook]`, `[push]`, `[checkins]`, `[worker]`, `[server]`, and any section name that is nearly a real one), and is a warning that names it and the closest real name everywhere else.
+### Changed
+
+- **Going back to 0.6.0 after 0.7.0 has started.** The rollback steps are written down (`server/docs/deploy.md`, `docs/releases.md`, `docs/autonomy.md`): put `sentinel.json.before-autonomy` back as `sentinel.json` before the old version starts, or it runs without the profile, caps and verdicts. What you changed under Autonomy since is not carried back. `june doctor` shows a "Rollback" line on a server that has the kept file.
 
 ## 0.7.0 (2026-12-03)
 

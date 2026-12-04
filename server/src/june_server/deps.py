@@ -11,6 +11,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.requests import HTTPConnection
 
 from .config import Settings
+from .deps_token import bearer_token  # noqa: F401 - routes import it from here
 from .errors import ApiError
 from .state import State
 from .web import access as web
@@ -46,9 +47,6 @@ def calling_device(request: Request) -> dict | None:
     return web.web_device(request)
 
 
-def bearer_token(header: str | None) -> str | None:
-    scheme, _, token = (header or "").partition(" ")
-    return token.strip() if scheme.lower() == "bearer" and token.strip() else None
 
 
 def require_device(

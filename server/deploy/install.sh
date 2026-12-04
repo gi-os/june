@@ -11,6 +11,7 @@
 #      repository, with the dependency versions in server/uv.lock. If no release tag exists
 #      yet it installs main and says so. When an allowed-signers file exists (see
 #      server/docs/deploy.md) the tag's signature must check out first.
+#      It copies that release's SOUL.md (June's personality) to ~/.june, unless one is there.
 #   3. downloads Chromium, which June's browser uses.
 #   4. runs `june setup`.
 #
@@ -127,6 +128,19 @@ if [ -n "$CONSTRAINTS" ]; then
     "git+${REPO}@${COMMIT}#subdirectory=server"
 else
   uv tool install --force --reinstall --compile-bytecode "git+${REPO}@${COMMIT}#subdirectory=server"
+fi
+
+# June's personality file comes from the release that was just checked and installed, never from the network.
+# An edited copy stays. (`june setup` only looks for the file: it downloads nothing.)
+JUNE_DIR="${JUNE_HOME:-$HOME/.june}"
+if [ ! -f "$WORK/june/SOUL.md" ]; then
+  say "This version has no SOUL.md, so June runs without a personality file."
+elif [ -e "$JUNE_DIR/SOUL.md" ]; then
+  say "Keeping the SOUL.md in $JUNE_DIR."
+elif mkdir -p "$JUNE_DIR" && cp "$WORK/june/SOUL.md" "$JUNE_DIR/SOUL.md"; then
+  say "Saved June's personality file to $JUNE_DIR/SOUL.md."
+else
+  say "Could not save SOUL.md to $JUNE_DIR. June works without it. Copy it from the repository later."
 fi
 
 rm -rf "$WORK"

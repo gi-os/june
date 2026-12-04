@@ -19,7 +19,8 @@ With a workroom (``rooms.py``), Chromium runs in a room of its own: started ther
 debugging pipe (``room_chromium``), never on a port, and driven from here with Playwright's
 ``connect_over_cdp`` through ``rooms.CdpBridge``. Its pages reach the internet only through
 the room's proxy and the gate; sign-ins are kept in ``room-state.json`` in the profile folder
-between runs. A password or a card still goes from here into the page (``fill_login``,
+between runs (on this machine, the cookies Chromium would forget when it stops are kept in
+``session-cookies.json`` there). A password or a card still goes from here into the page (``fill_login``,
 ``fill_card``), through the core's memory, at the last moment.
 """
 
@@ -32,6 +33,7 @@ import logging
 import os
 import re
 import secrets
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -61,6 +63,8 @@ RISKY = re.compile(
     re.IGNORECASE,
 )
 
+ALL_TEXT_MOST = 200_000  # the most of a page's text that is read at once, for a total or an order confirmation
+
 # Run in the page. What a control is called: its label, never what's typed in it (and a
 # password field never gives anything away). Whether it sends a form, and whether it's a search.
 _DESCRIBE = """
@@ -86,6 +90,32 @@ el => {
   const sendsTo = (submits && form) ? (el.getAttribute('formaction') ? el.formAction : form.action) || '' : '';
   return {name, submits, search, password: type === 'password', field, link, toggle, href: link ? el.href : '', sends_to: String(sendsTo)};
 }
+"""
+
+# Run in the page for one control, when June is about to click it: the words around it (its own id, name, classes and
+# title, its form's, and the start of the form's text) and where its form opens. Only the server reads these.
+_CONTEXT = """
+el => {
+  const form = el.form || el.closest('form');
+  const text = typeof el.className === 'string' ? el.className : '';
+  const own = [el.id, el.getAttribute('name'), text, el.getAttribute('title'), el.getAttribute('formaction')];
+  const around = form ? [form.id, form.getAttribute('name'), typeof form.className === 'string' ? form.className : '',
+    form.getAttribute('action'), (form.innerText || '').slice(0, 300)] : [];
+  const words = [...own, ...around].join(' ').replace(/\\s+/g, ' ').trim().toLowerCase().slice(0, 500);
+  const target = el.getAttribute('formtarget') || (form ? form.getAttribute('target') || '' : '');
+  return {words, target};
+}
+"""
+
+# Run in the page: a control that signs out, which means somebody is signed in here.
+_SIGNED_IN = """
+() => [...document.querySelectorAll('a, button, [role=button], [role=link], input[type=submit], input[type=button]')].some(el => {
+  const r = el.getBoundingClientRect();
+  if (r.width === 0 || r.height === 0) return false;
+  const said = (el.getAttribute('aria-label') || el.innerText || el.value || '').replace(/\\s+/g, ' ').trim();
+  const href = (el.getAttribute('href') || '').toLowerCase();
+  return /^(sign|log)[ -]?out\\b/i.test(said) || /^sign off$/i.test(said) || /(^|[\\/_-])(log|sign)-?out(\\b|[\\/_.?-])/.test(href);
+})
 """
 
 _FINGERPRINT = """
@@ -169,6 +199,11 @@ PAYMENT_FRAMES = (
 )
 
 
+class BrowserMissing(RuntimeError):
+    """Chromium for June's browser isn't installed on this machine. Said at once (``june install-browser`` fixes it), not
+    after Playwright has been started and has failed to find it, which took about a minute on a busy server."""
+
+
 class BrowserBusy(Exception):
     """You have the browser right now."""
 
@@ -188,6 +223,12 @@ class Backend:
     async def read(self) -> dict: ...
     async def all_text(self) -> str: ...
     async def element(self, ref: str) -> dict | None: ...
+
+    async def page_signals(self) -> dict:
+        """What the page itself shows about money: ``card_field`` (a card number field, or a payment processor's frame) and
+        ``sign_out`` (a control that signs out, so June is signed in here)."""
+        return {}
+
     async def mark(self, ref: str) -> str | None: ...
     async def click_ref(self, ref: str) -> None: ...
     async def marked_print(self, mark: str) -> str | None: ...
@@ -223,6 +264,7 @@ def room_chromium(proxy: str, folder: str) -> list[str]:
 
 
 ROOM_STATE = "room-state.json"  # the room browser's cookies and site storage, kept between runs
+SESSION_COOKIES = "session-cookies.json"  # the cookies with no expiry of the browser on this machine, kept between runs
 
 
 class PlaywrightBackend(Backend):
@@ -267,6 +309,10 @@ class PlaywrightBackend(Backend):
                 raise RuntimeError(self.rooms.refusal)
             await self._start_in_room(async_playwright)
             return
+        from .checks import chromium_installed
+
+        if not chromium_installed():
+            raise BrowserMissing("Chromium for June's browser isn't installed on this machine")
         self._egress = BrowserEgress()
         proxy = await self._egress.start()
         self._playwright = await async_playwright().start()
@@ -290,8 +336,53 @@ class PlaywrightBackend(Backend):
             await self._egress.stop()
             self._playwright = self._egress = None
             raise
+        await self._restore_session_cookies()
         self._context.on("page", lambda page: asyncio.ensure_future(self._use(page)))
         await self._use(self._context.pages[0] if self._context.pages else await self._context.new_page())
+
+    async def _keep_session_cookies(self) -> None:
+        """Chromium forgets a cookie that has no expiry when it stops, so a site that signs you in with one asked again after
+        every restart of the server and every 15 minutes idle. The room's browser keeps them (``ROOM_STATE``); this one
+        writes them owner-only next to the profile's own cookies, and puts them back as it starts."""
+        if self._context is None:
+            return
+        try:
+            kept = [cookie for cookie in await self._context.cookies() if cookie.get("expires") in (-1, None)]
+            self.profile.mkdir(parents=True, mode=0o700, exist_ok=True)
+            saved = self.profile / SESSION_COOKIES
+            handle, scratch = tempfile.mkstemp(dir=self.profile, prefix=".session-cookies.", suffix=".tmp")  # a fresh name, owner-only
+            try:
+                with os.fdopen(handle, "w") as file:
+                    json.dump(kept, file)
+                os.replace(scratch, saved)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(scratch)
+                raise
+        except Exception as problem:  # the browser still stops
+            log.warning("Couldn't keep the browser's session cookies: %s", type(problem).__name__)
+
+    async def _restore_session_cookies(self) -> None:
+        saved = self.profile / SESSION_COOKIES
+        try:
+            loaded = json.loads(saved.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            log.warning("The browser's session cookies couldn't be read, so sites will ask you to sign in again")
+            return
+        fields = ("name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite")
+        cookies = [
+            {key: cookie[key] for key in fields if key in cookie}
+            for cookie in (loaded if isinstance(loaded, list) else [])
+            if isinstance(cookie, dict) and all(isinstance(cookie.get(key), str) for key in ("name", "value", "domain"))
+        ]
+        if not cookies:
+            return
+        try:
+            await self._context.add_cookies(cookies)
+        except Exception as problem:  # sites ask again, as they did before
+            log.warning("Couldn't put the browser's session cookies back: %s", type(problem).__name__)
 
     async def _start_in_room(self, async_playwright) -> None:
         """Chromium in the browser room, reached over its debugging pipe."""
@@ -416,6 +507,7 @@ class PlaywrightBackend(Backend):
         if self._stop_room is not None:
             await self._stop_in_room()
             return
+        await self._keep_session_cookies()
         if self._context:
             await self._context.close()
         if self._playwright:
@@ -426,6 +518,16 @@ class PlaywrightBackend(Backend):
         self._private_pages.clear()
 
     async def goto(self, url: str) -> None:
+        if words := cannot_open(url):
+            raise PageProblem(words)
+        try:
+            await self._goto(url)
+        except Exception as problem:
+            if words := failure_words(problem):
+                raise PageProblem(words) from None
+            raise
+
+    async def _goto(self, url: str) -> None:
         page = self._page
         if page in self._private_pages:
             # Explicit navigation starts a new tab, with the same session cookies but no credential history.
@@ -476,6 +578,8 @@ class PlaywrightBackend(Backend):
         if not self._model_can_read(page):
             return ""
         result = await page.evaluate("() => document.body ? document.body.innerText : ''")
+        if len(result) > ALL_TEXT_MOST:  # a page can be any size: the start and the end of it are what a total sits in
+            result = result[: ALL_TEXT_MOST // 2] + "\n" + result[-ALL_TEXT_MOST // 2 :]
         return result if self._model_can_read(page) else ""
 
     def _ref(self, ref: str):
@@ -489,7 +593,21 @@ class PlaywrightBackend(Backend):
         if await locator.count() == 0:
             return None
         result = await locator.evaluate(_DESCRIBE)
+        result.update(await locator.evaluate(_CONTEXT))
         return result if self._model_can_read(page) else None
+
+    async def page_signals(self) -> dict:
+        page = self._page
+        if page is None or page in self._private_pages:
+            return {}
+        card = any(frame is not page.main_frame and payment_frame(frame.url) for frame in page.frames)
+        if not card:
+            card = await self._first([selector + ":visible" for selector in _CARD_FIELDS["number"]], within=page.main_frame) is not None
+        try:
+            signed_in = bool(await page.evaluate(_SIGNED_IN))
+        except Exception:  # a page between documents
+            signed_in = False
+        return {"card_field": card, "sign_out": signed_in}
 
     async def mark(self, ref: str) -> str | None:
         """Pin this very element for an approval. Gone if the page reloads or changes it."""
@@ -681,6 +799,12 @@ _SIGN_IN = """
   const form = el.form;
   if (location.href !== approved) return 'moved';
   if (!form) return 'unsafe';
+  // No method means GET, which would put the password in the address. Most such forms are sent by their page's script
+  // anyway, so, as in the card fill (_FORM_ACTION), it is made a POST form first: a script still sends it, and a plain
+  // submit can't put the password in the address. A form that says GET (or anything but POST) is still refused.
+  if (own(Element.prototype, 'getAttribute').value.call(form, 'method') === null) {
+    own(Element.prototype, 'setAttribute').value.call(form, 'method', 'post');
+  }
   const elements = () => [...own(HTMLFormElement.prototype, 'elements').get.call(form)];
   // Include controls outside the form that name it; form.elements omits image submitters.
   const submitters = () => [...document.querySelectorAll('button, input')].filter(b =>
@@ -824,9 +948,161 @@ def shows_total(text: str, amount: str, currency: str = "") -> bool:
     return False
 
 
+# --- what a page says about money (issue 573) -------------------------------------------------------
+#
+# A click is a spending step unless the server can show that no money moves, and the server decides that from the page,
+# never from what the model says. These read the page: the totals it shows as what it charges, an amount beside the word
+# total, due or charge, and words that look like a checkout.
+
+_AMOUNT = re.compile(
+    r"(?<![\w.,])(?:(?P<pre>USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|MXN|NZD|SEK|NOK|DKK|KRW|SGD|HKD|BRL|ZAR|PLN)\s?)?(?P<symbol>[$€£¥₹₩])?\s?"
+    r"(?P<number>\d{1,3}(?:[.,]\d{3}){1,4}(?:[.,]\d{2})?|\d{1,3}(?:[\u00a0\u202f ]\d{3}){1,4}[.,]\d{2}|\d+(?:[.,]\d{2})?)(?:\s?(?:(?P<post>USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|MXN|NZD|SEK|NOK|DKK|KRW|SGD|HKD|BRL|ZAR|PLN)\b|(?P<psym>[$€£¥₹₩])))?(?![\d])"
+)
+_MONEY_WORDS = re.compile(r"\b(total|due|charges?|charged)\b", re.IGNORECASE)
+CHECKOUT = re.compile(
+    r"\b(cart|checkout|check out|orders?|pay\w*|billing|subscri\w+|donat\w+|book(?:ing)?|reserv\w+)\b", re.IGNORECASE,
+)
+
+
+def _plain(number: str) -> str | None:
+    """An amount as it is written on a page (42.50, 42,50, 1,042.50, 1.042,50, 42) in one form: 42.50 or 42."""
+    number = re.sub(r"[\u00a0\u202f ]", "", number)  # a space between thousands
+    marks = [mark for mark in number if mark in ".,"]
+    if not marks:
+        return number
+    last = max(number.rfind("."), number.rfind(","))
+    cents = number[last + 1 :]
+    whole = number[:last].replace(".", "").replace(",", "")
+    if len(cents) == 2 and whole:
+        return f"{int(whole)}.{cents}"
+    if len(cents) == 3 and all(len(part) == 3 for part in re.split(r"[.,]", number)[1:]):
+        return str(int("".join(re.split(r"[.,]", number))))  # 1,042 or 1.042: thousands, no cents
+    return None
+
+
+_RUNS_ON = re.compile(r"[.,]\d|[A-Za-z]|[\u00a0\u202f '\u2019]\d{3}(?!\d)")
+_RUNS_BEFORE = re.compile(r"\d[\u00a0\u202f '\u2019.,]$")
+_FOREIGN_DOLLAR = re.compile(r"[A-Za-z][$€£¥₹₩]\s?$")
+
+
+def _exact(text: str, found: re.Match) -> bool:
+    """Whether the number in ``found`` is read whole: it does not run on into more of itself (12.5, 1'299.00, 1 299) and is
+    not written a way the reader does not know (CA$25). Such a number is not read at all, because a wrong total on a card is
+    worse than none: June hands the page over instead."""
+    start, end = found.span("number")
+    if _RUNS_BEFORE.search(text[max(0, start - 2) : start]) or _FOREIGN_DOLLAR.search(text[max(0, found.start() - 4) : found.start()]):
+        return False
+    after = _RUNS_ON.match(text, end)
+    if after is None:
+        return True
+    return after.group()[0].isalpha() and bool(found.group("post"))  # letters right after the number are its currency code
+
+
+def _money_in(text: str, exact: bool = False):
+    """Each amount of money in the text, with its place: one with a currency symbol or code, or with cents. With ``exact`` only
+    the ones read whole (``_exact``): that is for taking a figure from the page, not for noticing that the page talks money."""
+    for found in _AMOUNT.finditer(text):
+        if exact and not _exact(text, found):
+            continue
+        amount = _plain(found.group("number"))
+        marked = found.group("symbol") or found.group("psym") or found.group("pre") or found.group("post")
+        if amount is not None and (marked or "." in amount):  # a bare whole number is a count, not money
+            yield found, amount
+
+
+def money_beside_total(text: str) -> bool:
+    """Whether the page shows an amount of money right beside the word total, due or charge (not Subtotal)."""
+    for found, _ in _money_in(text):
+        if _MONEY_WORDS.search(text[max(0, found.start() - 40) : found.start()]) or _MONEY_WORDS.search(text[found.end() : found.end() + 20]):
+            return True
+    return False
+
+
+def page_totals(text: str, home: str = "USD") -> list[tuple[str, str]]:
+    """The totals the page shows as what it charges, as (amount, currency), each once, in the order the page has them.
+    The same reading ``shows_total`` makes of an amount it is given: after a word like Total, Amount due or Pay, never
+    after Subtotal. A dollar sign is the owner's own dollars (``home``) if it can be, else USD."""
+    found: list[tuple[str, str]] = []
+    for match, amount in _money_in(text, exact=True):
+        symbol, code = match.group("symbol") or match.group("psym"), match.group("pre") or match.group("post")
+        currency = code or (None if not symbol else next(iter(_SYMBOLS[symbol])) if len(_SYMBOLS[symbol]) == 1 else home if home in _SYMBOLS[symbol] else "USD")
+        currency = currency or home
+        if (amount, currency) not in found and shows_total(text, amount, currency):
+            found.append((amount, currency))
+    return found
+
+
+def spending_reasons(*, said: bool, signals: dict, signed_in: bool, address: str, goes_to: str, words: str, text: str) -> list[str]:
+    """Why a click or a form send is a spending step, one short phrase for each reason that holds; none means the server can
+    show that no money moves. Any one is enough, and nothing the model passes can take one away:
+
+    1. the page or a frame in it shows a payment field or a payment processor's frame;
+    2. June is signed in on the site (she signed in there, or the page shows a way to sign out);
+    3. the page's address, where the form goes, or the words by the control look like a checkout, or the page shows an
+       amount of money beside total, due or charge;
+    4. the control's own words are on the list of words that buy (``said``);
+    5. the model gave an amount (also ``said``: it can raise the bar, never lower it)."""
+    reasons = []
+    if signals.get("card_field"):
+        reasons.append("a payment field is on the page")
+    if signed_in or signals.get("sign_out"):
+        reasons.append("June is signed in on this site")
+    if CHECKOUT.search(words_of(f"{address} {goes_to} {words}")) or money_beside_total(text):
+        reasons.append("it looks like a checkout")
+    if said:
+        reasons.append("its words, or an amount, say it spends")
+    return reasons
+
+
 def domain_of(url: str) -> str:
     host = (urlsplit(url).hostname or "").lower()
     return host.removeprefix("www.")
+
+
+class PageProblem(Exception):
+    """A page step that failed for a reason June can say in plain words. The words are ours, never the browser's own:
+    a page can put text in an error, and some quote what was typed."""
+
+    def __init__(self, words: str) -> None:
+        super().__init__(words)
+        self.words = words
+
+
+def cannot_open(url: str) -> str:
+    """Why June's browser won't open this address, in words, or "". The proxy is what refuses a private address
+    (``browser_egress``); this lets June say why at once, instead of after the browser has tried for half a minute."""
+    import ipaddress
+
+    from .browser_egress import _public
+
+    parts = urlsplit(url)
+    if parts.username or parts.password:
+        return "That address has a user name or password in it, so June did not open it. Tell them, and don't try another way."
+    host = (parts.hostname or "").lower().rstrip(".")
+    private = host == "localhost" or host.endswith((".local", ".localhost", ".internal", ".home.arpa")) or ("." not in host and ":" not in host and not host.isdigit())
+    if not private:
+        try:
+            address = ipaddress.ip_address(int(host) if host.isdigit() else host)
+        except ValueError:
+            return ""  # a name: the proxy looks at where it leads
+        private = not _public(str(address))
+    if private:
+        return "June's browser only opens public websites, so it did not open that address. Tell them, and don't try another way."
+    return ""
+
+
+def failure_words(problem: Exception) -> str | None:
+    """What went wrong with a browser step, said from the kind of the error and its code, never in its own words."""
+    kind, said = type(problem).__name__, str(problem)
+    if kind == "TimeoutError":
+        return "That page did not answer in time. It may be slow or down. Tell them, or try again later."
+    if "Download is starting" in said:
+        return "That link downloads a file, and June's browser does not download files. Tell them."
+    if "net::ERR_CERT" in said or "net::ERR_SSL" in said:
+        return "That site's security certificate was not accepted, so June did not open it. Tell them."
+    if "net::ERR_" in said and "ERR_ABORTED" not in said:
+        return "June's browser could not reach that page. It may be down, or not a public website. Tell them, or try another page."
+    return None
 
 
 def web_address(url: str) -> str | None:
