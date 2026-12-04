@@ -367,6 +367,10 @@ class State:
         self._log_told = 0  # how many half lines cut off the gate's log the owner has been told of (``_tell_log``)
         # Held while June runs, so `june places apply` and `undo` (they change the importer's notes on disk) can't run next to her.
         self._data_lock = hold_data_folder(settings.server.data_dir) if self.real else None
+        if self.real:
+            from .memory.personal_review import expire as expire_review
+
+            expire_review(settings.server.data_dir)  # the words a review's undo needed, gone after 30 days
         for ref in sample.IMAGES.values():
             uploads.add_sample(ref, partial(sample.paint, ref.id))
         self._chat_log = settings.server.data_dir / "chat.jsonl"
@@ -581,6 +585,7 @@ class State:
         self.tasks.on_status = self._task_status
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
+        self.sweep_devices: Callable[[], None] = lambda: None  # the app sets it: devices nobody let in, whose request ran out, are removed
         self.jobs = Jobs(self)  # the list of what she does on her own: owner, budget, runs, the gate (jobs.py)
         self.agent_tools = AgentTools(self)
         # Side threads, what waits its turn in each, and steer notes (contract 0.11, threads.py). Main is ``messages``.
