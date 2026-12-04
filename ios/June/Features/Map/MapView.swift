@@ -134,7 +134,8 @@ struct MapView: View {
                 Text("Map").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
                 Text(shownMode == .map
                      ? PlacesText.summary(places.places.count)
-                     : "Everything · \(boards.count) boards · \(boards.reduce(0) { $0 + $1.count }) items")
+                     : store.boardsLoaded && boards.isEmpty ? "Nothing on the map yet. Boards and places appear as June learns your life."
+                     : "Everything · \(CountText.count(boards.count, "board")) · \(CountText.count(boards.reduce(0) { $0 + $1.count }, "page"))")
                     .font(.footnote).foregroundStyle(Color.ink3)
                 if places.available != true, let message = places.errorMessage {
                     HStack(spacing: 8) {
@@ -211,7 +212,7 @@ struct MapView: View {
                             .padding(.horizontal, 12)
                             .background(Color.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .accessibilityAddTraits(.isHeader)
-                        Text("\(board.count) \(countNoun(board))")
+                        Text(CountText.count(board.count, "page"))
                             .font(.caption).foregroundStyle(Color.ink3)
                             .padding(.horizontal, 8).padding(.vertical, 2)
                             .background(Color.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -344,7 +345,7 @@ struct MapView: View {
                     }
                 }
                 place(slot.chip.x, slot.chip.y, scale: s) {
-                    Text("\(board.count) \(countNoun(board))")
+                    Text(CountText.count(board.count, "page"))
                         .font(.caption).foregroundStyle(Color.ink3)
                         .padding(.horizontal, 8).padding(.vertical, 2)
                         .background(Color.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -375,15 +376,6 @@ struct MapView: View {
             }
         }
         .opacity(dim ? 0.35 : 1)
-    }
-
-    private func countNoun(_ board: Board) -> String {
-        switch board.title {
-        case "promises": "open"
-        case "travel": "bookings"
-        case "ideas": "notes"
-        default: "items"
-        }
     }
 
     private func itemCard(_ item: Board.Item, width: CGFloat?, first: Bool) -> some View {

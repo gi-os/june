@@ -314,6 +314,11 @@ class PlacesError(Exception):
     """Something the owner should read: the plan is stale, it was applied already, or an undo can't be clean."""
 
 
+class StuckRecord(PlacesError):
+    """An apply that stopped part way, after its wiki change, and whose change later edits built on: it can't be rolled
+    back, so only ``retire`` gets out (it keeps the wiki and the notes as they are)."""
+
+
 def _read(path: Path) -> dict:
     try:
         return json.loads(path.read_text())
@@ -366,7 +371,11 @@ def settle(importer: Importer, store, index=None) -> bool:
             if store.commits_of(record["change"]):
                 store.undo(record["change"])
         except WikiError as problem:
-            raise PlacesError(f"An earlier apply was interrupted and can't be rolled back cleanly: {problem}. Nothing was changed.") from None
+            raise StuckRecord(
+                f"An earlier apply was interrupted after it changed the wiki, and it can't be rolled back cleanly: {problem}. "
+                "Nothing was changed. To keep the wiki and the notes as they are and clear the record, run june places retire; "
+                "then june places plan and june places apply finish the job."
+            ) from None
         importer._made.clear()
         importer._made.update(record["before"])
         importer._save(importer._made_path, importer._made)
@@ -489,11 +498,24 @@ def _pending(importer: Importer) -> bool:
         return False
 
 
-def retire(importer: Importer, store=None) -> None:
-    """Keep the clean-up and drop its undo record, without reverting anything: for a clean-up that can no longer be
-    undone cleanly (later edits changed what it did), so that a new plan can be applied."""
+def retire(importer: Importer, store=None) -> str:
+    """Drop the undo record without reverting any page.
+
+    For a clean-up that can no longer be undone cleanly (later edits changed what it did), so that a new plan can be
+    applied: returns ``"kept"``. For an apply that stopped part way: the rollback is tried first and returns
+    ``"rolled back"`` when it is clean; when later changes built on it, the wiki and the notes stay as they are, the
+    record goes, and it returns ``"stopped part way"``. ``plan`` and ``apply`` then finish from what is there."""
     if store is not None:
-        settle(importer, store)
+        try:
+            if settle(importer, store):
+                return "rolled back"
+        except StuckRecord:
+            with importer._lock:
+                record = _read(applied_path(importer))
+                record.pop("before", None)  # the notes as they were: not needed once nothing will be rolled back
+                record["undone"], record["retired"] = True, True
+                _write(applied_path(importer), record)
+            return "stopped part way"
     done = applied_path(importer)
     if not done.exists() or _read(done).get("undone"):
         raise PlacesError("There is nothing to retire.")
@@ -501,6 +523,7 @@ def retire(importer: Importer, store=None) -> None:
         record = _read(done)
         record["undone"], record["retired"] = True, True
         _write(done, record)
+    return "kept"
 
 
 # --- the command --------------------------------------------------------------------------------------------
@@ -564,13 +587,13 @@ def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = ho
             say(f"June is running (or a clean-up is). Stop her first (june stop), then run june places{flags} {args.action} again, then june start.")
             return 1
     try:
-        if held is not None and settle(importer, store):
+        if held is not None and args.action != "retire" and settle(importer, store):  # retire does this itself, and has a way out
             say("An earlier apply was interrupted before it finished. It has been rolled back: the pages and notes are as they were.")
             if args.action == "undo":
                 return 0
         if args.action == "plan":
             if _pending(importer):
-                say(f"An earlier apply was interrupted. Stop June and run june places{flags} undo to roll it back before anything else.")
+                say(f"An earlier apply was interrupted. Stop June and run june places{flags} undo to roll it back before anything else. If that refuses, june places{flags} retire keeps everything as it is and clears the record.")
             plan = write_plan(importer, store, path)
             say_counts(plan, say)
             say(f"Nothing was changed. The plan is in {path}. It holds page and fact ids only; keep it out of the repository.")
@@ -586,8 +609,16 @@ def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = ho
                 say(f"Done. Removed {result['removed']} facts, merged {result['merge_pages']} pages, left {result['skipped']} alone.")
                 say(f"Take it back (June stopped): june places{flags} undo")
         elif args.action == "retire":
-            retire(importer, store)
-            say("Done. The clean-up stays as it is, and it can no longer be undone with june places undo.")
+            if _pending(importer):
+                say("An earlier apply stopped part way. If it can be rolled back cleanly, retire does that. If later changes built on it, retire keeps the wiki and the notes as they are, drops the record, and leaves nothing to undo.")
+            how = retire(importer, store)
+            if how == "rolled back":
+                say("The earlier apply was rolled back: the pages and notes are as they were.")
+            elif how == "stopped part way":
+                say("It can't be rolled back, since later changes built on it. Nothing was changed: the wiki and the notes are as they are, and the record is gone.")
+                say(f"To finish: june places{flags} plan, then june places{flags} apply.")
+            else:
+                say("Done. The clean-up stays as it is, and it can no longer be undone with june places undo.")
         else:
             undo(importer, store)
             say("Undone. The pages and facts are back as they were.")
