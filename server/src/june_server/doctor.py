@@ -349,6 +349,13 @@ class Doctor:
             return [ok("Autonomy", "sentinel.json and the settings agree")]
         return [warn("Autonomy", note, "change it in Settings, or edit sentinel.json") for note in notes]
 
+    def research(self) -> Line:
+        """Research reads the web only in a workroom (server/docs/research.md): without one it isn't offered."""
+        level, _, _ = rooms.doctor_line(self.settings)
+        if level == "ok":
+            return ok("Research", "offered: it reads the web in a room of the workroom")
+        return Line("Research", "skip", "not offered: it reads the web only in a workroom, and this server has none (see Workroom)", "set up a workroom (server/docs/workroom.md)")
+
     def hardening(self) -> list[Line]:
         """File modes, links out of the workspace, synced folders, disk encryption and risky settings (hardening.py)."""
         found = hardening.check_all(self.settings)
@@ -377,6 +384,7 @@ class Doctor:
             self.soul(),
             self.command_sandbox(),
             Line("Workroom", *rooms.doctor_line(self.settings)),
+            self.research(),
             self.split(),
             self.budgets(),
             *self.autonomy(),

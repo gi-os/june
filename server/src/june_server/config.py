@@ -532,11 +532,16 @@ def _provider(value) -> str:
     return text
 
 
-def _switch(value) -> bool:
-    """A true/false setting. Only TOML's own true counts: a string such as "false" must never switch it on."""
-    if not isinstance(value, bool):
-        raise ValueError("this setting must be true or false, without quotes")
-    return value
+def _switch(name: str):
+    """A true/false setting called ``name`` (``[section] key``, which the error names). Only TOML's own true counts: a string
+    such as "false" must never switch it on."""
+
+    def read(value) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError(f"{name} must be true or false, without quotes")
+        return value
+
+    return read
 
 
 def _currency(value) -> str:
@@ -590,7 +595,7 @@ def load_settings(path: Path | None = None) -> Settings:
         outlook=_section(OutlookSettings, raw.get("outlook", {}), client_id=str, tenant=str),
         research=_section(ResearchSettings, raw.get("research", {}), search_url=str),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
-        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch, currency=_currency),
+        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch("[actions] pay_with_saved_card"), currency=_currency),
         meeting_services=tuple(
             _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])
         ),

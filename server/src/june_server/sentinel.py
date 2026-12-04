@@ -870,7 +870,7 @@ class Sentinel:
         while window and window[0] <= now - per:
             window.popleft()
         if len(window) >= most:
-            return f"Too many {kind} actions ({most} in {_span_words(per)}). Try later."
+            return f"Too many {LIMIT_WORDS.get(kind, 'actions of that kind')} ({most} in {_span_words(per)}). Try later."
         window.append(now)
         return ""
 
@@ -1211,6 +1211,20 @@ def read_tail(path: Path, count: int = 50) -> list[dict[str, Any]]:
         except ValueError:
             continue
     return out[-count:]
+
+
+# What a kind's limit counts, in the words June may pass on to the owner (never the kind's own name: browser.checkout).
+LIMIT_WORDS = {
+    "command.run": "commands", "command.workspace": "commands that change the workspace", "file.write": "file writes",
+    "skill.write": "skill changes", "memory.write": "notes in memory", "pinned.write": "changes to your profile",
+    "job.create": "new jobs", "job.change": "job changes", "job.cancel": "job cancellations", "draft.write": "drafts",
+    "reminders.add": "reminders added", "reminders.done": "reminders ticked off", "reminder.write": "reminders",
+    "push.send": "notifications", "model.background": "background model calls", "net.fetch": "web requests",
+    "browser.navigate": "pages opened", "browser.click": "clicks", "browser.search": "searches", "browser.type": "texts typed",
+    "browser.submit": "forms sent", "browser.download": "downloads", "browser.signin": "sign-ins", "browser.checkout": "purchases",
+    "purchase": "purchases", "payment": "payments", "research.run": "research runs", "mail.send": "emails sent",
+    "message.send": "messages sent", "calendar.write": "calendar changes",
+}  # fmt: skip
 
 
 def _span_words(seconds: int) -> str:
