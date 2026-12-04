@@ -215,3 +215,13 @@ def test_plan_says_how_many_commits_apply_goes_through(tmp_path):
     said_out: list[str] = []
     assert sourcelabels.run(["--data-dir", str(data), "plan"], say=said_out.append) == 0
     assert f"{sourcelabels.plan(store.root)['all']} commits; apply goes through each of them" in "\n".join(said_out)
+
+
+def test_a_mask_in_parentheses_stays_and_a_value_in_parentheses_goes():
+    from june_server.redact import redact as full
+    from june_server.redact_text import redact_all
+
+    for kept in ("(password removed)", "Re: (password removed) and your note", "(sign-in code removed)"):
+        assert full(kept) == kept and redact_all(kept) == kept
+    for value in ("(password hunter2-Tiger)", "Use the shared login (password hunter2-Tiger) to get in.", "Router admin (passwd Xk9#mPq2)", "(passphrase correct-horse-42)"):
+        assert not any(v in full(value) or v in redact_all(value) for v in ("hunter2-Tiger", "Xk9#mPq2", "correct-horse-42")), value
