@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -69,11 +70,15 @@ def devices_command(argv: list[str], tools: Tools) -> int:
         from .sentinel import Sentinel  # late: only a removal writes to the log
 
         devices.note = Sentinel(folder, repair=False).admin  # the gate's log, as the server writes it
+        earlier = logging.root.manager.disable
+        logging.disable(logging.WARNING)  # a full disk logs a few lines of its own: the command says it in its own words
         try:
             removed = devices.revoke_id(args.device, by="terminal")
         except RemovalNotSaved:  # a full disk: nothing was written, so it is still paired
             say(f"Could not remove {args.device}: the change could not be saved, so nothing was removed and it is still paired. Free some space and run this again.")
             return 1
+        finally:
+            logging.disable(earlier)
         if removed is None:
             say(f"There is no paired device {args.device}. See june devices.")
             return 1
