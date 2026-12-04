@@ -57,16 +57,21 @@ def bearer_credentials(header: str | None) -> str | None:
     return credentials if header and scheme and credentials and scheme.lower() == "bearer" else None
 
 
+def refuse_a_device_that_waits(request: Request) -> None:
+    """The first line of every device check: a device that waits for its owner's OK, or was turned down, gets nothing here but what
+    ``waiting.py`` allows. ``Waiting`` already stands in front of the whole app; this is the line behind it, for a check that runs
+    inside a route or before its body, and it comes before any other look at the token."""
+    problem = waiting.refusal(request, request.method, waiting.route_path(request.scope))
+    if problem is not None:
+        raise problem
+
+
 def check_device(request: Request, token: str | None) -> None:
     """The device check, on what the headers say (the token, or a browser's session cookie), never on the body.
 
     ``require_device`` runs it as a dependency, and ``token_first.TokenBeforeBody`` runs it before the body of
     a request is read, so a request with no valid token is refused before a byte of its body is taken."""
-    # A device that waits for its owner's OK, or was turned down, gets nothing here (waiting.py, which already stood in front
-    # of this request; this is the second line for the routes behind it, and it comes first, before any other look at the token).
-    problem = waiting.refusal(request, request.method, waiting.route_path(request.scope))
-    if problem is not None:
-        raise problem
+    refuse_a_device_that_waits(request)
     devices = request.app.state.devices
     if not token and web.cookie(request):
         _require_browser(request)
@@ -93,7 +98,9 @@ def require_device(
 
 def require_known_token(request: Request) -> dict:
     """For a route that decides by the token's scope itself (the pinned texts): there must be a known device token at all.
-    Returns the device. ``401`` for a missing or unknown one."""
+    Returns the device. ``403 not_approved`` for a device that waits or was turned down, as in ``check_device``, and ``401`` for a
+    missing or unknown token."""
+    refuse_a_device_that_waits(request)
     device = calling_device(request)
     if device is None or not bearer_token(request.headers.get("authorization")):
         raise ApiError(401, "unauthorized", "Missing or unknown device token", headers={"WWW-Authenticate": "Bearer"})

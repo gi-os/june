@@ -26,6 +26,7 @@ from functools import partial
 import hashlib
 import imaplib
 import json
+import re
 import logging
 import threading
 import time
@@ -49,6 +50,8 @@ from .settings import InboxSettings
 from .store import Entry, InboxStore, Thread, is_outlook, stamp
 
 log = logging.getLogger("june.inbox")
+_MASKS = re.compile(r"\((?:[a-z -]+ removed|number|message withheld[^)]*)\)|\[(?:[a-z -]+ removed|number|message withheld[^\]]*)\]")  # the marks a masked text holds
+_READABLE = re.compile(r"\w")
 
 SOURCES = ("mail", "messages")
 LEAVES = {"mail": "mail", "messages": "message"}
@@ -297,27 +300,50 @@ class Inbox:
         """Begin reading in the background. Needs a running event loop."""
         self._learning = asyncio.Lock()
         self._wake = asyncio.Event()
-        self._drop_unsafe_held()
+        self._mask_unsafe_held()
         if self._task is None:
             self._task = asyncio.get_running_loop().create_task(self._run(), name="june-inbox")
 
-    def _drop_unsafe_held(self) -> None:
-        """Facts waiting for the owner were made under older, narrower rules: the ones the rules now mask are dropped,
-        so what the owner is asked to keep never holds a code or a password. Cheap, and the same on every start."""
-        from ..importer import take_out_secrets
+    def _mask_unsafe_held(self) -> None:
+        """Facts waiting for the owner were made under older, narrower rules: the ones the rules now mask are kept with the mask in them
+        (the words, the page title and the source's label), so what the owner is asked about never holds a code or a password and nothing
+        is lost to a rule that masks too much. A fact with nothing safe left to keep goes. Cheap, and the same on every start."""
+        from ..importer import clean, take_out_secrets
+
+        def mask(text: str) -> str | None:
+            if learn._clean_of_secrets(text) and take_out_secrets(text) == text:
+                return None  # as it is
+            def look(words: str) -> str:
+                return learn._LONG_NUMBER.sub("(number)", clean(words, 300))  # a long number is not a secret to the cleaner: the learner's check refuses it
+
+            masked = look(text)
+            for _ in range(3):  # a mask can change how the words around it read: go on until a second look changes nothing
+                again = look(masked)
+                if again == masked:
+                    break
+                masked = again
+            else:
+                return ""  # still changing after three looks: not safe to keep
+            if not _READABLE.search(_MASKS.sub("", masked)):
+                return ""  # nothing readable left
+            return None if masked == text else masked  # already as cleaned: nothing to do on the next start
 
         try:
-            gone = self.held.drop_unsafe(lambda text: learn._clean_of_secrets(text) and take_out_secrets(text) == text)
+            masked, gone = self.held.mask_unsafe(mask)
         except OSError as problem:
             log.warning("Couldn't check the facts waiting for you (%s)", type(problem).__name__)
             return
-        if gone:
-            log.info("Dropped %s waiting facts that hold a code or a password under the current rules", gone)
-            # The owner is told, with a count and nothing of the words: it is on the list they review, so it shows in What June Did.
-            self.state.record_change(
-                "changed", f"Removed {gone} fact{'s' if gone != 1 else ''} waiting for your review",
-                detail="They held a code or a password.", on_her_own=True,
-            )
+        if masked or gone:
+            log.info("Masked %s waiting facts under the current rules, and removed %s with nothing left to read", masked, gone)
+            # The owner is told once, with a count and nothing of the words: the facts are still on the list they review.
+            plural = lambda n: f"{n} fact{'s' if n != 1 else ''}"  # noqa: E731
+            if masked:
+                title, detail = f"Masked {plural(masked)} waiting for your review", "A code or a password in them was hidden; the rest is still there."
+                if gone:
+                    detail += f" {plural(gone)} had nothing safe left to keep and {'was' if gone == 1 else 'were'} removed."
+            else:
+                title, detail = f"Removed {plural(gone)} waiting for your review", "Nothing safe was left to keep of them."
+            self.state.record_change("changed", title, detail=detail, on_her_own=True)
 
     async def stop(self) -> None:
         task, self._task = self._task, None

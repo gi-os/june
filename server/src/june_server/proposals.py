@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from . import clock, intents
+from . import clock, intents, taint
 from .errors import ApiError, not_found
 from .intents import Parts
 from .models import Action, ApprovedBy, Card, Draft, DraftPatch, DraftSaved, Money, Proposal, ProposalDetail, ProposalEdit
@@ -229,16 +229,21 @@ class Proposals:
         intent: Parts | None = None,
         on_deny: Callable[[], None] | None = None,
         on_changed: Callable[[], None] | None = None,
+        read_outside: bool = False,
     ) -> Proposal:
         """Keep a proposal. ``resume`` is a small JSON dict naming what could rebuild the action after a restart (saved, not used yet).
 
         ``intent`` says what the action is, for the intent the phone signs (``intents.parts``). Without it the
         proposal's own title, details and cost are its content. ``on_deny`` runs when the owner says no; ``on_changed`` when
-        the approved action can't run because what it would do changed."""
+        the approved action can't run because what it would do changed. ``read_outside`` is the gate's taint for the turn
+        that raised it (``Decision.tainted``): the proposal says so, and its tier is ``auth`` (``intents.tier_for``)."""
+        if read_outside:
+            proposal.read_outside = True
         # Nothing waits for ever: a day at most, an hour if it spends money.
         latest = clock.now() + (LIFETIME_WITH_COST if proposal.cost else LIFETIME)
         if proposal.expires_at is None or proposal.expires_at > latest:
             proposal.expires_at = latest
+        self._mark_notes(proposal)
         made = intent or intents.from_proposal(proposal)
         self._parts[proposal.id] = made
         self._sign_up(proposal)
@@ -276,6 +281,25 @@ class Proposals:
         if found is None:
             raise not_found("Content")
         return found
+
+    @staticmethod
+    def _mark_notes(proposal: Proposal) -> None:
+        """A card raised in a turn where notes from outside came up by themselves (issue 534): it says so when they were
+        all the outside text the turn had (``outside_note``: approved in the app, never from a notification), and each
+        value it would act on that is in such a note and not in the owner's words says where it came from
+        (``from_note``). What a card shows is its own; only these two marks are added, outside what the phone signs."""
+        turn = taint.RECALLED.get()
+        if not turn or not turn.get("notes"):
+            return
+        kind = taint.note_of(turn)
+        if kind:
+            # Its only outside text was a note that came up by itself: outside_note says so, with its own line, and its
+            # tier goes by what the action is (``intents.tier_for``); read_outside is for a task that read outside text.
+            proposal.outside_note = proposal.outside_note or kind
+            proposal.read_outside = None
+        said = str(turn.get("owner_said", turn.get("asked", "")) or "")
+        for detail in proposal.details:
+            detail.from_note = detail.from_note or taint.from_note(detail.value, turn["notes"], said)
 
     def always_signed(self, proposal_id: str) -> bool:
         """Whether every approval of this proposal must be signed, from any device (an outside app's sign-in)."""

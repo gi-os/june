@@ -80,7 +80,9 @@ final class JourneysUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Welcome to June"].waitForExistence(timeout: 15), "No welcome on a fresh install")
         element(app, "welcomeLookAround").tap()
         XCTAssertTrue(app.buttons["Days"].firstMatch.waitForExistence(timeout: 10), "No tabs after Look around")
-        XCTAssertTrue(app.staticTexts["Good morning."].waitForExistence(timeout: 10), "Today shows no sample data")
+        // The greeting follows the hour (`Greeting.swift`), so this passes at any time of day: any of its four is the sample.
+        let greeting = app.staticTexts.matching(NSPredicate(format: "label IN %@", ["Still up?", "Good morning.", "Good afternoon.", "Good evening."])).firstMatch
+        XCTAssertTrue(greeting.waitForExistence(timeout: 10), "Today shows no sample data")
 
         tab(app, "Chat").tap()
         XCTAssertTrue(tab(app, "Chat").isSelected, "Chat didn't open")

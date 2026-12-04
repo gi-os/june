@@ -424,7 +424,7 @@ class Acting_:
             return True, "Done."
 
         packages.proposals.add(
-            proposal, action=approved, on_deny=lambda: self.denied(record.install_id),
+            proposal, action=approved, on_deny=lambda: self.denied(record.install_id), read_outside=True,  # a note is outside text
             intent=intents.parts(kind, target, packages.tool_content(prepared), at_least=tier, trigger="app", source=record.install_id),
         )  # fmt: skip
         packages.count_proposal(record.install_id)

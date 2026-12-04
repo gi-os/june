@@ -120,6 +120,7 @@ class ProposalDetail(Model):
     label: str
     value: str
     editable: bool  # only these can be changed with PATCH before you decide
+    from_note: str | None = None  # this value is in a note from outside that came up, not in your words: its source (issue 534)
 
 
 Tier = Literal["tap", "auth"]
@@ -196,8 +197,13 @@ class Proposal(Model):
     tier: Tier | None = None
     intent: Intent | None = None
     grant_options: list[Grant] | None = None
+    # Contract 0.10: June raised it after the task read outside text (the gate's taint). Only ever true; left out otherwise.
+    read_outside: bool | None = None
     approved_by: ApprovedBy | None = None
     payment: Payment | None = None  # contract 0.11: a purchase with a one-time card says what pays and what was charged
+    # Raised only because a note from outside came up by itself (recalled, or found in June's notes): where it came from.
+    # Approved in the app, never from a notification (issue 534).
+    outside_note: str | None = None
 
 
 # --- Card views: what a live card shows beyond text ---------------------------

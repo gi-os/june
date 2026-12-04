@@ -217,7 +217,7 @@ struct SetupView: View {
                 .serif(30, relativeTo: .largeTitle)
                 .foregroundStyle(Color.ink)
                 .accessibilityAddTraits(.isHeader)
-            Text("Everything stays on your machines at home.")
+            Text(store.staysHomeLine)
                 .serif(18, italic: true, relativeTo: .title3)
                 .foregroundStyle(Color.ink3)
             Text("Connect a few things and June reads the last 90 days first, so it is useful today. Older history follows in the background.")

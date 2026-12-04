@@ -269,7 +269,7 @@ class Pinned:
         # Instructions are tier ``auth``: Face ID, as soon as the owner's app signs. Until then an app that has no keys
         # approves unsigned, as it does for every other ``auth`` kind (signing.py), and signed only ends that.
         made = intents.parts(KIND, field, lambda: content_of(field, self.text(field), new), at_least="auth" if field == "instructions" else None)
-        self.proposals.add(proposal, action=run, intent=made)
+        self.proposals.add(proposal, action=run, intent=made, read_outside=decision.tainted)
         if stale and stale != proposal.id:
             self.proposals.expire(stale)  # a newer change replaces the one still waiting
         self._waiting[field] = proposal.id
