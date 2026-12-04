@@ -20,6 +20,7 @@ from typing import Callable
 from starlette.requests import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from . import waiting
 from .deps import bearer_credentials, check_device, require_known_token
 from .errors import ApiError, api_error_response
 from .web import access as web
@@ -36,6 +37,10 @@ class OpenRoute:
 # (method, path) of each /v1 route that takes no device token, and why.
 OPEN: dict[tuple[str, str], OpenRoute] = {
     ("POST", "/v1/pair"): OpenRoute("Pairing is how a device gets its token, so it has none yet: it needs the pairing code, which is in the body."),
+    ("GET", "/v1/pair"): OpenRoute(
+        "A device's own status (routes/pairing.py): the route finds the device itself, by its token or a browser's cookie, because a device that waits, "
+        "one that was turned down and one of any scope may all ask it, and check_device turns those away. It takes no body."
+    ),
     ("POST", "/v1/web/session/options"): OpenRoute("A browser signing in again has no session yet (contract 0.11): nothing in the headers to check."),
     ("POST", "/v1/web/session"): OpenRoute("A browser signing in has no session yet; the passkey it signs in with is in the body."),
     ("DELETE", "/v1/web/session"): OpenRoute("A browser signing out: the route ends the session cookie it has, and does nothing without one."),
@@ -54,9 +59,10 @@ class TokenBeforeBody:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope["path"].startswith("/v1"):
+        path = waiting.route_path(scope)  # the path as the routes see it, as the check for a device that waits reads it: no prefix the app is served under
+        if scope["type"] == "http" and path.startswith("/v1"):
             request = Request(scope)
-            open_route = OPEN.get((scope["method"], scope["path"].rstrip("/")))
+            open_route = OPEN.get((scope["method"], path.rstrip("/")))
             try:
                 if open_route is None:
                     check_device(request, bearer_credentials(request.headers.get("authorization")))
