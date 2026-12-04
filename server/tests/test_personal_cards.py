@@ -3,8 +3,11 @@ thread with something in it that stays personal says who wrote and when, and non
 side thread's title made from such a message is a plain one; and a push never carries such words. The examples are
 mild, clinical and made up."""
 
+import datetime as dt
+
 from fake_imap import make_mail
 from inbox_rig import rig, when  # noqa: F401 (fixture)
+from june_server import clock
 from june_server.push import GENERIC_TITLE, Note, plain_payload
 from june_server.threads import PLAIN_TITLE, _title
 from test_mail import add_account
@@ -60,3 +63,30 @@ def test_a_push_never_carries_words_that_stay_personal(rig):
                 private=notifier.is_private(text="Ask Robin about the biopsy"))  # fmt: skip
     sent = plain_payload(note)
     assert sent["aps"]["alert"]["title"] == GENERIC_TITLE and "biopsy" not in str(sent)
+
+
+# --- a quiet thread's other things (the reviewer's read of 762) ------------------------------------------------------
+
+
+def test_a_quiet_thread_s_events_are_each_an_appointment_the_ordinary_one_too(rig):
+    a_mail(rig, "Next week")
+    tomorrow = clock.today() + dt.timedelta(days=1)
+    rig.brain.when("Next week", events=[{"what": "Lunch with Robin", "when": f"{tomorrow}T12:30"},
+                                        {"what": "Therapy with Dr Lee", "when": f"{tomorrow}T15:00"}])  # fmt: skip
+    rig.cycle()
+    coming = [card for card in rig.cards() if card["tag"] == "Coming up"]
+    assert len(coming) == 2 and all(card["title"].startswith("Appointment tomorrow") for card in coming)  # the day stays
+    assert "Lunch" not in str(coming) and "Therapy" not in str(coming) and "Next week" not in str(coming)
+
+
+def test_a_quiet_thread_s_delivery_and_promise_are_named_plainly(rig):
+    a_mail(rig, "Catching up")
+    tomorrow = clock.today() + dt.timedelta(days=1)
+    rig.brain.when("Catching up", facts=[{"about": "Robin Vale", "kind": "person", "fact": "Robin was diagnosed with asthma"}],
+                   deliveries=[{"what": "Standing desk", "when": tomorrow.isoformat()}],
+                   promises=[{"what": "send Robin the photos", "to": "Robin Vale", "by": tomorrow.isoformat()}])  # fmt: skip
+    rig.cycle()
+    shown = rig.cards()
+    titles = [card["title"] for card in shown]
+    assert "You said you'd do something" in titles and "A delivery arrives tomorrow" in titles
+    assert "Standing desk" not in str(shown) and "photos" not in str(shown)
