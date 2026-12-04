@@ -57,7 +57,7 @@ def test_a_pause_from_the_command_line_shows_who_when_and_why(server):
     assert set(gate(phone)) == {"paused", "spent_today", "caps", "signed_only", "log"}  # nothing of the pause is left
 
 
-@pytest.mark.parametrize("name", ["June", "server", "  JUNE ", "Server"])
+@pytest.mark.parametrize("name", ["June", "server", "  JUNE ", "Server", "terminal", "Sentinel"])
 def test_a_device_called_june_or_server_does_not_pass_for_the_gate_or_the_terminal(server, name):
     """Who paused is a kind of actor the gate wrote down, not a name anyone can type: a phone called "June" is shown as a phone."""
     phone = pair(server, "iPhone", Phone())
@@ -216,3 +216,11 @@ def test_reading_back_crosses_blocks_without_skipping_or_repeating_a_line(tmp_pa
     assert found == list(range(400, 0, -1))
     assert [entry["seq"] for entry in sentinel.read_back(before=51)] == list(range(50, 0, -1))
     assert [entry["seq"] for entry in sentinel.read_back(before=1)] == []
+
+
+def test_a_name_reaches_the_log_page_as_the_devices_show_it(server):
+    """A device's name is whatever it sent: the page shows it plain, on one line and cut, as the devices do."""
+    phone = pair(server, "iPhone", Phone())
+    server.app.state.sentinel.admin("grant_end", "grant_1", "ended", by="Evil\x1b[31m   name\n" + "x" * 200)
+    shown = next(item for item in phone.get("/v1/gate/audit").json()["items"] if item["kind"] == "grant_end")["by"]
+    assert "\x1b" not in shown and "\n" not in shown and "  " not in shown and shown.startswith("Evil [31m name") and len(shown) <= 60
