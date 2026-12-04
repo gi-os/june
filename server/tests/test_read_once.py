@@ -42,6 +42,12 @@ def test_a_file_is_read_once_for_all_that_a_screen_shows_and_again_only_when_it_
     send_items(real, "calendar", event(1, 10, "Dentist"), event(2, 14, "Dinner with Maya"))
     send_items(real, "reminders", reminder(1, 11, "Pay the rent"))
     send_items(real, "contacts", {"id": "c1", "kind": "contact", "title": "Maya Okoro", "data": {"birthday": "12-02"}})
+    # An import counts what is kept (``onboarding.counted``), which reads each file once: it is already read when a screen first
+    # looks, and the screen reuses that. So start from nothing read, to see what a first screen costs.
+    june = real.app.state.june
+    for source in ("calendar", "reminders", "contacts"):
+        june.importer._views.pop(source, None)
+        june.life._dated_kept.pop(source, None)
     reads = counting_reads(monkeypatch)
     real.get("/v1/today")
     first = reads["n"]
@@ -53,7 +59,9 @@ def test_a_file_is_read_once_for_all_that_a_screen_shows_and_again_only_when_it_
     send_items(real, "calendar", event(3, 16, "Pick up the keys"))
     reads["n"] = 0
     real.get("/v1/today")
-    assert reads["n"] == 1  # only the file that changed
+    assert reads["n"] <= 1  # at most the file that changed (the count at the import may have read it already): never the other two
+    assert any("Pick up the keys" in entry["text"] for entry in real.get(f"/v1/days/{DAY}").json()["entries"])  # and it is seen
+    assert reads["n"] <= 1
 
 
 def test_a_screen_shows_what_was_imported_after_it_last_looked(real):
