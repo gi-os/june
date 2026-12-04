@@ -128,6 +128,7 @@ from .budgets import Budgets, metered
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
 from . import cards as one_time
 from .cards import CardError
+from .browser import page_totals, spending_reasons
 from .grants import Grants
 from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
@@ -225,6 +226,19 @@ PURCHASE = re.compile(
 )
 MOST_SEND = 1000  # longer than this can't be shown in full on an approval card
 ASK = "ask"  # a browser step the gate wants their OK for: it gets a card
+
+
+class HandOver(Exception):
+    """A click or form send June does not do herself: it could spend money, and there is no total she can show them. The
+    browser tool hands the page to them, and tells the model ``words``."""
+
+    def __init__(self, words: str) -> None:
+        super().__init__(words)
+        self.words = words
+
+
+class Halted(Exception):
+    """A Desk task is stopped from outside its own loop: a click placed an order that nothing had held as a purchase."""
 
 log = logging.getLogger("june.state")
 
@@ -2239,6 +2253,14 @@ class State:
             log.warning("A browser step took too long; restarting the browser")
             await self.browser.close()
             return "That page stopped responding, so the browser was restarted. Open the page again if you need it.", None, None, None
+        except HandOver as hand:
+            # June won't do this click, and there's nothing she can show: the page is theirs, as a checkout she doesn't pay for is.
+            said, line, chip, proposal = await self._browser_tool(
+                "browser_ask_for_help", {"note": "Check out and pay, then hand the browser back"}, approver, turn, read_before
+            )
+            if line is None:  # the gate held the hand-off back: nothing was handed over
+                return said, None, chip, proposal
+            return (hand.words if approver is None else said), ToolLine(summary="handed this click to them"), chip, proposal
         except Exception as problem:
             # Never the error's own words: a page can put text in them, and some quote what was typed.
             log.info("A browser step failed: %s", type(problem).__name__)
@@ -2345,9 +2367,16 @@ class State:
             if len(text) > MOST_SEND:
                 return f"That's too long to ask about ({len(text)} characters). Shorten it to {MOST_SEND} or less.", None, None, None
             kind = "browser.search" if info.get("search") else "browser.submit" if submit else "browser.type"
+            cost, site_card = None, False
+            if submit and not info.get("search"):  # a form send can place an order too
+                cost, site_card, refused = await self._check_spending(backend, info, label, args, False)
+                if refused:
+                    return refused, None, None, None
+                if cost is not None:
+                    kind = "browser.checkout"
             return await self._ask_first(
                 backend, ref, label, why, approver, text=text, submit=submit, goes_to=origin_of(info.get("sends_to") or "") if submit else "",
-                hold=hold, kind=kind, tainted=read_before,
+                hold=hold, kind=kind, tainted=read_before, cost=cost, page_total=cost is not None, site_card=site_card,
             )
         # Only somewhere-to-go links and show-or-hide toggles go at once. Any other control can change
         # something, whatever the page calls it, so it waits for their OK.
@@ -2364,22 +2393,14 @@ class State:
         if spends:
             free = searches = False  # a cost always gets its card, its cap and Face ID
         if not (free or searches):
-            cost = None
-            if spends:
-                amount = str(args.get("amount", "")).strip()
-                currency = str(args.get("currency", "")).strip().upper()
-                if not re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) or not re.fullmatch(r"[A-Z]{3}", currency):
-                    return (
-                        "This looks like it spends money. Read the total on the page, then call browser_click again "
-                        "with amount (like 42.50) and currency (like USD), so their card shows the cost.",
-                        None,
-                        None,
-                        None,
-                    )
-                cost = Money(amount=amount, currency=currency)
+            # A click spends unless the server can show that no money moves: it reads the page (the total too), and nothing
+            # the model passes can lower that.
+            cost, site_card, refused = await self._check_spending(backend, info, label, args, bool(spends))
+            if refused:
+                return refused, None, None, None
             return await self._ask_first(
                 backend, ref, label, why, approver, cost=cost, goes_to=info.get("href") or origin_of(info.get("sends_to") or ""), hold=hold,
-                kind="browser.checkout" if cost else "browser.click", tainted=read_before,
+                kind="browser.checkout" if cost else "browser.click", tainted=read_before, page_total=cost is not None, site_card=site_card,
             )
         why_not = await now("browser.click", backend.url, hands.click(backend, ref))
         if why_not == ASK:  # the strict profile, say: a card like any other click
@@ -2387,6 +2408,75 @@ class State:
         if why_not:
             return self._not_done(why_not)
         return await page(f"clicked {label}")
+
+    @property
+    def _signed_in(self) -> set[str]:
+        """The sites June signed in to (or began to): a click on one of them can spend what the site holds for that account."""
+        return self.__dict__.setdefault("_signed_in_sites", set())
+
+    def _signed_in_here(self, url: str) -> bool:
+        host = domain_of(url)
+        return any(host == site or host.endswith("." + site) or site.endswith("." + host) for site in self._signed_in if host)
+
+    async def _check_spending(self, backend, info: dict, label: str, args: dict, said: bool) -> tuple[Money | None, bool, str]:
+        """Whether this click or form send is a spending step, and what it may do (issue 573, claim SPD-8). It is one unless the
+        server can show that no money moves: it reads the page (``browser.spending_reasons``), and nothing the model passes can
+        lower that. Returns ``(cost, site_card, "")`` for a spending step June may ask about, with the total the page shows and
+        whether the site would charge a card it already holds; ``(None, False, "")`` when it is not one; ``(None, False, why)``
+        when June doesn't do it and says why. Raises ``HandOver`` when there is nothing she can show: no total, or a card the
+        site holds and no switch for it."""
+        from decimal import Decimal
+
+        signals = await backend.page_signals()
+        text = await backend.all_text()
+        reasons = spending_reasons(
+            said=said, signals=signals, signed_in=self._signed_in_here(backend.url), address=backend.url,
+            goes_to=f"{info.get('sends_to') or ''} {info.get('target') or ''}", words=f"{label} {info.get('words') or ''}", text=text,
+        )
+        if not reasons:
+            return None, False, ""
+        card_field = bool(signals.get("card_field"))
+        if not card_field and not self.settings.actions.pay_with_saved_card:
+            raise HandOver(
+                "June didn't click that: it could charge a card the site already holds, and she only does that if they switch on "
+                "paying with a saved card. They have a card on Today and can take over from the app. Tell them what you were doing "
+                "in a few words, and don't use the browser until they hand it back."
+            )
+        totals = page_totals(text, self.settings.actions.currency)
+        amount, currency = str(args.get("amount", "")).strip(), str(args.get("currency", "")).strip().upper()
+        given = amount if re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) else ""
+        if given:  # the model's amount is only compared with what the page shows
+            total = next((t for t in totals if Decimal(t[0]) == Decimal(given) and (not currency or t[1] == currency)), None)
+            if total is None and totals:
+                shown = " or ".join(f"{found} {unit}" for found, unit in totals[:3])
+                return None, False, f"The page's total is {shown}, not {given}{' ' + currency if currency else ''}, so June didn't click. Read the page again."
+        else:
+            total = totals[0] if len(set(totals)) == 1 else None
+        if total is None:
+            raise HandOver(
+                "June didn't click that: it could spend money, and the page shows no total she can read. They have a card on Today "
+                "and can take over from the app. Tell them what you were doing in a few words, and don't use the browser until "
+                "they hand it back."
+            )
+        return Money(amount=total[0], currency=total[1]), not card_field, ""
+
+    def _order_slipped(self, domain: str, url: str, approval: str) -> str:
+        """An approved click that nothing had held as a purchase was followed by a page that reads as an order placed: spending of
+        an amount nobody knows. June stops, says which site at once, and the log says so. A miss should be loud."""
+        words = f"That click placed an order on {domain}, and June did not know it would spend money, so she stopped. Check the order on {domain}."
+        self.gate.sentinel.record(
+            "browser.checkout", url, "an order was placed by a click that was not held as a purchase: an unknown amount was spent",
+            approval=approval if approval not in ("", "desk") else None,
+        )
+        self._june_says(words)
+        task = ACTING.get().task
+        try:
+            run = self.tasks.get(task) if task else None
+        except ApiError:
+            run = None
+        if run is not None:  # a Desk task stops at its next step
+            run.halted = f"a click on {domain} placed an order that June did not know would spend money"
+        return words
 
     async def _ask_first(
         self,
@@ -2403,6 +2493,8 @@ class State:
         kind: str = "browser.click",
         tainted: bool = False,
         decision=None,
+        page_total: bool = False,
+        site_card: bool = False,
     ):
         """A click or a send that waits for their OK. The OK is for this very element on this very page:
         if the page changes or reloads in between, nothing happens. ``kind`` is what it passes the gate as."""
@@ -2429,6 +2521,8 @@ class State:
         if goes_to:
             # Where it really goes, which the page's own label can't change.
             details.append(ProposalDetail(id="goes_to", label="Goes to", value=goes_to, editable=False))
+        if page_total and cost is not None:  # the server read it from the page: say whose word it is
+            details.append(ProposalDetail(id="total", label="Total, as the page says", value=f"{cost.amount} {cost.currency}", editable=False))
 
         fingerprint = await backend.marked_print(pin)
         if fingerprint is None:
@@ -2449,6 +2543,7 @@ class State:
                 return False, "The page changed, so nothing happened. Ask June again."
             if cost is not None and not shows_total(await browser.all_text(), cost.amount, cost.currency):
                 return False, f"The total on the page isn't {cost.amount} {cost.currency} anymore, so nothing was bought. Ask June again."
+            before = await browser.all_text() if cost is None else ""  # to tell an order this click placed from one already there
             hand = hands.type_marked(browser, pin, text, submit) if typing else hands.click_marked(browser, pin)
             if cost is not None and approval:
                 self.proposals.spending(approval)  # the click that spends: from here a failure may have paid
@@ -2461,6 +2556,11 @@ class State:
                 return False, "It didn't go through. Look at the page in the browser before trying again."
             if not done:
                 return False, "The page changed, so nothing happened. Ask June again."
+            if cost is None and (submit or not typing):
+                await browser.settle()
+                after = await browser.all_text()
+                if CONFIRMED.search(after) and not CONFIRMED.search(before):  # it was not held as a purchase, and an order was placed
+                    return False, self._order_slipped(domain, url, approval)
             if typing:
                 return True, "Sent." if submit else "Typed it."
             return True, "The click went through."
@@ -2483,6 +2583,7 @@ class State:
         proposal = self._browser_proposal(
             title, why or "June wants to do this", details, act, cost=cost, carry_on=not in_task,
             expires_in=BROWSER_HELP_WAIT if in_task else None, intent=(decision.kind, domain_of(url), origin_of(url)),
+            pays_from="A card the site already holds. The amount is the site's word." if site_card else None,
         )
         if in_task:
             # Spending goes through the card in chat, with the spending checks; the task waits for it.
@@ -2580,6 +2681,8 @@ class State:
                 # Checked again inside, right before the password goes in: the page can move meanwhile.
                 hand = hands.fill_login(browser, account.username, password, page_url)
                 outcome = await self.gate.do(decision, hand, target=site, approval=approval)
+                if outcome in ("signed_in", "filled", "username_first"):
+                    self._signed_in.add(domain_of(page_url))  # a click on this site can spend what it holds for the account
             except Refused as stop:
                 return False, str(stop)
             except Exception as problem:
@@ -3570,6 +3673,8 @@ class State:
                 raise PrivacyChanged
             if self.gate.paused:
                 raise JunePaused
+            if run.halted:
+                raise Halted(run.halted)
 
         draft = ""
         try:
@@ -3619,6 +3724,10 @@ class State:
             return
         except JunePaused:
             run.emit("message", dump(self._task_message(run, "June is paused, so this stopped", tools, brain.where)))
+            run.emit("status", {"status": "failed"})
+            return
+        except Halted as stop:
+            run.emit("message", dump(self._task_message(run, f"{stop}, so this stopped", tools, brain.where)))
             run.emit("status", {"status": "failed"})
             return
         except ModelError as problem:

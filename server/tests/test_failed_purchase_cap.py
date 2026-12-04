@@ -358,6 +358,7 @@ def test_a_saved_card_purchase_stays_counted_once_the_real_card_is_in_the_page(p
 
 def test_a_click_that_spends_gives_its_cost_back_when_the_page_changed_and_keeps_it_when_the_click_threw(browsing):
     client, june, fake = browsing
+    fake.card_field = True  # a page with a card field: the click is a spending step June may ask about
     with_caps(june)
     tool(client, june, "browser_open", url="https://shop.example")
     _, _, _, proposal = tool(client, june, "browser_click", ref="e2", amount="42.50", currency="USD")
