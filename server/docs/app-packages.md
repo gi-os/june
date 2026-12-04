@@ -88,7 +88,8 @@ App rooms get their own, which reads inside https:
   descriptions (a tool the manifest lists that the program doesn't fails the install), and runs the view once. What
   June Did: "Installed Library", with Undo.
 - **Updates.** A catalog app whose new version reaches no further (the same kinds, hosts, queries, accounts, scopes,
-  tool classes, requests, runs, links and skill text) updates on its own, keeping the old version for roll back.
+  tool classes, requests, runs, links and skill text) and keeps its name updates on its own, keeping the old version
+  for roll back. A new name asks, like more reach: the name says who speaks on its cards, and the card shows both.
   A tool whose description changed in such an update is held until the owner approves it. Anything that reaches
   further, and every update of an app from outside the catalog, is an `app.install` proposal whose content shows only
   what is new. A lower version is refused.

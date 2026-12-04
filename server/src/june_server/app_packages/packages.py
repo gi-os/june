@@ -586,14 +586,15 @@ class Packages:
             raise ApiError(409, "conflict", "An update must have a higher version")
         self._can_run(manifest)
         new_reach = reach(manifest, self._skill_text(package))
-        more = more_reach(record.reach, new_reach)
+        # The name it has now is the one the owner knows: one saved before names were kept in ``reach`` is the record's.
+        more = more_reach({**record.reach, "name": record.reach.get("name") or record.name}, new_reach)
         if origin == "catalog" and record.origin == "catalog" and not more:
             await self._apply_update(record, package, origin, reviewed, new_reach)
             self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", on_her_own=True,
                            undo_args={"version": manifest.version})
             return {"done": "updated"}
         staged = self.store.stage(package)
-        lines = [f"Update {manifest.name} from {record.version} to {manifest.version}", f"Package: {manifest.id}",
+        lines = [f"Update {record.name} from {record.version} to {manifest.version}", f"Package: {manifest.id}",
                  "From the catalog" if origin == "catalog" else "Not from the catalog: an outside app always asks",
                  *(f"New: it would also {item}" for item in more), f"Digest: {package.digest}",
                  *(f"File: {file.path} {file.sha256}" for file in package.files)]  # fmt: skip
@@ -602,7 +603,7 @@ class Packages:
             shutil.rmtree(staged, ignore_errors=True)
             raise ApiError(403, "forbidden", decision.reason or "June may not update apps now")
         proposal = Proposal(
-            id=f"prop_appup_{package.digest[7:19]}", kind="other", title=f"Update {manifest.name} to {manifest.version}"[:120],
+            id=f"prop_appup_{package.digest[7:19]}", kind="other", title=f"Update {record.name} to {manifest.version}"[:120],
             summary=("It would also " + "; ".join(more))[:200] if more else "An outside app: every update asks",
             details=[ProposalDetail(id=f"new_{n}", label="New", value=item[:200], editable=False) for n, item in enumerate(more)],
             revision=1, can_undo=True, status="waiting",
