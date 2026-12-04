@@ -269,8 +269,8 @@ gate.
 - The install card's link switches (`background.links`) as editable details.
 
 - A package's own Python dependencies (`pyproject.toml` with `uv.lock`) aren't installed in its room. Its code may use
-  the standard library and what the workroom image has. The image has no `mcp` package yet, so a local tools part
-  runs on a back end only once the image gains it.
+  the standard library and what the workroom image has. The image has no `mcp` package, so a local tools part speaks
+  MCP itself, as the kit's tools template does with the standard library.
 - Data kinds other than `money` are handed in empty. `money` comes from `State.app_data`, the same numbers a 0.9 app
   and `GET /money` see.
 - The install card's switches (links, settings) as editable proposal details; settings are set with `PATCH` after
