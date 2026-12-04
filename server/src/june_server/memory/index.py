@@ -150,6 +150,12 @@ class WikiIndex:
         with self._lock, self._db:
             self._db.execute("INSERT OR REPLACE INTO sources VALUES (?, ?, ?, ?)", (source_id, kind, title, at))
 
+    def remember_sources(self, rows: list[tuple[str, str, str, str]]) -> None:
+        """``remember_source`` for many, as one transaction (one commit, not one for each)."""
+        if rows:
+            with self._lock, self._db:
+                self._db.executemany("INSERT OR REPLACE INTO sources VALUES (?, ?, ?, ?)", rows)
+
     def source_time(self, source_id: str) -> str | None:
         with self._lock:
             row = self._db.execute("SELECT at FROM sources WHERE id = ?", (source_id,)).fetchone()
