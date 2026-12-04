@@ -3501,7 +3501,7 @@ class State:
     def _gave_up(self, run, waiting_for: str) -> None:
         """A Desk task stopped waiting for you (in the browser, or for your OK on a card). It ends ``failed`` and not ``done``
         (``_work``), and you are told once in the chat, since the card that asked for you goes away with the wait."""
-        if run is None or run.gave_up:
+        if run is None or getattr(run, "gave_up", ""):  # read like ``halted``: a run that never waited for you has none
             return
         run.gave_up = waiting_for
         self._june_says(f"I stopped waiting for {waiting_for}, so \u201c{run.task.title[:80]}\u201d ended without finishing.")
@@ -4197,7 +4197,8 @@ class State:
         if self.gate.tainted(turn):
             said = links.check(said)  # no address June put together after outside text: it could carry what she knows
         run.emit("message", dump(self._task_message(run, said, tools, brain.where)))
-        run.emit("status", {"status": "failed" if run.gave_up else "done"})  # one that stopped waiting for you didn't get done
+        # One that stopped waiting for you didn't get done. Read like ``halted``: a run that never waited for you has none.
+        run.emit("status", {"status": "failed" if getattr(run, "gave_up", "") else "done"})
 
     def _task_message(self, run, text: str, tools: list[ToolLine], where: str = "local") -> Message:
         number = sum(1 for name, _ in run.events if name == "message") + 1
