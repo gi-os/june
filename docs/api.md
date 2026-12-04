@@ -12,7 +12,7 @@
 - Optional fields (marked `?`) are left out when empty, never sent as `null`. The exceptions are `rating` in `POST /feedback`, where `null` clears a rating, and the money caps in `PATCH /settings/autonomy`, where `null` clears a cap.
 - Status codes: `200` for any response with a body (including `POST /tasks`), `202` where this document says so (recording upload), `204` where this document says so.
 - Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `forbidden` 403 (approving or pairing over plain `http`, below), `wrong_scope` 403 (the token's scope doesn't cover the route, see Devices), `signature_required` 403 and `bad_signature` 403 (see Signed approvals), `over_limit` 403 (a spending cap, see Autonomy), `conflict` 409, `expired` 409 (a proposal past its `expires_at`), `paused` 409 (June is paused, see The gate), `switched_off` 409 (a switch you control is off, such as sending mail; new in 0.11), `invalid_request` 422, `unavailable` 503 (a machine June needs, such as the model server on the GPU box, doesn't answer; also sent as a chat stream `error` event).
-- Plain `http` is fine on the home network and over Tailscale, except for approving and pairing. Those need Tailscale, `https` or this machine (since 0.10; before, only approving a `cost` did), and so does sending an app's key (since 0.11, see App packages). Otherwise the server answers `403 forbidden`. On a home network without Tailscale, serve `https` and pin its certificate with the pairing link. The web client needs `https` with a certificate the browser trusts (see Web client).
+- Plain `http` is fine on the home network and over Tailscale, except for approving and pairing. Those need Tailscale, `https` or this machine (since 0.10; before, only approving a `cost` did), and so does sending an app's key (since 0.11, see App packages). Otherwise the server answers `403 forbidden`. On a home network without Tailscale, the server serves `https` with its own key, and the app pins that key at pairing (see Home Wi-Fi, new in the next contract version). The web client needs `https` with a certificate the browser trusts (see Web client).
 - Streams use Server-Sent Events (`text/event-stream`). Each event has an `event:` name and a one-line JSON `data:` line. Lines starting with `:` are keep-alive comments (about every 15 s) and are ignored.
 
 ## Shared types
@@ -77,7 +77,63 @@ One link carries the server's address and the pairing code, so you open it on th
 - `june pair` shows the web link when the server knows its https address (for example behind `tailscale serve`), and the app link otherwise, with a QR code for the iPhone's camera, on its own terminal. Since 0.11 the server never writes the code, or a link that holds it, to its log.
 - The app always asks before it pairs from a link, and names the server, since a link can come from anywhere. It turns down a plain `http` address outside Tailscale and the home network, the same as in Settings. Pasting either link into Settings' server field fills in the address and the code.
 - Nothing changes in the API: pairing is still `POST /pair`, with the code rules above.
-- **Pinning (new in 0.10).** On a home network without Tailscale, the server can serve `https` with its own certificate. The link then also carries `pin`, the SHA-256 of the certificate's public key (its SubjectPublicKeyInfo, DER) in hex: `june://pair?server=<base>&code=<code>&pin=<hex>`, or `<base>/pair#code=<code>&pin=<hex>`. The app trusts that key for that address only, even though no authority signed it, and refuses any other certificate there. A Tailscale `https` address has a normal certificate and needs no pin.
+- **Pinning (new in 0.10).** On a home network without Tailscale, the server can serve `https` with its own certificate. The link then also carries `pin`, the SHA-256 of the certificate's public key (its SubjectPublicKeyInfo, DER) in hex: `june://pair?server=<base>&code=<code>&pin=<hex>`, or `<base>/pair#code=<code>&pin=<hex>`. The app trusts that key for that address only, even though no authority signed it, and refuses any other certificate there. A Tailscale `https` address has a normal certificate and needs no pin. How the server makes that key, what the app checks with it, and the string for a typed code are in Home Wi-Fi (new in the next contract version).
+
+### Home Wi-Fi: the server's own key (new in the next contract version)
+
+On a home network without Tailscale, the server serves `https` with a key of its own, and the app trusts that one key, pinned at pairing. Approving and pairing need a private connection (see Basics); this is how a home network gets one.
+
+**What the server makes.**
+
+- When "Home network only" is picked in `june setup` (or at the first start with no `public_url` and a `host` other than `127.0.0.1`), the server makes a P-256 key and a self-signed certificate for it. The key stays in the server's data folder, readable only by the server's account, and is kept out of backups. It is never sent anywhere.
+- **A neutral name.** The server makes a name of its own, `june-` and four random characters (for example `june-k7qd`), and answers to `june-k7qd.local` on the network. The machine's own name is never used: not in the certificate, not in the pairing link, not in what the app looks up.
+- The certificate names that name and the machine's current Wi-Fi addresses. It lasts two years and is made again from the same key a month before it runs out. The app checks the key, not the names or the dates, so a new address or a new certificate changes nothing for a paired phone.
+
+**The listener on the network.**
+
+- On the network the server answers only `https`: TLS 1.3, or TLS 1.2 with forward-secret suites only. There is no plain `http` on the network at all. Plain `http` stays on `127.0.0.1`, for `june` on the server itself.
+- **It serves the app's API only.** Pairing a browser (`POST /pair` with `client: web`), every `/web/…` route and the web client's pages are refused there: the API answers `403 forbidden`, and a browser that opens the address gets a short page saying to use the June app at home, or Tailscale for a browser. `GET <base>/pair` is that page too, so `june pair` shows the app link (with `pin`) for this listener, never the web link.
+- A request that reaches this listener counts as private for the app's API: pairing, approving and sending an app's key. The server decides that from which listener took the connection, never from a header: `X-Forwarded-Proto` and `X-Forwarded-For` change nothing there.
+
+**The pairing link.**
+
+- The base is the neutral name: `june://pair?server=https%3A%2F%2Fjune-k7qd.local%3A8787&code=<code>&pin=<hex>`.
+- **`pin` is required** for an `https` base on a `.local` name or a private network address. The app doesn't pair from such a link without one.
+- `pin` is the SHA-256 of the certificate's SubjectPublicKeyInfo (DER), in hex, as in 0.10. The server's key is P-256, so the SubjectPublicKeyInfo is 91 bytes: a fixed 26-byte header and the key's uncompressed point (`0x04 ‖ X ‖ Y`). The shared fixture (below) pins this down.
+
+**Typing the code instead of scanning.**
+
+The app can't learn `pin` from a typed code, so it shows a string for you to compare with the server's:
+
+1. The app connects to the base and reads the certificate's SubjectPublicKeyInfo. It sends nothing, the code included.
+2. It works out `HMAC-SHA256(key = the code as UTF-8, message = the SubjectPublicKeyInfo DER)`, and takes the first 60 bits (most significant first).
+3. It writes them as 12 characters, 5 bits each, in Crockford's base32 (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`: no I, L, O or U), in three groups of four: `XXXX-XXXX-XXXX`.
+4. It shows "Does this match what the server shows?", with the string, and Yes and No. `june pair` shows the same string under the QR code.
+5. Only after Yes does it pair (`POST /pair`), pinning that key. No sends nothing.
+
+The string depends on the one-time code, so it can't be worked out ahead of time from a key that lasts years. Scanning stays the safe default.
+
+**What the app checks.**
+
+- It keeps, for each server, the base, the last address that worked and the full `pin`, in the Keychain next to the device token (this device only, shared with its widgets and extensions, never in a backup).
+- It finds the server by its `.local` name, then by the last address that worked, and waits longer between tries while neither answers. A name answered by someone else fails the pin: finding the server and trusting it stay separate.
+- **Every connection to a pinned server is checked:** requests and uploads (background uploads too), images, the Today, chat and stream event streams, the browser's live socket, the widgets, Siri and Live Activities, media, link and file previews, and the mail sign-in page (`/connect/mail`). A loader that can't be checked doesn't load the server's addresses.
+- The check accepts a connection only when the SHA-256 of the leaf certificate's SubjectPublicKeyInfo equals `pin`. Names, chain and dates are ignored. Anything else is refused.
+- A redirect that leaves the server (another scheme, host or port) isn't followed. Plain `http` to a pinned server is refused.
+- The mail sign-in page opens in the app's own web view, with the same check, and loads nothing but the server's own origin.
+- Settings shows the key's fingerprint, for comparing with `june doctor`: the first 32 hex characters of `pin`, in eight groups of four.
+
+**When the key changes.**
+
+- **Any change of key means pairing again.** There is no next pin and no route that names one: a copied key must not be able to name its own successor. `june tls rotate` makes a new key, and every phone pairs again.
+- A pairing link or QR for a server the app already has, with another `pin`, or a server that answers with another key, never changes the pin by itself: the app says "This isn't the June you paired with", and offers to pair again from the QR, or Cancel.
+- A pairing link that didn't come from the camera (tapped in a message or on a web page) asks before it does anything, as since 0.3.2, and names the server.
+
+**Phones paired over plain `http`.** The app version that pins refuses plain `http` to any network address (only `127.0.0.1` and the phone itself stay allowed), says why, and asks you to pair again from the QR. The server stops serving plain `http` on the network once this listener is on.
+
+**Unchanged:** Tailscale and other `https` with a certificate an authority signed have no pin and normal certificate checks.
+
+**The shared fixture.** `docs/fixtures` gets a certificate, its SubjectPublicKeyInfo (DER), its `pin`, and a code with its string, checked by the server's tests and the app's.
 
 ### The box (new in 0.11)
 
@@ -1252,7 +1308,7 @@ An app that signs in to June to use her memory over MCP, such as the Claude app 
 
 A browser on Windows, Linux, Android or a Mac can be a device of its own: the web client, which the home server serves at `<base>/web/`. It pairs like the phone and approves with a passkey. WebAuthn does in a browser what the Secure Enclave keys do on the phone.
 
-Passkeys only work on `https` with a certificate the browser trusts: Tailscale's `https` address, or a certificate the browser already trusts. Not on plain `http`, and not with a pinned certificate.
+Passkeys only work on `https` with a certificate the browser trusts: Tailscale's `https` address, or a certificate the browser already trusts. Not on plain `http`, and not with a pinned certificate. The server's own listener on home Wi-Fi doesn't serve the web client at all (see Home Wi-Fi, new in the next contract version).
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
@@ -1480,6 +1536,17 @@ Research is June looking something up on the open web, apart from everything els
 - It stops after 30 minutes or 100 pages, unless the server's config says less, and when June is paused.
 
 ## Changes
+
+### Next version (the number is set when this merges)
+
+Home Wi-Fi without Tailscale: the server's own key, pinned at pairing.
+
+- **New: Home Wi-Fi.** On a home network without Tailscale the server makes its own key and serves `https` only, under a neutral `.local` name. The app pins the key from the pairing link and checks it on every connection. See Home Wi-Fi.
+- **Changed: `pin` is required** in a pairing link whose base is `https` on a `.local` name or a private address.
+- **New: the string for a typed code.** The first 60 bits of `HMAC-SHA256(code, SubjectPublicKeyInfo)` in Crockford's base32, `XXXX-XXXX-XXXX`, compared before anything is sent.
+- **Changed: that listener serves the app's API only.** No web pairing, no `/web/…` routes and no web client there.
+- **Changed: a phone paired over plain `http` on the network pairs again.** The app refuses plain `http` to network addresses.
+- **Nothing else in the API changes:** no new routes or fields. An older app keeps working over Tailscale or real `https`; on home Wi-Fi it pairs again with an app that pins.
 
 ### 0.12
 
