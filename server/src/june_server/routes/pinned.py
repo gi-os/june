@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends, Request
 
-from ..deps import OUT, bearer_token, calling_device, get_state
+from ..deps import OUT, get_state, require_known_token
 from ..errors import ApiError
 from ..models import Pinned, PinnedPatch
 from ..state import State
@@ -17,10 +17,7 @@ router = APIRouter(tags=["Settings"], include_in_schema=False)
 
 def device_scope(request: Request) -> str:
     """The calling device's scope (``app``, ``read`` or ``mcp``). 401 for a missing or unknown token."""
-    device = calling_device(request)
-    if device is None or not bearer_token(request.headers.get("authorization")):
-        raise ApiError(401, "unauthorized", "Missing or unknown device token", headers={"WWW-Authenticate": "Bearer"})
-    return device.get("scope") or "app"
+    return require_known_token(request).get("scope") or "app"
 
 
 @router.get("/settings/pinned", response_model=Pinned, **OUT)

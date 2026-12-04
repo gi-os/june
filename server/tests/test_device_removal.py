@@ -327,7 +327,8 @@ def test_a_removal_that_cannot_be_saved_is_a_503_and_the_phone_stays_gone(client
         answer = client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"})
     assert answer.status_code == 503 and answer.json()["error"]["code"] == "unavailable"
     message = answer.json()["error"]["message"]
-    assert "could not be saved" in message and "remove the device again" in message and "restarts" in message  # freeing space alone is not enough: nothing retries
+    assert "couldn't save that because the disk is full" in message and "a restart would undo it" in message and "June saves it" in message
+    assert "remove the device again" not in message  # June saves it herself once there is room: removing it again would only find it gone
     # In memory it is gone: the token is refused, what it held has ended.
     assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
     assert opened.ended.wait(5)
@@ -432,6 +433,21 @@ def test_a_removal_from_the_terminal_that_the_disk_could_not_take_leaves_the_pho
     assert again.revoke_id(device_id) is not None
     assert opened.ended.wait(5)
     assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_a_removal_from_the_terminal_that_the_disk_could_not_take_says_in_the_log_that_the_phone_is_still_paired(client, monkeypatch):
+    """The terminal cannot keep trying: its removal that could not be saved is not one, and its line in the gate's log says so
+    (the server's says "not saved yet", because it saves it itself)."""
+    token, device_id = pair(client, "Doomed phone")
+    terminal = Devices(client.app.state.settings.server.data_dir)
+    noted: list[tuple] = []
+    terminal.note = lambda *what: noted.append(what)
+    with monkeypatch.context() as disk:
+        full_disk(disk, terminal)
+        with pytest.raises(RemovalNotSaved):
+            terminal.revoke_id(device_id, by="terminal", once=True)
+    assert len(noted) == 1 and noted[0][2].endswith(", could not be saved, so it is still paired") and "not saved yet" not in noted[0][2]
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 200
 
 
 @pytest.mark.parametrize("how", ["by_id", "forgetting"])

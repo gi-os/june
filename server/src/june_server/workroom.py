@@ -429,6 +429,7 @@ class Spawned:
     reader: asyncio.StreamReader
     writer: asyncio.StreamWriter
     pid: int | None = None  # inside the room
+    last_words: str = ""  # why it stopped, when its launcher said so on its stream (``app_packages/runtime.py``)
 
     async def close(self) -> None:
         self.writer.close()

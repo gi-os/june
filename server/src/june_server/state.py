@@ -138,7 +138,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .inbox.drafts_folder import Copy, ImapDrafts
 from .inbox.imap import MailError
-from .life import REMINDER_DONE, RESTART_SEEN, Life
+from .life import HELD_DELETE, HELD_TRANSCRIBE, REMINDER_DONE, RESTART_SEEN, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
@@ -357,6 +357,7 @@ class State:
         self.saver = Saver(settings.server.data_dir if self.real else None)
         self.saver.on_news = self._disk_news
         self._saver_job: asyncio.Task | None = None
+        self._log_told = 0  # how many half lines cut off the gate's log the owner has been told of (``_tell_log``)
         # Held while June runs, so `june places apply` and `undo` (they change the importer's notes on disk) can't run next to her.
         self._data_lock = hold_data_folder(settings.server.data_dir) if self.real else None
         for ref in sample.IMAGES.values():
@@ -507,6 +508,7 @@ class State:
         self.privacy.on_change = self.services.drop_unkept
         # Mail and Messages, read for real on a home server (see inbox/).
         self.inbox = Inbox(self)
+        self.outlook.forget_read = self.inbox.forget_outlook  # a sign-out takes the work account's mail with it
         self.mail_drafts = ImapDrafts(self.inbox.accounts)  # the owner's Drafts folder (a test puts a fake here)
         self.onboarding = Onboarding(
             settings,
@@ -603,6 +605,7 @@ class State:
             self.inbox.start()
         if self.real:
             self._tell_restart()
+            self._tell_log()
         if self.real and self.rooms.on:
             self._warming = asyncio.create_task(self.rooms.warm())  # the first approved command should not wait for the VM
         self.checkins.start()
@@ -615,6 +618,10 @@ class State:
         self.notifier.start()
         self.brain_watch.start()
         self.outlook.start()  # a clear Keys owes from before is tried again
+        if self.outlook.ask_again and not any(  # an OK from before reading came: the card again, once (not one per restart)
+            p.intent is not None and (p.intent.kind, p.intent.target) == ("mcp.connect", self.outlook.id) for p in self.proposals.all("waiting")
+        ):
+            self._ask_to_connect(self.outlook)
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
         if self.real:
@@ -653,6 +660,28 @@ class State:
                 ), where)
             except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
                 log.warning("Could not say that a restart ended %s (%s)", proposal_id, type(problem).__name__)
+
+    def _tell_log(self) -> None:
+        """A half line cut off the end of the gate's log (a power cut, a full disk) is said to the owner once: an entry in What
+        June Did and a line in the chat. Both are keyed by the number of the log line that says so, so a second start adds nothing."""
+        repairs = getattr(self.gate.sentinel, "repairs", [])
+        while self._log_told < len(repairs):
+            seq, _bytes = repairs[self._log_told]
+            self._log_told += 1
+            try:
+                self.activity.record(
+                    "other", "Set aside half a line of the log",
+                    detail="The log ended in half a line, after a power cut or a full disk. It was kept apart, and the log goes on from the last whole line.",
+                    key=f"log-repaired:{seq}",
+                )
+                message_id = f"msg_say_log_repaired_{seq}"
+                if message_id not in {m.id for m in self.messages}:
+                    self.keep(Message(
+                        id=message_id, role="june", text="My log ended in half a line, after a power cut or a full disk. I kept the half line apart, and the log goes on from the last whole line.",
+                        created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model="",
+                    ))
+            except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
+                log.warning("Could not say that half a line was cut off the log (%s)", type(problem).__name__)
 
     def _tell_tasks_cut_off(self) -> None:
         """A Desk task a restart cut off: a line in the chat, an entry in What June Did and a push, once (the activity key and
@@ -705,6 +734,8 @@ class State:
             await asyncio.gather(saver_job, return_exceptions=True)
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(self.saver.retry)  # one last try: space freed just before a restart still saves what waited
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.gate.sentinel.flush_waiting)  # and the lines of the gate's log that waited
         await self.notifier.stop()
         await self.brain_watch.stop()  # its late answers are chat turns: before the chat stops
         await self.chat.stop()
@@ -1045,6 +1076,11 @@ class State:
             if not acted.ran:
                 raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
             return acted.value
+        if action_id in (HELD_TRANSCRIBE, HELD_DELETE) and card.id.startswith("card_") and action.target:
+            (self.meetings.transcribe_held if action_id == HELD_TRANSCRIBE else self.meetings.discard_held)(action.target)
+            if action_id == HELD_DELETE:
+                self.activity.record("removed", "Deleted a recording from a removed device", key=f"held-deleted:{action.target}")
+            return card.model_copy(update={"actions": []})
         if action_id == RESTART_SEEN and card.proposal_id:
             self.proposals.acknowledge(card.proposal_id)
             return card.model_copy(update={"actions": []})
@@ -1383,7 +1419,7 @@ class State:
     async def think(
         self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False,
         acting: Acting | None = None, request: str | None = None, was=None, hand_off: bool = False, *,
-        thread: str = MAIN, notes: Callable[..., list[str]] | None = None,
+        thread: str = MAIN, notes: Callable[..., list[str]] | None = None, their_message: str | None = None,
     ) -> AsyncIterator[tuple[str, object]]:
         """June's answer from a model (the server's own, unless ``brain`` says another), as it happens.
 
@@ -1396,6 +1432,9 @@ class State:
         ``thread`` is where the turn is: main, or a side thread, which has in view what it started from and its own
         messages, never the rest of main (threads.py). ``notes`` gives the owner's steer notes, read before each
         tool round. A note is their words for the model, but it never widens ``owner_said``: it approves nothing.
+        ``their_message`` is the owner's own message when ``text`` wraps it in the server's words (a late answer).
+        Skills are matched on the owner's own words only (issue 507): ``their_message``, else ``request`` (the ask a turn
+        after a card carries on), else ``text``, unless it holds outside text: then none.
 
         Yields ``("memory", MemoryRef)``, ``("tool", ToolLine)`` and ``("skill", SkillChip)``
         while it works, then ``("done", Message)``: the reply, checked for bot habits.
@@ -1423,7 +1462,8 @@ class State:
         if images and "photos" in withheld:
             touched.append("photos")  # a picture is a photo: it stays home, and June says she can't see it
         known = self.skills_for(withheld)
-        fitting = fitting_skills(known, text)
+        skill_words = their_message if their_message is not None else request if request is not None else "" if outside or fetched else text
+        fitting = fitting_skills(known, skill_words)
         pages = recall(self.memory, text) if text.strip() else []
         for skill in fitting:
             # A skill's steps say what to look at ("from my reminders"): bring those pages too.
@@ -1446,6 +1486,7 @@ class State:
                 "content": system_prompt(
                     soul, clock.today(), pages, self.settings.you.name, text, skills=known,
                     withheld=self.said(withheld), touched=self.said(touched), their_words=request is None and not (outside or fetched),
+                    skill_words=skill_words,
                 ),
             },
             *conversation(history, text),
@@ -1834,6 +1875,7 @@ class State:
                     # What it can read at all: connected, and not kept home from this model (nor by a kept space).
                     withheld = frozenset(turn.get("withheld") or ())
                     can_read = self.inbox.readable(withheld | self.agent_tools._in_kept_spaces(withheld))
+                    can_read = {"mail" if source == "outlook" else source for source in can_read}  # work mail passes the gate as mail
                     wanted = str(args.get("source") or "").strip().lower()
                     counts = bool(can_read & {wanted} if wanted else can_read)  # nothing to read: the tool says why, using no limit
                 if name == "search_messages" and counts and not str(args.get("source") or "").strip():
@@ -2402,14 +2444,17 @@ class State:
         """What couldn't be written is tried again every couple of seconds while any of it waits, so it is saved by itself once
         there is room, with no request and no other save needed; and the reserve is looked after every half minute (saving.py)."""
         quiet = 0.0
+        sentinel = self.gate.sentinel
         while True:
             await asyncio.sleep(SAVE_LOOK_SECONDS)
             quiet += SAVE_LOOK_SECONDS
-            if not self.saver.pending and quiet < SAVE_RESERVE_SECONDS:
+            self._tell_log()  # a half line cut off the gate's log since the last look
+            if not self.saver.pending and not sentinel.waiting_lines() and quiet < SAVE_RESERVE_SECONDS:
                 continue
             quiet = 0.0
             try:
                 await asyncio.to_thread(self.saver.retry)
+                await asyncio.to_thread(sentinel.flush_waiting)  # lines of the gate's log that could not be written yet
             except Exception:
                 log.exception("Couldn't try to save again")
 
@@ -4025,10 +4070,12 @@ class State:
         withheld = self.withheld_for(brain)
         pages = self.shield(recall(self.memory, asked), withheld)
         known = self.skills_for(withheld)
+        owner_said = asked if (trigger or "you") == "you" else ""  # a job's prompt was June's words, set up earlier
         system = system_prompt(
             self.voice.system_prompt(withheld), clock.today(), pages, self.settings.you.name, asked, skills=known,
             withheld=self.said(withheld),
             touched=self.said([*self.privacy.touches(asked), *self.privacy.touches_spaces(asked)] if withheld else ()),
+            skill_words=owner_said,
         )
         system += (
             "\n\n## This is a Desk task\n\nWork through it step by step with your tools, as many steps as it takes. "
@@ -4039,8 +4086,8 @@ class State:
         tools: list[ToolLine] = []
         # The whole task is one turn: once it has read outside text it stays tainted to the end (its messages keep it).
         turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "brain": brain, "trigger": trigger or "you", "source": source}
-        turn["owner_said"] = asked if (trigger or "you") == "you" else ""  # a job's prompt was June's words, set up earlier
-        self._taint_from_prompt(turn, [], pages, known, fitting_skills(known, asked), asked)
+        turn["owner_said"] = owner_said
+        self._taint_from_prompt(turn, [], pages, known, fitting_skills(known, owner_said), asked)
         if self.outside.job(source):
             self.gate.taint(turn, "schedule")  # set up in a turn that had read outside text
         links = turn["links"] = self._links_in(messages)
