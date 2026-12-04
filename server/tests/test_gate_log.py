@@ -22,7 +22,7 @@ from june_server.proposals import Approver, Proposals
 from june_server.saving import NotSaved
 from june_server.sentinel import Sentinel, verify_file
 from test_rooms import play, rig  # noqa: F401 (fixture)
-from test_signed_approvals import finished, pair, server  # noqa: F401 (fixture)
+from test_signed_approvals import finished, pair, request_for, server  # noqa: F401 (fixture)
 
 
 def lines(server, ev: str | None = None, **where) -> list[dict]:
@@ -117,7 +117,7 @@ def test_each_new_device_each_let_in_and_each_unpairing_is_a_line(server):
     ipad = pair(server, "iPad", Phone())  # it waits to be let in
     reader = pair(server, "Dashboard", scope="read")
     claude = pair(server, "Code", scope="mcp")
-    asked = ipad.paired["proposal_id"]
+    asked = request_for(phone, ipad)  # a device that waits has no request to follow: the owner's list gives it
     assert phone.approve(asked).status_code == 200
     assert finished(phone, asked)["status"] == "done"
     assert phone.delete(f"/v1/devices/{reader.id}").status_code == 204
@@ -138,7 +138,7 @@ def test_each_new_device_each_let_in_and_each_unpairing_is_a_line(server):
 def test_a_no_on_a_new_devices_card_is_a_line_for_the_no_and_one_for_the_unpairing(server):
     phone = pair(server, "iPhone", Phone())
     stranger = pair(server, "Unknown", Phone())
-    asked = stranger.paired["proposal_id"]
+    asked = request_for(phone, stranger)
     assert phone.post(f"/v1/proposals/{asked}", {"decision": "deny", "revision": 1}).status_code == 200
     no = lines(server, "approval", approval=asked)[0]
     assert (no["kind"], no["target"], no["result"], no["device"]) == ("device.add", stranger.id, "denied", phone.id)
