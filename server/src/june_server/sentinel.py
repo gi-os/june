@@ -597,42 +597,46 @@ class Sentinel:
         ``kind`` is who paused, as its own word and not a name anyone can type: ``terminal`` (the command line, also the
         default for ``by="terminal"``), ``device`` (with its id in ``device``, and its name in ``by``). The gate stopping
         herself is not written here. What the app shows as ``by`` follows ``kind``, so a phone named "June" is a phone."""
-        with self._lock:
-            kind = kind or ("terminal" if by == "terminal" else "")
-            mark = {"since": self._now().isoformat(), "by": clean_text(by, 60), "reason": clean_text(reason, 200)}
-            if kind:
-                mark["kind"] = clean_text(kind, 20)
-            if device:
-                mark["device"] = clean_text(device, 60)
-            self._held = mark
-            unsaved: NotSaved | None = None
-            try:
-                self.saver.write(self.pause_path, json.dumps(mark, indent=2, sort_keys=True) + "\n", takes=True)
-            except NotSaved as problem:
-                unsaved = problem
-            entry = {"ev": "admin", "kind": "pause", "detail": clean_text(reason, MOST_DETAIL), "by": clean_text(by, 60)}
-            if device:
-                entry["device"] = clean_text(device, 60)
-            self._append(entry)
-            self.changed()
-            if unsaved is not None:
-                raise unsaved
+        try:
+            with self._lock:
+                kind = kind or ("terminal" if by == "terminal" else "")
+                mark = {"since": self._now().isoformat(), "by": clean_text(by, 60), "reason": clean_text(reason, 200)}
+                if kind:
+                    mark["kind"] = clean_text(kind, 20)
+                if device:
+                    mark["device"] = clean_text(device, 60)
+                self._held = mark
+                unsaved: NotSaved | None = None
+                try:
+                    self.saver.write(self.pause_path, json.dumps(mark, indent=2, sort_keys=True) + "\n", takes=True)
+                except NotSaved as problem:
+                    unsaved = problem
+                entry = {"ev": "admin", "kind": "pause", "detail": clean_text(reason, MOST_DETAIL), "by": clean_text(by, 60)}
+                if device:
+                    entry["device"] = clean_text(device, 60)
+                self._append(entry)
+        finally:
+            self.changed()  # with this lock let go: telling asks the devices for their list, and a device change holds theirs and asks this one
+        if unsaved is not None:
+            raise unsaved
 
     def resume(self, by: str = "owner", *, device: str = "") -> None:
-        with self._lock:
-            if self.policy_path.exists():  # a pause an older file holds; a file that cannot be read raises, and nothing changes
-                self._edit_policy(lambda c: c.pop("paused", None))
-            try:
-                self.pause_path.unlink(missing_ok=True)
-            except OSError as problem:
-                raise ValueError(f"Could not lift the pause ({problem.__class__.__name__}). Delete {self.pause_path.name} yourself.") from None
-            self._held = None  # lifted: and a pause still waiting to be written is not wanted any more
-            self.saver.cancel(self.pause_path)
-            entry = {"ev": "admin", "kind": "resume", "by": clean_text(by, 60)}
-            if device:
-                entry["device"] = clean_text(device, 60)
-            self._append(entry)
-            self.changed()
+        try:
+            with self._lock:
+                if self.policy_path.exists():  # a pause an older file holds; a file that cannot be read raises, and nothing changes
+                    self._edit_policy(lambda c: c.pop("paused", None))
+                try:
+                    self.pause_path.unlink(missing_ok=True)
+                except OSError as problem:
+                    raise ValueError(f"Could not lift the pause ({problem.__class__.__name__}). Delete {self.pause_path.name} yourself.") from None
+                self._held = None  # lifted: and a pause still waiting to be written is not wanted any more
+                self.saver.cancel(self.pause_path)
+                entry = {"ev": "admin", "kind": "resume", "by": clean_text(by, 60)}
+                if device:
+                    entry["device"] = clean_text(device, 60)
+                self._append(entry)
+        finally:
+            self.changed()  # with this lock let go (see ``pause``)
 
     def file_says(self, kind: str) -> Verdict | None:
         """What the policy file's profile and verdicts say for ``kind`` (not its rules), or None."""

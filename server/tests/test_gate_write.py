@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 
 import pytest
@@ -209,6 +210,33 @@ def test_saying_no_leaves_the_pause_and_a_new_question_can_be_asked(server):
     assert phone.post(f"/v1/proposals/{asked['id']}", {"decision": "deny", "revision": asked["revision"]}).status_code == 200
     assert gate(phone)["paused"] is True
     assert resume(phone).json()["proposal"]["id"] != asked["id"]
+
+
+def test_a_pause_and_a_device_change_at_the_same_moment_both_finish(server):
+    """The gate tells its watchers after it lets go of its own lock: telling asks the devices for their list, and a device
+    change holds the devices' lock and then writes its line in the gate's log. Held together, the two waited on each other for good."""
+    phone = pair(server, "iPhone", Phone())
+    devices, service = server.app.state.devices, server.app.state.gate_service
+    inside = threading.Event()
+    record = {"id": phone.id, "device_name": "iPhone", "scope": "app"}
+
+    def device_change():
+        with devices._changing():  # the devices' lock, as a removal holds it
+            inside.set()
+            time.sleep(0.4)  # long enough for the pause to be inside the gate's lock
+            devices._noted("device_removed", record, "terminal")  # and then a line in the gate's log
+
+    def the_pause():
+        inside.wait(5)
+        service.pause("away", "iPhone", phone.id)
+
+    threads = [threading.Thread(target=device_change, daemon=True), threading.Thread(target=the_pause, daemon=True)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(8)
+    assert not any(thread.is_alive() for thread in threads), "the pause and the device change waited on each other"
+    assert gate(phone)["paused"] is True and admin_lines(server, "device_removed")
 
 
 # --- the gate event on /today/stream -------------------------------------------------------------------------------
