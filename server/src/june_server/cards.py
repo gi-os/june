@@ -479,6 +479,7 @@ class Cards:
         self.vault = CardVault()
         self.on_change = on_change  # a card's status or receipt changed: update its proposal, maybe a Today card
         self.on_extra: Callable[[OneTimeCard, Decimal], None] | None = None  # a charge above the approved total
+        self.on_unconfirmed: Callable[[], None] | None = None  # June gave up looking for a card the service made late: you check it
         self.close_after = close_after
         self._items: dict[str, OneTimeCard] = {}
         self._pending: dict[str, str] = {}  # mark -> when the card was asked for: one the service may have made that June never heard of
@@ -640,6 +641,8 @@ class Cards:
                 if clock.now() >= when + dt.timedelta(seconds=LOOK_AT_MOST):
                     log.warning("gave up looking for a one-time card made late: the card service hasn't answered in a day")
                     self._forget(mark)
+                    if self.on_unconfirmed is not None:  # the card is paused and capped, but whether it is closed is yours to check
+                        self.on_unconfirmed()
                 continue
             known = {card.token for card in self._items.values()}
             shut = True

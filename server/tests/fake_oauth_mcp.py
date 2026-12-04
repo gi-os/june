@@ -110,6 +110,7 @@ class Service:
         self.refresh: dict[str, str] = {}
         self.feed = {"text": "Nothing new."}  # what ``read_inbox`` says
         self.token_forms: list[dict] = []  # what /token was asked, for checking scopes on a refresh
+        self.grant_scope: dict[str, str] = {}  # grant type -> the ``scope`` its answers name (none named: what was asked)
         self.expires_in = 3600  # what each token answer says the access token lasts
         self.documents = False  # takes a client ID metadata document (a client_id that is an https address)
         self.document_redirects: list[str] = []  # where the document says a sign-in may come back to
@@ -208,7 +209,10 @@ class Service:
         token, refresh = f"at-{secrets.token_hex(8)}", f"rt-{secrets.token_hex(8)}"
         self.access.add(token)
         self.refresh[refresh] = token
-        await self._json(send, 200, {"access_token": token, "token_type": "Bearer", "expires_in": self.expires_in, "refresh_token": refresh})
+        scope = self.grant_scope.get(form.get("grant_type", ""))
+        await self._json(send, 200, {
+            "access_token": token, "token_type": "Bearer", "expires_in": self.expires_in, "refresh_token": refresh, **({"scope": scope} if scope else {}),
+        })
 
     async def _mcp(self, scope: Scope, receive: Receive, send: Send) -> None:
         bearer = dict(scope["headers"]).get(b"authorization", b"").decode().removeprefix("Bearer ")

@@ -6,18 +6,18 @@ struct AutonomyView: View {
     @Environment(GateStore.self) private var gate
 
     var body: some View {
-        Form {
+        SheetForm {
             if let autonomy = gate.autonomy {
                 Section {
                     ForEach(autonomy.groups) { group in
                         AutonomyRow(group: group)
                     }
                 } footer: {
-                    Text("Letting June do more asks for Face ID. Making her ask more doesn't.")
+                    Text(AutonomyText.moreFooter())
                 }
                 if AutonomyText.hasSwitches(autonomy) { Section {
                     if let signedOnly = autonomy.signedOnly {
-                        Toggle("Approve only with a signature", isOn: Binding(
+                        Toggle(AutonomyText.signedOnlyTitle(), isOn: Binding(
                             get: { signedOnly },
                             set: { value in Task { await gate.setSignedOnly(value) } }))
                             .tint(.clay)
@@ -56,7 +56,7 @@ struct AutonomyView: View {
                 Section { Text(message).foregroundStyle(Color.clayText) }
             }
         }
-        .navigationTitle("On her own")
+        .navigationTitle("What June may do on her own")
         .navigationBarTitleDisplayMode(.inline)
         .task { await gate.loadAutonomy() }
         .refreshable { await gate.loadAutonomy() }
@@ -65,13 +65,18 @@ struct AutonomyView: View {
 
 private struct AutonomyRow: View {
     @Environment(GateStore.self) private var gate
+    @Environment(\.dynamicTypeSize) private var typeSize
     let group: AutonomyGroup
 
     var body: some View {
-        // A Dynamic Type size that doesn't fit the label and menu side by side puts them on two lines.
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline) { labels; Spacer(minLength: 12); picker }
-            VStack(alignment: .leading, spacing: 6) { labels; picker }
+        // The menu stays on the right for every row and a long description wraps beside it. Only at the large text sizes,
+        // where there is no room beside it, are they on two lines.
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) { labels; picker }
+            } else {
+                HStack(alignment: .firstTextBaseline) { labels; Spacer(minLength: 12); picker.fixedSize() }
+            }
         }
         .frame(minHeight: 44)
         .accessibilityElement(children: .contain)
@@ -86,6 +91,7 @@ private struct AutonomyRow: View {
                 Text(detail).font(.footnote).foregroundStyle(Color.ink3)
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var picker: some View {
@@ -104,6 +110,14 @@ private struct AutonomyRow: View {
 }
 
 enum AutonomyText {
+    /// The switch that keeps approvals to devices that check it is you, in this device's word.
+    static func signedOnlyTitle(_ biometry: Biometry = .current) -> String { "Approve only with \(biometry.name)" }
+
+    /// Under the groups: what loosening a setting asks for.
+    static func moreFooter(_ biometry: Biometry = .current) -> String {
+        "Letting June do more asks for \(biometry.name). Making her ask more doesn't."
+    }
+
     /// Under the switches: only about the switches the server has.
     static func switchesFooter(_ autonomy: Autonomy) -> String {
         autonomy.sendMail != nil ? "While sending mail is off, June sends none. When it's on, each mail still asks." : ""
