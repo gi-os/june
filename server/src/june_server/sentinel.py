@@ -43,6 +43,7 @@ A command line comes with it: ``python -m june_server.sentinel status|tail|verif
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import hashlib
 import json
@@ -63,7 +64,7 @@ from urllib.parse import urlsplit
 
 from . import clock
 from .redact import redact
-from .saving import NotSaved, Saver
+from .saving import SPACE, NotSaved, Saver
 
 try:  # one writer at a time across processes, where the system can lock a file
     import fcntl
@@ -78,6 +79,8 @@ GENESIS = "0" * 64
 LOG_GONE = "the log file is gone: put it back, or restart June to start a new one"
 HOUR, DAY = 3600, 86400
 MOST_TARGET, MOST_DETAIL, MOST_RESULT = 300, 600, 300
+MOST_WAITING = 200  # lines that could not be written yet, kept to write when there is room (past this the oldest are dropped, and counted)
+HALF_LINES = "audit.half-lines"  # where a half line cut off the end of the log is kept
 
 
 @dataclass(frozen=True)
@@ -319,6 +322,12 @@ def clean_target(value: Any) -> str:
     return clean_text(text, MOST_TARGET)
 
 
+def _no_room(problem: BaseException) -> bool:
+    """Whether a log write failed for lack of room on the disk (or in the account's share of it)."""
+    cause = problem.__cause__ if isinstance(problem, AuditError) else problem
+    return isinstance(cause, OSError) and cause.errno in SPACE
+
+
 def _why(problem: BaseException) -> str:
     """Why a file couldn't be used, in a few plain words ("Permission denied"), never with its path."""
     cause = problem.__cause__ if isinstance(problem, AuditError) and problem.__cause__ is not None else problem
@@ -358,6 +367,7 @@ class Sentinel:
         now: Callable[[], Any] = clock.now,
         monotonic: Callable[[], float] = time.monotonic,
         repair: bool = True,
+        write_bytes: Callable[[int, Any], int] = os.write,
     ) -> None:
         self.data_dir = Path(data_dir)
         self._repair = repair
@@ -383,7 +393,12 @@ class Sentinel:
         self._audit_error = ""
         self._audit_why = ""  # the same, in a few plain words for the owner
         self._log_trouble = ""  # why the last write to the log failed, until one works (``log_problem``)
-        self._pending_repair = False
+        self._half = 0  # bytes of a half line the log ends in, as last seen: cut off before anything is added (``_mend``)
+        self._owed: list[int] = []  # half lines already cut off whose line in the log, saying so, is not written yet (a full disk)
+        self._write_bytes = write_bytes  # a test stands in for the disk with its own
+        self._waiting: deque[dict[str, Any]] = deque()  # lines that could not be written yet: written, in order, when there is room
+        self._lost = [0, "", ""]  # lines dropped from the waiting ones (too many), and the time of the first and of the last
+        self.repairs: list[tuple[int, int]] = []  # each half line cut off the log: the number of the line that says so, and its bytes
         self._mark: tuple[tuple[int, int] | None, dict | None] = (None, None)  # the pause file as last read
         self.saver = Saver(self.data_dir)  # saving.py: the server gives every store the same one
         self._held: dict | None = None  # a pause that is in effect but could not be written yet
@@ -999,7 +1014,7 @@ class Sentinel:
             if amount is not None and amount >= 0:  # counted even if the line below can't be written
                 self._spent.append((self._now().date().isoformat(), amount))
             try:
-                self._append(entry)
+                self._append(entry, keep=True)  # what already happened: kept, and written when there is room
             except AuditError as problem:
                 log.warning("audit write failed: %s", problem)
 
@@ -1059,7 +1074,7 @@ class Sentinel:
             entry["detail"] = clean_text(detail, MOST_DETAIL)
         with self._lock:
             try:
-                self._append(entry)
+                self._append(entry, keep=True)  # what already happened: kept, and written when there is room
             except AuditError as problem:
                 log.warning("audit write failed: %s", problem)
 
@@ -1080,7 +1095,7 @@ class Sentinel:
             entry["signed_with"] = clean_text(signed_with, 20)
         with self._lock:
             try:
-                self._append(entry)
+                self._append(entry, keep=True)  # what already happened: kept, and written when there is room
             except AuditError as problem:
                 log.warning("audit write failed: %s", problem)
 
@@ -1099,7 +1114,7 @@ class Sentinel:
             entry["trigger"] = clean_text(trigger, 20)
         with self._lock:
             try:
-                self._append(entry)
+                self._append(entry, keep=True)  # what already happened: kept, and written when there is room
             except AuditError as problem:
                 log.warning("audit write failed: %s", problem)
 
@@ -1132,47 +1147,103 @@ class Sentinel:
         with self._lock:
             try:
                 self.data_dir.mkdir(parents=True, exist_ok=True)
-                self._head = self._read_head(repair=self._repair)
-                if self._pending_repair:
-                    self._append({"ev": "admin", "kind": "audit_repaired", "detail": "the log ended in half a line, which was removed"})
+                self._head, self._half = self._read_head()
+                if self._half and self._repair:
+                    try:
+                        with self._locked() as fd:  # a server that starts cuts a half line off now; a command that only looks leaves it
+                            self._mend(fd)
+                    except AuditError as problem:
+                        if not _no_room(problem):
+                            raise
+                        # Cut, but the line saying so can't be written yet (the disk is still full): it is owed, and goes before the next
+                        # line. The log is not "unable to open" for that: it would never be written, and nothing would say it was cut.
+                        log.warning("the audit log's half line was cut off; the line saying so is owed (%s)", _why(problem))
             except (OSError, AuditError) as problem:
                 self._audit_error = str(problem)
                 self._audit_why = _why(problem)
                 log.warning("cannot open the audit log: %s", problem)
             self._rebuild_spent()
 
-    def _read_head(self, repair: bool = False) -> tuple[int, str, int]:
-        """The sequence number, hash and size of the audit file as it is now."""
+    def _read_head(self) -> tuple[tuple[int, str, int], int]:
+        """The sequence number, hash and size of the audit file as it is now, and the bytes of a half line it ends in (0 when
+        it ends in a whole one). The hash is that of the last whole line."""
         try:
             size = self.audit_path.stat().st_size
         except FileNotFoundError:
-            return 0, GENESIS, 0
+            return (0, GENESIS, 0), 0
         if size == 0:
-            return 0, GENESIS, 0
+            return (0, GENESIS, 0), 0
         with open(self.audit_path, "rb") as handle:
             handle.seek(max(0, size - 65536))
             tail = handle.read()
-        if not tail.endswith(b"\n"):
-            # A write that did not finish (power loss, a full disk). Cut the half line and say so.
+        half = 0
+        if not tail.endswith(b"\n"):  # a write that did not finish (power loss, a full disk, a writer that was killed)
             cut = tail.rfind(b"\n") + 1
-            if repair:
-                keep = size - (len(tail) - cut)
-                with open(self.audit_path, "r+b") as handle:
-                    handle.truncate(keep)
-                log.warning("audit log ended in half a line; removed it")
-                size, tail = keep, tail[:cut]
-                self._pending_repair = True
-            else:
-                tail = tail[:cut]
+            half, tail = len(tail) - cut, tail[:cut]
         lines = [line for line in tail.split(b"\n") if line.strip()]
         if not lines:
-            return 0, GENESIS, size
+            return (0, GENESIS, size), half
         try:
             last = json.loads(lines[-1])
-            return int(last["seq"]), str(last["hash"]), size
+            return (int(last["seq"]), str(last["hash"]), size), half
         except (ValueError, KeyError, TypeError):
             # The last line is not one of ours. Chain onto its bytes so the break stays visible.
-            return 0, hashlib.sha256(lines[-1]).hexdigest(), size
+            return (0, hashlib.sha256(lines[-1]).hexdigest(), size), half
+
+    @contextlib.contextmanager
+    def _locked(self):
+        """The log file open for adding, with the lock that lets one writer at a time in, across processes (the server and a
+        command in a terminal)."""
+        try:
+            fd = os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        except OSError as problem:
+            raise AuditError(str(problem)) from problem
+        try:
+            if fcntl:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield fd
+            finally:
+                if fcntl:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError as problem:
+            raise AuditError(str(problem)) from problem
+        finally:
+            os.close(fd)
+
+    def _mend(self, fd: int) -> None:
+        """Holding the lock, before a line is added: make sure the log ends in a whole line. A half line (a power cut, a
+        writer that stopped) is cut off and kept in a file of its own, and the next line says so. A new line never starts in
+        the middle of an old one, whoever writes it."""
+        if os.fstat(fd).st_size != self._head[2] or self._half:  # another process wrote, the file changed, or it ends in half a line
+            self._head, self._half = self._read_head()
+        if self._half:
+            half, keep = self._half, self._head[2] - self._half
+            self._set_aside(keep, half)
+            os.ftruncate(fd, keep)
+            self._head, self._half = (self._head[0], self._head[1], keep), 0
+            self._owed.append(half)
+        while self._owed:  # the line that says so comes first; if it can't be written yet it is owed, and goes before the next one
+            half = self._owed[0]
+            seq = self._put(fd, {"ev": "admin", "kind": "audit_repaired", "detail": f"the log ended in half a line ({half} bytes); it was set aside, and the log goes on from the last whole line"})
+            self._owed.pop(0)
+            self.repairs.append((seq, half))
+            log.warning("the audit log ended in half a line; it was set aside")
+
+    def _set_aside(self, start: int, count: int) -> None:
+        """Keep the half line that is about to be cut off the log, so the cut loses nothing. The disk may be full: then it is
+        lost, and the log's next line still says it was cut."""
+        try:
+            with open(self.audit_path, "rb") as handle:
+                handle.seek(start)
+                piece = handle.read(count)
+            side = os.open(self.audit_path.with_name(HALF_LINES), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                self._write_bytes(side, piece + b"\n")
+            finally:
+                os.close(side)
+        except OSError as problem:
+            log.warning("couldn't keep the half line of the audit log (%s)", _why(problem))
 
     def _rebuild_spent(self) -> None:
         """What was committed earlier today, read back from the log after a restart."""
@@ -1195,16 +1266,59 @@ class Sentinel:
             except (ValueError, AttributeError):
                 continue
 
-    def _append(self, entry: dict[str, Any]) -> int:
+    def _append(self, entry: dict[str, Any], *, keep: bool = False) -> int:
         """Add one line to the log, chained to the one before. Returns its sequence number. Remembers whether it
-        worked, for ``log_problem``."""
+        worked, for ``log_problem``. ``keep``: a line that says what already happened (a result, a grant, a device, an answer)
+        is kept when it can't be written, and written, in order, when there is room: its time is when it happened. A line
+        that comes before an action is never kept: the action doesn't run."""
+        entry = {**entry}
+        entry.setdefault("ts", self._now().isoformat())
         try:
+            self._flush_waiting()  # what could not be written before goes first, so the order is the order it happened in
             seq = self._write(entry)
         except AuditError as problem:
             self._log_trouble = _why(problem)
+            if keep:
+                self._wait(entry)
             raise
         self._log_trouble = ""
         return seq
+
+    def _wait(self, entry: dict[str, Any]) -> None:
+        """Keep a line that could not be written. Past ``MOST_WAITING`` the oldest is dropped and counted: the log then says
+        how many lines it lost and when, so it has a gap that says so, not one that is only there."""
+        if len(self._waiting) >= MOST_WAITING:
+            gone = self._waiting.popleft()
+            self._lost[0] += 1
+            self._lost[1] = self._lost[1] or str(gone.get("ts", ""))
+            self._lost[2] = str(gone.get("ts", ""))
+        self._waiting.append(entry)
+
+    def _flush_waiting(self) -> None:
+        """Write what could not be written before, in order. Raises ``AuditError`` while it still can't be written."""
+        if self._lost[0]:
+            count, first, last = self._lost
+            self._write({"ev": "admin", "kind": "log_gap", "by": "June", "detail": clean_text(f"{count} line{'s' if count != 1 else ''} could not be written between {first} and {last}, and {'are' if count != 1 else 'is'} lost", MOST_DETAIL)})
+            self._lost = [0, "", ""]
+        while self._waiting:
+            self._write({**self._waiting[0], "late": True})  # "late": written after it happened (its ``ts`` is when it did)
+            self._waiting.popleft()
+
+    def waiting_lines(self) -> int:
+        """How many lines are waiting to be written (a gap, or a cut half line, that is not yet in the log counts as one)."""
+        with self._lock:
+            return len(self._waiting) + (1 if self._lost[0] else 0) + len(self._owed)
+
+    def flush_waiting(self) -> int:
+        """Try to write the lines that are waiting. The server calls it on a timer, and once more when it stops. How many are
+        still waiting."""
+        with self._lock:
+            if self._waiting or self._lost[0] or self._owed:
+                try:
+                    self._append({"ev": "admin", "kind": "log_back", "detail": "the log can be written again", "by": "June"})
+                except AuditError:
+                    pass  # ``_append`` kept why
+            return len(self._waiting) + (1 if self._lost[0] else 0) + len(self._owed)
 
     def _log_gone(self) -> bool:
         """Whether the log had lines when this server last looked and the file is not there now: someone deleted or moved it.
@@ -1217,34 +1331,45 @@ class Sentinel:
             raise AuditError(self._audit_error)
         if self._log_gone():
             raise AuditError("the log file is gone") from FileNotFoundError(errno.ENOENT, LOG_GONE)
-        entry = {**entry, "ts": self._now().isoformat()}
+        with self._locked() as fd:
+            self._mend(fd)
+            return self._put(fd, entry)
+
+    def _put(self, fd: int, entry: dict[str, Any]) -> int:
+        """Holding the lock: one line, chained to the one before, written whole or not at all. A write that goes only part of
+        the way (a full disk) is cut back to where the line began, so the log never holds half a line, and the next writer, in
+        this process or in a terminal, starts on a clean one. A full disk gets the reserve (saving.py) and one more try."""
+        seq, previous, size = self._head
+        entry = {**entry}
+        entry.setdefault("ts", self._now().isoformat())
+        entry["seq"], entry["prev"] = seq + 1, previous
+        entry["hash"] = self._digest(previous, {key: value for key, value in entry.items() if key != "hash"})
+        line = (json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode()
         try:
-            fd = os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            self._put_whole(fd, line, size)
         except OSError as problem:
-            raise AuditError(str(problem)) from problem
+            if problem.errno not in SPACE or not self.saver.make_room():
+                raise
+            self._put_whole(fd, line, size)  # the megabyte kept for this is back on the disk
+        self._head = (seq + 1, entry["hash"], size + len(line))
+        return seq + 1
+
+    def _put_whole(self, fd: int, line: bytes, size: int) -> None:
+        """Write ``line``, all of it. If that can't be done, cut the file back to ``size`` (where the line would have begun)."""
+        rest = memoryview(line)
         try:
-            if fcntl:
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            try:
-                size = os.fstat(fd).st_size
-                if size != self._head[2]:  # another process wrote, or the file changed
-                    self._head = self._read_head(repair=False)
-                seq, previous, _ = self._head
-                entry["seq"], entry["prev"] = seq + 1, previous
-                entry["hash"] = self._digest(previous, {key: value for key, value in entry.items() if key != "hash"})
-                line = (json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode()
-                written = os.write(fd, line)
-                if written != len(line):
+            while rest:
+                written = self._write_bytes(fd, rest)
+                if not written:
                     raise OSError("short write")
-                self._head = (seq + 1, entry["hash"], size + len(line))
-                return seq + 1
-            finally:
-                if fcntl:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError as problem:
-            raise AuditError(str(problem)) from problem
-        finally:
-            os.close(fd)
+                rest = rest[written:]
+        except OSError:
+            try:
+                if os.fstat(fd).st_size > size:
+                    os.ftruncate(fd, size)
+            except OSError as problem:  # the next writer cuts it (``_mend``), or can't write, and says why
+                log.warning("couldn't cut a half line off the audit log (%s)", _why(problem))
+            raise
 
     def verify(self) -> Verification:
         """Read the whole log and check every link. Says where it first goes wrong."""
