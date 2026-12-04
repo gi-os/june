@@ -116,13 +116,13 @@ struct AskBar: View {
                 .accessibilityLabel(placeholder)
             if showsMic {
                 Button(action: onMic) {
-                    Image(systemName: "mic")
+                    Image(systemName: "phone")
                         .font(.system(size: 16))
                         .foregroundStyle(Color.ink2)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Talk")
+                .accessibilityLabel("Call June")
             }
             PebbleButton(systemName: trailingSymbol, label: trailingLabel, action: onSubmit)
         }
