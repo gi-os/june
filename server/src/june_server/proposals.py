@@ -102,6 +102,8 @@ class Proposals:
         self._nonces: dict[str, None] = {}  # nonces of signatures already accepted, oldest first
         self._on_deny: dict[str, Callable[[], None]] = {}
         self._on_changed: dict[str, Callable[[], None]] = {}
+        # Told of each first answer once it is saved: (proposal, "approved" or "denied", who answered). The gate's log.
+        self.on_decided: Callable[[Proposal, str, ApprovedBy | None], None] | None = None
         if path is not None:
             self._load()
 
@@ -429,6 +431,7 @@ class Proposals:
                     if was_cost is not None:
                         self._approved.remove(was_cost)
                     raise ApiError(503, "unavailable", "June couldn't save your answer. Try again.")
+        self._answered(proposal, denied, by)
         if denied:
             self._changed(proposal)
             self._said_no(proposal.id)
@@ -443,6 +446,19 @@ class Proposals:
         self._jobs.add(job)
         job.add_done_callback(self._jobs.discard)
         return proposal
+
+    def _answered(self, proposal: Proposal, denied: bool, by: Approver | None) -> None:
+        """Tell ``on_decided`` of a first answer, before what was approved starts. It never stops the answer. A no is
+        unsigned: it names the device that said it, with no key."""
+        if self.on_decided is None:
+            return
+        who = proposal.approved_by
+        if denied and by is not None and (by.device_id or by.name):
+            who = ApprovedBy(device_id=by.device_id, name=by.name, signed_with="none", at=clock.now())
+        try:
+            self.on_decided(proposal, "denied" if denied else "approved", who)
+        except Exception as problem:  # the answer stands; only its line in the log is missing
+            log.warning("After an answer, couldn't write it down: %s", type(problem).__name__)
 
     def _said_no(self, proposal_id: str, changed: bool = False) -> None:
         """Run what follows a no: ``on_deny`` when the owner said no, ``on_changed`` when it can't run as approved."""

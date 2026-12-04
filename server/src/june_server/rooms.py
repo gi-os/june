@@ -217,6 +217,13 @@ class GatePolicy:
         if self.activities.get(activity.who) is activity:
             del self.activities[activity.who]
 
+    def refused(self, host: str, port: int, method: str, path: str | None, who: str | None, reason: str) -> None:
+        """A request the proxy turned away before it asked the policy (a private address): a line in the gate's log, with the
+        reason, so a command that tries the home network leaves a trace like any other request out of a room."""
+        activity = self.activities.get(who or "")
+        detail = activity.detail if activity is not None else (_detail(who) if who else "June can't tell which of her rooms asked")
+        self.gate.sentinel.refused("net.fetch", f"{host}:{port}{path or ''}", reason, rule="address", detail=detail)
+
     async def __call__(self, host: str, port: int, method: str, path: str | None, *, who: str | None = None) -> tuple[Verdict, str]:
         target = f"{host}:{port}{path or ''}"
         if who is None:
@@ -814,7 +821,8 @@ class Rooms:
         async with self._proxy_lock:
             if self._proxy is None or self._proxy.address is None:
                 proxy = EgressProxy(
-                    self.policy, keep_open=lambda: not self.gate.paused, **({"connect": self._connect} if self._connect else {})
+                    self.policy, keep_open=lambda: not self.gate.paused, refused=self.policy.refused,
+                    **({"connect": self._connect} if self._connect else {}),
                 )
                 await proxy.start()
                 self._proxy = proxy  # only once it listens
