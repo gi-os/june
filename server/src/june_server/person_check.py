@@ -18,10 +18,16 @@ frame inside a closed shadow root counts too.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import logging
+import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
+
+log = logging.getLogger("june.browser")
 
 # Check services, and where their frames come from: (service, host, path prefix). A host matches its subdomains too.
 SERVICES = (
@@ -384,8 +390,142 @@ def still_note(site: str) -> str:
     )
 
 
+def usually_note(site: str, times: int, last: dt.date) -> str:
+    """Before a page on a site that usually checks for a person."""
+    return (
+        f"({site} has checked for a person {times} times, last on {last.isoformat()}. If you need it, tell them up front "
+        "that it may ask for them.)"
+    )
+
+
 def held_note(site: str, why: str) -> str:
     """June tried to open a site she was turned away from, or one still checking for a person, a moment ago."""
     if why == "refused":
         return f"{site} turned automated browsers away a few minutes ago. Don't try again: tell them in a line."
     return f"{site} is checking for a person and needs them. Don't load it again: tell them in a line that this site needs them."
+
+
+# --- sites that usually ask ---------------------------------------------------------------------------------------
+
+USUALLY = 2  # checks within ``RECENT_DAYS`` that make a site one that usually asks
+HOSTS = re.compile(r"(?<![\w.-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})(?![\w-]|\.\w)", re.IGNORECASE)
+RECENT_DAYS = 90
+MOST_SITES = 300  # sites remembered at once: the ones that asked longest ago go first
+
+
+class Sites:
+    """Per site, how many times it checked for a person and the last day it did. It is browsing history (issue 410,
+    security read 4), so it keeps the registered domain, a count and a date, never a path, a query or anything from a
+    page. It lives in June's browser profile folder (``sites.json``, mode 600), so clearing her browser data clears it
+    too; ``forget`` and ``clear`` are for a control that lets you do it from the app. A cloud model sees it only as the
+    one line for a site you named yourself in your request (``State``). Nothing here tries to make a site ask less."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path
+        # site -> (how many times, the last day, the day before that one: None until it asked twice)
+        self.sites: dict[str, tuple[int, dt.date, dt.date | None]] = {}
+        self._seen: tuple | None = None  # the file as last read or written here
+        self._load()
+
+    def _stat(self) -> tuple | None:
+        try:
+            found = self.path.stat() if self.path is not None else None
+        except OSError:
+            return None
+        return (found.st_ino, found.st_size, found.st_mtime_ns) if found else None
+
+    def _fresh(self) -> None:
+        """Read the file again if it changed since: ``june browser forget`` and ``clear`` take effect in a running server at
+        once, and nothing writes back a site they forgot."""
+        if self.path is not None and self._stat() != self._seen:
+            self._load()
+
+    def _load(self) -> None:
+        self.sites = {}
+        self._seen = self._stat()
+        path = self.path
+        if path is not None and path.is_file():
+            try:
+                saved = json.loads(path.read_text())
+                for site, entry in saved.items():
+                    # Only a registered domain: never a host with more in it, a path or a query.
+                    if isinstance(site, str) and site == site_of(f"https://{site}/") and isinstance(entry, dict):
+                        before = entry.get("previous")
+                        self.sites[site] = (
+                            max(int(entry["checks"]), 1), dt.date.fromisoformat(str(entry["last"])),
+                            dt.date.fromisoformat(str(before)) if before else None,
+                        )  # fmt: skip
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
+                log.warning("Couldn't read the sites that ask for a person: %s", type(problem).__name__)
+
+    def checked(self, site: str, day: dt.date) -> None:
+        """``site`` (a registered domain) checked for a person on ``day``."""
+        site = site_of(f"https://{site}/") if site else ""
+        if not site:
+            return
+        self._fresh()
+        times, last, _ = self.sites.get(site, (0, None, None))
+        self.sites[site] = (times + 1, day, last)
+        if len(self.sites) > MOST_SITES:
+            for old in sorted(self.sites, key=lambda name: self.sites[name][1])[: len(self.sites) - MOST_SITES]:
+                del self.sites[old]
+        self._save()
+
+    def usually(self, site: str, today: dt.date) -> tuple[int, dt.date] | None:
+        """How many times and when last, for a site that asked at least twice within ``RECENT_DAYS``: its last two checks
+        both fall in them (one recent check beside an old one is no habit)."""
+        self._fresh()
+        times, last, before = self.sites.get(site, (0, today, None))
+        if times < USUALLY or before is None or (today - before).days > RECENT_DAYS:
+            return None
+        return times, last
+
+    def named_in(self, text: str, today: dt.date, *, names: bool = False) -> list[tuple[str, int, dt.date]]:
+        """The sites that usually ask that ``text`` names. A host in it counts by its registered domain, the same as the
+        limits, so www.quickbook.co.uk names quickbook.co.uk and quickbook.example.org never names quickbook.example.
+        With ``names`` (the model at home only), a site's own name counts too, as a word of its own that isn't part of a
+        host: "Quickbook" names quickbook.co.uk, "quickbook.io" doesn't."""
+        self._fresh()
+        hosts = {registered_domain(host) for host in HOSTS.findall(text or "")}
+        found = []
+        for site in sorted(self.sites):
+            if (usual := self.usually(site, today)) is None:
+                continue
+            name = site.split(".")[0]
+            if site in hosts or (names and len(name) >= 4 and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)", text or "", re.IGNORECASE)):
+                found.append((site, *usual))
+        return found
+
+    def forget(self, site: str) -> None:
+        """You forgot this site: nothing about it is kept."""
+        self._fresh()
+        if self.sites.pop(site_of(f"https://{site}/"), None) is not None:
+            self._save()
+
+    def clear(self) -> None:
+        """You cleared June's browser data: nothing about any site is kept."""
+        self.sites.clear()
+        self._save()
+
+    def _save(self) -> None:
+        if self.path is None:
+            return
+        try:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            part = self.path.with_suffix(".part")
+            handle = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(handle, "w") as file:
+                json.dump({
+                    site: {"checks": times, "last": last.isoformat(), **({"previous": before.isoformat()} if before else {})}
+                    for site, (times, last, before) in self.sites.items()
+                }, file)  # fmt: skip
+            os.replace(part, self.path)
+            self._seen = self._stat()
+        except OSError as problem:
+            log.warning("Couldn't keep the sites that ask for a person: %s", type(problem).__name__)
+
+
+def sites_hint(found: list[tuple[str, int, dt.date]]) -> str:
+    """A line for a request that names sites that usually ask."""
+    named = ", ".join(f"{site} ({times} times, last on {last.isoformat()})" for site, times, last in found[:3])
+    return f"Sites in this request that usually check for a person: {named}. If you'll need one, tell them up front that it may ask for them."
