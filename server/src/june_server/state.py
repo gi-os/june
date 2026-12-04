@@ -1093,10 +1093,11 @@ class State:
             return card.model_copy(update={"actions": []})
         if action_id in (MEETINGS_KEEP, MEETINGS_LET_CLAUDE):
             # Keep at home changes nothing: they are already in never_send. The other is a request for the owner's key,
-            # the one a change on the phone makes: what the key signs names transcripts.
-            self.privacy.meetings_card_answered()
+            # the one a change on the phone makes: what the key signs names transcripts. It is asked before the card goes,
+            # so a request that can't be kept leaves the card on Today.
             if action_id == MEETINGS_LET_CLAUDE:
                 self.privacy_service.ask_to_send("meetings")
+            self.privacy.meetings_card_answered()
             return card.model_copy(update={"actions": []})
         raise ApiError(422, "invalid_request", "That action isn't one the server does")
 

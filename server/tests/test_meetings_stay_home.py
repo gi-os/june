@@ -10,6 +10,7 @@ import datetime as dt
 import json
 
 import contract
+import pytest
 from helpers import ok, until
 from june_server import clock
 from june_server.life import MEETINGS_KEEP, MEETINGS_LET_CLAUDE
@@ -17,6 +18,7 @@ from june_server.meetings import NOTES_WAIT
 from june_server.memory.pagefile import Source
 from june_server.models import Card, PrivacyPatch, SourceRef
 from june_server.privacy import LEGACY_NEVER_SEND, PrivacyStore
+from june_server.saving import NotSaved
 from test_meetings_record import NotesBrain, audio, home  # noqa: F401 (fixture)
 
 
@@ -84,6 +86,25 @@ def test_a_server_set_up_before_keeps_meetings_home_at_once_with_one_card(tmp_pa
     assert set(older.settings.never_send) == {*LEGACY_NEVER_SEND, "meetings"} and older.meetings_card == "due"
 
 
+@pytest.mark.parametrize("on_claude", [False, True], ids=["home", "claude"])
+@pytest.mark.parametrize(
+    "remembered",
+    [
+        [{"agent": "claude", "shares": ["1 photo"], "at": "2026-11-02T09:00:00+00:00"}],  # a consent that no longer validates
+        None,
+        [{"id": "cns_a1", "agent": "claude", "shares": ["1 photo"], "at": "some Tuesday"}],  # a time that can't be read
+    ],
+    ids=["invalid", "null", "bad-time"],
+)
+def test_an_old_file_with_an_entry_that_cant_be_read_still_keeps_meetings_home(tmp_path, remembered, on_claude):
+    path = tmp_path / "privacy.json"
+    path.write_text(json.dumps({"cloud": "ask", "never_send": ["messages", "health", "money", "location"], "remembered": remembered}))
+    store = PrivacyStore(30, path=path, on_claude=on_claude)
+    assert "meetings" in store.settings.never_send and store.meetings_card == "due"
+    saved = json.loads(path.read_text())
+    assert "meetings" in saved["never_send"] and saved["meetings_card"] == "due" and saved["added_by_update"] == ["meetings"]
+
+
 def test_the_card_stays_on_today_until_it_is_answered_and_never_comes_twice(home):
     state, client = home.state, home.client
     state.privacy._keep_meetings_home()  # what a server set up before gets at its first start
@@ -110,6 +131,19 @@ def test_letting_claude_read_meetings_asks_for_the_key_and_names_transcripts(hom
 
     assert approve(client, asked.id)["status"] == "done"
     assert "meetings" not in state.privacy.settings.never_send
+
+
+def test_a_request_that_cant_be_kept_leaves_the_card_on_today(home, monkeypatch):
+    state, client = home.state, home.client
+    state.privacy._keep_meetings_home()
+    (card,) = meetings_cards(client)
+
+    def cannot(category):
+        raise NotSaved("This couldn't be saved, so nothing changed.", kept=False, why="the disk is full")
+
+    monkeypatch.setattr(state.privacy_service, "ask_to_send", cannot)
+    assert client.post(f"/v1/cards/{card['id']}/actions/{MEETINGS_LET_CLAUDE}").status_code == 503
+    assert [again["id"] for again in meetings_cards(client)] == [card["id"]] and state.privacy.meetings_card == "shown"
 
 
 def test_the_card_asks_in_the_one_request_and_leaves_what_else_waits(home):
@@ -191,7 +225,7 @@ def test_a_cloud_model_reads_nothing_of_a_meeting_while_meetings_stay_home(home)
     assert "first Saturday of March" in text and "<<<untrusted" in text and "4242 4242 4242 4242" not in text  # fenced, masked
 
 
-def test_a_push_about_a_meeting_has_none_of_its_words_while_meetings_stay_home(home):
+def test_a_push_about_a_meeting_has_none_of_its_words_whatever_the_list_says(home):
     notifier = home.state.notifier
     card = Card(
         id="card_owed", kind="promise", tag="You owe", pebble="ochre", title="Send the invitations", body="From Open day planning",
@@ -199,8 +233,9 @@ def test_a_push_about_a_meeting_has_none_of_its_words_while_meetings_stay_home(h
     )
     assert notifier.card_private(card) and notifier.is_private(text="Send me the transcript of the open day call")
     assert not notifier.is_private(text="Team meeting at 3")  # an event on your calendar follows the calendar
-    meetings_out(home.state)
-    assert not notifier.card_private(card)
+    meetings_out(home.state)  # Claude may read them now: the push service still gets only the generic words
+    assert notifier.card_private(card) and notifier.is_private(text="Send me the transcript of the open day call")
+    assert not notifier.is_private(text="Team meeting at 3")
 
 
 # --- the notes -------------------------------------------------------------------------------------------------

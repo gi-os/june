@@ -141,6 +141,15 @@ class PrivacyStore:
     def _load(self) -> None:
         try:
             saved = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return  # nothing kept yet, or unreadable: the careful defaults stay
+        if isinstance(saved, dict):
+            # Decided before any entry below can fail to read: a file saved before meetings joined the list gets them kept
+            # home (``_keep_meetings_home``), even when a consent or another entry in it can't be read (issue 763).
+            self._saved_before_meetings = "meetings_card" not in saved
+            if saved.get("meetings_card") in MEETINGS_CARD:
+                self.meetings_card = saved["meetings_card"]
+        try:
             never = saved["never_send"]
             if isinstance(never, list) and all(category in CATEGORIES or _is_connector(category) for category in never):
                 # A connector that isn't in the config any more stays in the list: if it comes back, it is still kept home.
@@ -152,16 +161,11 @@ class PrivacyStore:
             if not self.on_claude:
                 self.settings.cloud = self._home_cloud
                 self.settings.remembered = remembered
-            card = saved.get("meetings_card")
-            if card in MEETINGS_CARD:
-                self.meetings_card = card
-            elif "meetings_card" not in saved:
-                self._saved_before_meetings = True
             added = saved.get("added_by_update", [])
             if isinstance(added, list):
                 self.added_by_update = frozenset(c for c in added if c in self.settings.never_send)
         except (OSError, ValueError, KeyError, TypeError):
-            return  # nothing kept yet, or unreadable: the careful defaults stay
+            return  # an entry that can't be read: the careful defaults stay for it and what follows it
 
     def _keep_meetings_home(self) -> None:
         """Meetings in never_send on a server set up before they joined the list. It only keeps more at home, so it needs
