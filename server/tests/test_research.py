@@ -381,6 +381,15 @@ def test_a_pause_stops_a_run(tmp_path):
     assert web.asked == [SEARCH + "heat+pumps"] and web.closed == 1
 
 
+def test_a_policy_file_she_cannot_read_stops_a_run_and_the_step_says_so(tmp_path):
+    state = make_state(tmp_path)
+    damaged = lambda calls: calls == 2 and state.gate.sentinel.policy_path.write_text("{ not json")  # noqa: E731
+    brain = Scripted(call("search", query="heat pumps"), call("open_page", url=HEAT), "never", on_call=damaged)
+    web = Web(PAGES, results=[("Heat pumps", HEAT)])
+    run = research(state, brain, web, "how do heat pumps work")
+    assert run.task.status == "failed" and steps(run)[-1] == "June's policy file can't be read, so this stopped."  # not "paused"
+    assert web.closed == 1
+
 # --- the gate --------------------------------------------------------------------------------------
 
 REFUSED = [

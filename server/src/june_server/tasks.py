@@ -43,6 +43,7 @@ class TaskRun:
         # Makes each approval a proposal (contract 0.10): adds its proposal_id before the event goes out.
         self.on_approval: Callable[[TaskRun, dict], None] | None = None
         self.tick = asyncio.Event()
+        self.halted = ""  # why the task must stop at its next step, said from outside its own loop (an order nothing had held)
         self.steers: list[Steer] = []  # the owner's notes the agent hasn't read yet
 
     def emit(self, name: str, data: dict, when: dt.datetime | None = None) -> None:
@@ -158,6 +159,7 @@ class TaskStore:
         self._running: dict[str, asyncio.Task] = {}  # the real tasks, by id, so one can be stopped
         self._count = 0
         self._to_start: list[TaskRun] = []
+        self.ended_by_restart: list[str] = []  # tasks a restart cut off, for the state to say so
         self.on_approval: Callable[[TaskRun, dict], None] | None = None  # see TaskRun.on_approval
         self.closing = False  # set when the server is asked to stop
         self.on_status: Callable[[Task], None] | None = None  # given to each task made from now on
@@ -191,8 +193,9 @@ class TaskStore:
             run.steers = run._waiting_steers()
             if run.task.status not in TERMINAL:
                 # Whatever it was doing stopped with the server; say so rather than hang.
-                run.emit("message", _message(run, "this stopped when june restarted. start it again if you still need it", []))
+                run.emit("message", _message(run, "This stopped when June restarted. Start it again if you still need it.", []))
                 run.emit("status", {"status": "failed"})
+                self.ended_by_restart.append(run.task.id)
 
     # --- reading ---
 

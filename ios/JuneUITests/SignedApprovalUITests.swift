@@ -76,7 +76,7 @@ final class SignedApprovalUITests: XCTestCase {
         XCTAssertTrue(text(app, "Send an email").exists, "No action from the intent")
 
         app.buttons["Approve"].tap()
-        XCTAssertTrue(text(app, "Cancelled. Nothing was approved.").waitForExistence(timeout: 10),
+        XCTAssertTrue(text(app, "Canceled. Nothing was approved.").waitForExistence(timeout: 10),
                       "An auth proposal didn't ask for the device check")
         XCTAssertTrue(app.buttons["Approve"].exists, "It shouldn't be approved")
         XCTAssertFalse(app.staticTexts["Working on it"].exists)
@@ -91,7 +91,7 @@ final class SignedApprovalUITests: XCTestCase {
         approve.tap()
         // The sample server checks the signature against the tap key the phone sent; a bad one would show an error.
         XCTAssertTrue(text(app, "Table booked").waitForExistence(timeout: 15), "The signed approval didn't go through")
-        XCTAssertFalse(text(app, "Cancelled. Nothing was approved.").exists, "A tap proposal asked for the device check")
+        XCTAssertFalse(text(app, "Canceled. Nothing was approved.").exists, "A tap proposal asked for the device check")
         XCTAssertFalse(text(app, "signature").exists)
     }
 

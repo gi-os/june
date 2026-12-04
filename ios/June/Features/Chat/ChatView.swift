@@ -97,7 +97,6 @@ struct ChatView: View {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("june").serif(28, relativeTo: .title)
-                    Text("One conversation since Oct 2").font(.footnote).foregroundStyle(Color.ink3)
                 }
                 Spacer()
             }
@@ -121,6 +120,12 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     let items = visible
+                    if items.isEmpty, store.chatLoaded, !searching {
+                        Text("Say hello, or ask about your day.")
+                            .serif(22, italic: true, relativeTo: .title3)
+                            .foregroundStyle(Color.ink2)
+                            .padding(.top, 8)
+                    }
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, message in
                         if index == 0 || DayKey.key(items[index - 1].createdAt) != DayKey.key(message.createdAt) {
                             DayDivider(label: dayLabel(message.createdAt))
@@ -187,23 +192,9 @@ struct ChatView: View {
     // MARK: Composer
 
     private var slashRow: some View {
-        HStack(spacing: 6) {
-            ForEach(["/remember", "/brief", "/map"], id: \.self) { command in
-                Button {
-                    draft = command + " "
-                    composerFocused = true
-                } label: {
-                    Text(command)
-                        .font(.mono())
-                        .foregroundStyle(Color.ink3)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 32)
-                        .background(Color.card.opacity(0.75), in: Capsule())
-                        .overlay(Capsule().stroke(Color.chipLine, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Command \(command)")
-            }
+        SlashChips { command in
+            draft = command + " "
+            composerFocused = true
         }
     }
 
@@ -304,11 +295,11 @@ struct ChatView: View {
             .onSubmit(sendDraft)
             .accessibilityLabel("Message June")
         let mic = Button { showCall = true } label: {
-            Image(systemName: "mic").font(.system(size: 16)).foregroundStyle(Color.ink2)
+            Image(systemName: "phone").font(.system(size: 16)).foregroundStyle(Color.ink2)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("Talk")
+        .accessibilityLabel("Call June")
         // While June works, a message waits its turn (on a server that has the queue), and a note can steer her.
         let canQueue = store.chatQueueing
         let send = PebbleButton(systemName: "arrow.up", label: store.isSending ? "Send and wait" : "Send", action: sendDraft)

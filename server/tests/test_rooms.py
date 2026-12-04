@@ -899,7 +899,7 @@ def test_a_room_that_fails_is_an_error_not_a_way_back_to_the_server(rig):
             await rooms.stop()
 
     code, output = play(scenario)
-    assert code == 126 and output == "The workroom didn't run it: The workroom did not start: no image here"
+    assert code == 126 and output == "The workroom could not start. Try again in a minute."  # what the tool printed is in the log (test_workroom_words.py)
     assert not marker.exists()
 
 

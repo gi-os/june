@@ -69,7 +69,7 @@ struct SettingsView: View {
                             LabeledContent("Profile and instructions", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
                         }
                     } footer: {
-                        Text(store.addressIsApplied ? "Two short texts June always has in view." : "Press return on the address to use it, then open this.")
+                        Text(store.addressIsApplied ? "Two short texts June always has in view." : "Press return to use the server address first.")
                     }
                 }
 
@@ -80,35 +80,54 @@ struct SettingsView: View {
                     Text("Choose what June reads, on your phone, home server and Mac.")
                 }
 
-                if store.isPaired || store.useSampleData, gate.available != false {
-                    Section {
-                        if store.addressIsApplied {
-                            NavigationLink {
-                                GateView()
-                            } label: {
-                                LabeledContent("June's gate", value: gate.gate.map { $0.paused ? "Paused" : "" } ?? "")
-                            }
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("openGate")
-                        } else {
-                            LabeledContent("June's gate", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
-                        }
-                    } footer: {
-                        Text(store.addressIsApplied ? "Pause June, see your devices, and choose what she does on her own."
-                                                    : "Press return on the address to use it, then open this.")
-                    }
-                } else if store.isPaired, gate.available == false, gate.devicesAvailable == true {
-                    // A server with devices and no gate: the devices are still here to see and unpair.
-                    Section {
-                        if store.addressIsApplied {
-                            NavigationLink("Devices") { DevicesView() }
+                if store.isPaired || store.useSampleData {
+                    let rows = GateRows.settings(gateAvailable: gate.available, devicesAvailable: gate.devicesAvailable,
+                                                 autonomyAvailable: gate.autonomyAvailable)
+                    if rows == [.gate] {
+                        Section {
+                            if store.addressIsApplied {
+                                NavigationLink {
+                                    GateView()
+                                } label: {
+                                    LabeledContent("June's gate", value: gate.gate.map { $0.paused ? "Paused" : "" } ?? "")
+                                }
                                 .frame(minHeight: 44)
-                                .accessibilityIdentifier("openDevices")
-                        } else {
-                            LabeledContent("Devices", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+                                .accessibilityIdentifier("openGate")
+                            } else {
+                                LabeledContent("June's gate", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+                            }
+                        } footer: {
+                            Text(store.addressIsApplied ? "Pause June, see your devices, and choose what she does on her own."
+                                                        : "Press return to use the server address first.")
                         }
-                    } footer: {
-                        Text(store.addressIsApplied ? "Phones and apps that can use June." : "Press return on the address to use it, then open this.")
+                    } else if !rows.isEmpty {
+                        // A server with no gate: the devices and the autonomy settings are still here.
+                        Section {
+                            ForEach(rows, id: \.self) { row in
+                                switch row {
+                                case .devices:
+                                    if store.addressIsApplied {
+                                        NavigationLink("Devices") { DevicesView() }
+                                            .frame(minHeight: 44)
+                                            .accessibilityIdentifier("openDevices")
+                                    } else {
+                                        LabeledContent("Devices", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+                                    }
+                                case .autonomy:
+                                    if store.addressIsApplied {
+                                        NavigationLink("What June does on her own") { AutonomyView() }
+                                            .frame(minHeight: 44)
+                                            .accessibilityIdentifier("openAutonomy")
+                                    } else {
+                                        LabeledContent("What June does on her own", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+                                    }
+                                case .gate:
+                                    EmptyView()
+                                }
+                            }
+                        } footer: {
+                            Text(store.addressIsApplied ? GateRows.footer(for: rows) : "Press return to use the server address first.")
+                        }
                     }
                 }
 
@@ -177,7 +196,7 @@ struct SettingsView: View {
                     } header: {
                         Text("\(work.label) privacy")
                     } footer: {
-                        Text("These settings apply only to work meetings. Check your company’s rules before connecting a work account.")
+                        Text("These settings apply only to work meetings. Check your company's rules before connecting a work account.")
                     }
                 }
 
@@ -192,7 +211,7 @@ struct SettingsView: View {
                     Toggle("Show call timings", isOn: $showCallTimings)
                         .tint(.clay)
                 } footer: {
-                    Text("Shows how long each step of June’s answer takes during a call.")
+                    Text("Shows how long each step of June's answer takes during a call.")
                 }
 
                 Section {
