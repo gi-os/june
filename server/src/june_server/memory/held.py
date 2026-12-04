@@ -123,6 +123,18 @@ class HeldFacts:
             if len(rest) != len(items) or len(left) != len(declined):
                 self._write(rest, left)
 
+    def drop_unsafe(self, safe) -> int:
+        """Drop the waiting facts whose words ``safe(text)`` says are not safe to keep (a rule that masks more than it did
+        when they were held). Returns how many went. What you removed from the list stays removed."""
+        if not self.path.exists():
+            return 0
+        with self._locked():
+            items, declined = self._load()
+            rest = [item for item in items if isinstance(item.get("text"), str) and safe(item["text"]) and safe(str(item.get("page", "")))]
+            if len(rest) != len(items):
+                self._write(rest, declined)
+            return len(items) - len(rest)
+
     def take(self, ident: str, *, declined: bool = False) -> dict | None:
         """Take one fact off the list and give it back, or None if it is not there (someone else did, or its mail was
         forgotten). ``declined`` remembers that you removed it."""

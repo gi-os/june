@@ -286,6 +286,41 @@ def test_words_about_secrets_are_not_secrets(text):
     assert r.redact(text) == text
 
 
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        ("What is the locker code 7731 used for?", "7731"),
+        ("the code for the locker is 7731", "7731"),
+        ("7731 is the code for the locker", "7731"),
+        ("7731 is my gym locker's code", "7731"),
+        ("PIN 4821", "4821"),
+        ("passcode 0000", "0000"),
+        ("password hunter2 is it strong?", "hunter2"),
+        ("my password sunflower is weak", "sunflower"),
+    ],
+)
+def test_a_cue_word_with_the_value_right_after_it_is_masked(text, gone):
+    assert gone not in r.redact(text) and r.contains_secret(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "room 7731",
+        "page 12",
+        "code of conduct",
+        "area code 4155",
+        "error code 5001 on my printer",
+        "the code in 2024 was cleaned up",
+        "Reset my password from the app",
+        "Which password manager is best?",
+        "password policy and password reset rules",
+    ],
+)
+def test_ordinary_words_and_numbers_near_a_cue_word_are_left_alone(text):
+    assert r.redact(text) == text
+
+
 def test_backup_codes_and_seed_phrases():
     codes = "Backup codes: a1b2c3d4e5 f6g7h8i9j0 k1l2m3n4o5"
     cleaned = r.redact(codes)

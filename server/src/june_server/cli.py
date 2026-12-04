@@ -13,7 +13,7 @@ from pathlib import Path
 
 import uvicorn
 
-from . import CONTRACT_VERSION, __version__
+from . import CONTRACT_VERSION, __version__, started
 from .config import find_config, load_or_exit, load_settings
 from .home import base_folder, resolve_config
 from .limits import LOW, make_room_for_files
@@ -102,6 +102,100 @@ def installed_config(explicit: Path | None) -> Path | None:
 def names_config(argv: list[str]) -> bool:
     """Whether the arguments give a config path: ``--config``, ``--config=…`` or an abbreviation argparse accepts."""
     return any(len(flag) > 2 and "--config".startswith(flag) for flag in (arg.split("=", 1)[0] for arg in argv if arg.startswith("--")))
+
+
+REFUSED_CONFIG = 78  # EX_CONFIG: the config can't be used. The updater tells this from "the tool couldn't run" (exit 1 from uv itself)
+
+
+def service_view(plist: Path) -> Path | None:
+    """Make this process find the config the way the launchd service does, from the service's own plist.
+
+    Takes the folder it starts in and the JUNE_* variables it sets, and returns the ``--config`` it is given (or
+    None). Raises ``OSError`` or ``ValueError`` when the plist can't be read."""
+    import plistlib
+
+    with plist.open("rb") as handle:
+        data = plistlib.load(handle)
+    for name, value in (data.get("EnvironmentVariables") or {}).items():
+        if str(name).startswith("JUNE_"):
+            os.environ[str(name)] = str(value)
+    folder = data.get("WorkingDirectory")
+    if folder:
+        os.chdir(folder)
+    config = None
+    arguments = [str(item) for item in data.get("ProgramArguments") or []]
+    for number, item in enumerate(arguments):
+        if item == "--config" and number + 1 < len(arguments):
+            config = Path(arguments[number + 1])
+        elif item.startswith("--config="):
+            config = Path(item.split("=", 1)[1])
+    return config
+
+
+def _load_for_update_check(config: Path | None, plist: Path | None = None):
+    """The config as the server loads it. With ``plist``, as the service started from that launchd file loads it.
+
+    A config the server refuses stops the command with the one plain line and exit code 78; a plist that can't
+    be read stops it with exit 1 (the check could not run, which isn't a refusal)."""
+    if plist is not None:
+        try:
+            config = service_view(plist) or config
+        except (OSError, ValueError, KeyError) as problem:
+            raise SystemExit(f"june-server: can't read the service file {plist.name}: {getattr(problem, 'strerror', None) or problem}") from None
+    try:
+        return load_settings(installed_config(config))
+    except (OSError, ValueError) as problem:
+        print(f"june-server: {problem}", file=sys.stderr)
+        raise SystemExit(REFUSED_CONFIG) from None
+
+
+def _update_check_parser(prog: str, description: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=description)
+    parser.add_argument("--config", type=Path, help="config file (default: as for the server)")
+    parser.add_argument("--service-plist", type=Path, help="find the config the way the service started from this launchd file does")
+    return parser
+
+
+def config_check(argv: list[str]) -> None:
+    """`june-server config-check`: can this version start on this machine's config? Exit 0 if so; else one plain line on
+    stderr and exit 78 (any other code means the check could not run).
+
+    The updater runs it with a new release, against the real config, before it restarts June into that release."""
+    args = _update_check_parser("june-server config-check", "Say whether this version can use the config.").parse_args(argv)
+    settings = _load_for_update_check(args.config, args.service_plist)
+    print(f"config ok: {settings.source or 'none found, using built-in defaults'}")
+
+
+def wait_ready(argv: list[str]) -> None:
+    """`june-server wait-ready`: wait until the running server answers /healthz at the address its config gives.
+
+    Exit 0 when it does; exit 1, with one line, when it hasn't by the end. The updater runs it after a restart."""
+    import time
+
+    from .checks import healthy
+
+    parser = _update_check_parser("june-server wait-ready", "Wait for the server to answer.")
+    parser.add_argument("--seconds", type=float, default=60.0, help="how long to wait (default 60)")
+    args = parser.parse_args(argv)
+    settings = _load_for_update_check(args.config, args.service_plist)
+    host = settings.server.host
+    host = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
+    address = f"http://[{host}]:{settings.server.port}" if ":" in host else f"http://{host}:{settings.server.port}"
+    deadline = time.monotonic() + args.seconds
+    while not healthy(address, 2.0):
+        if time.monotonic() >= deadline:
+            raise SystemExit(f"june-server: June did not answer at {address} within {args.seconds:g} seconds")
+        time.sleep(1.0)
+    print(f"June answers at {address}")
+
+
+def start_stamp(argv: list[str]) -> None:
+    """`june-server start-stamp`: print the commit the server last wrote at its start (empty if it never has)."""
+    from . import started
+
+    args = _update_check_parser("june-server start-stamp", "Print the commit in the server's start stamp.").parse_args(argv)
+    settings = _load_for_update_check(args.config, args.service_plist)
+    print(started.read(settings.server.data_dir).get("commit", ""))
 
 
 def check(argv: list[str]) -> None:
@@ -235,6 +329,12 @@ def main(argv: list[str] | None = None) -> None:
         return
     if argv[:1] == ["check"]:
         return check(argv[1:])
+    if argv[:1] == ["config-check"]:
+        return config_check(argv[1:])
+    if argv[:1] == ["wait-ready"]:
+        return wait_ready(argv[1:])
+    if argv[:1] == ["start-stamp"]:
+        return start_stamp(argv[1:])
     if argv and argv[0] in SUBCOMMANDS:
         return subcommand(argv[0], argv[1:])
     if argv[:2] == ["memory", "personal"]:
@@ -294,6 +394,12 @@ def main(argv: list[str] | None = None) -> None:
     settings = dataclasses.replace(load_or_exit(installed_config(args.config), "june-server"), pair_code=args.pair_code)
     host = args.host or settings.server.host
     port = args.port or settings.server.port
+    try:
+        # First of all, before the app is even loaded and before anything in the data folder is opened or changed: the
+        # updater reads it (see started.py).
+        started.write(settings.server.data_dir)
+    except OSError as problem:
+        raise SystemExit(f"june-server: can't write the start stamp in {settings.server.data_dir} ({problem.strerror}); not starting") from None
     from .app import create_app  # here, not at the top: the whole app is slow to load, and `june --help` and most commands don't start it
     from .devices import DevicesFileError
 

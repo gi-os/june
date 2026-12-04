@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Body, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 
 from .. import sse
@@ -10,6 +10,7 @@ from ..deps import OUT, SSE, get_state
 from ..errors import ApiError
 from ..models import Agent, DecisionBody, ProposalDecision, Task, TaskBody
 from ..state import State
+from ..streams import guarded
 from .proposals import approver, first_check, vetting
 
 router = APIRouter(tags=["Desk"])
@@ -38,15 +39,23 @@ async def create_task(body: TaskBody, state: State = Depends(get_state)) -> Task
     return state.tasks.create(body.title, agent.id, agent.model)
 
 
+@router.post("/tasks/{task_id}/stop", response_model=Task, **OUT)
+async def stop_task(task_id: str, body: dict = Body(default_factory=dict), state: State = Depends(get_state)) -> Task:
+    """Stop a task before its next step. It ends failed, with a last step that says you stopped it. A task that has
+    already ended is returned as it is."""
+    state.tasks.get(task_id)  # an unknown task is a 404
+    return state.stop_task(task_id)
+
+
 @router.get("/tasks/{task_id}/events", response_class=StreamingResponse, responses=SSE)
-async def task_events(task_id: str, state: State = Depends(get_state)) -> StreamingResponse:
+async def task_events(task_id: str, request: Request, state: State = Depends(get_state)) -> StreamingResponse:
     state.tasks.get(task_id)  # an unknown task is a 404, not an empty stream
 
     async def stream() -> AsyncIterator[str]:
         async for item in state.tasks.follow(task_id):
             yield sse.KEEP_ALIVE if item is None else sse.event(*item)
 
-    return sse.response(stream())
+    return sse.response(guarded(request, stream()))
 
 
 @router.post(
