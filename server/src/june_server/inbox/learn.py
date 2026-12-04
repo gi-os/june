@@ -69,6 +69,7 @@ class Verdict:
     events: list[dict] = field(default_factory=list)
     deliveries: list[dict] = field(default_factory=list)
     promises: list[dict] = field(default_factory=list)
+    personal: bool = False  # something in it stays personal (memory/personal.py): its cards carry none of its words (#457)
 
     def card_data(self) -> dict:
         """What is kept of a verdict, as plain JSON for the store: the cards need most of it, and the facts
@@ -80,6 +81,7 @@ class Verdict:
             "deliveries": self.deliveries,
             "promises": self.promises,
             "facts": [{"about": about, "kind": kind, "fact": fact} for about, kind, fact in self.facts],  # as the model writes them
+            **({"personal": True} if self.personal else {}),
         }
 
 
@@ -127,7 +129,7 @@ def _day(value) -> str | None:
         return None
 
 
-def _things(items, keys: tuple[str, ...], when_key: str, plain: str) -> list[dict]:
+def _things(items, keys: tuple[str, ...], when_key: str, plain: str, verdict: Verdict | None = None) -> list[dict]:
     """``plain`` stands in for words that stay personal (``memory/personal.py``): the date stays, the words don't. An
     event is a visit, so it gets the wider floor a calendar title gets: what a visit is for stays out too."""
     found = []
@@ -142,6 +144,8 @@ def _things(items, keys: tuple[str, ...], when_key: str, plain: str) -> list[dic
         if (plain_title(what, plain) != what) if plain == PLAIN_EVENT else stays_personal(what):
             left_out()
             what = plain
+            if verdict is not None:
+                verdict.personal = True
         entry = {"what": what}
         when = _day(item.get(when_key))
         if when_key == "by":
@@ -176,6 +180,7 @@ def read(reply: str, owner: str) -> Verdict | None:
             continue  # a number, code or link like that is never filed
         if stays_personal(item["fact"], item["about"]):
             left_out()  # not in the wiki, the held list or the notes kept with the thread
+            verdict.personal = True
             continue
         about, fact = clean(item["about"], 80), clean_fact(item["fact"])
         if about.casefold() in OWNER_WORDS:
@@ -193,9 +198,9 @@ def read(reply: str, owner: str) -> Verdict | None:
         verdict.waiting = data["waiting_on_owner"]
     if isinstance(data.get("tries_to_instruct"), bool):  # a yes or a no, nothing else is taken from it
         verdict.instructs = data["tries_to_instruct"]
-    verdict.events = _things(data.get("events"), ("what", "when"), "when", PLAIN_EVENT)
-    verdict.deliveries = _things(data.get("deliveries"), ("what", "when"), "when", "A delivery")
-    verdict.promises = _things(data.get("promises"), ("what", "by"), "by", "do something")
+    verdict.events = _things(data.get("events"), ("what", "when"), "when", PLAIN_EVENT, verdict)
+    verdict.deliveries = _things(data.get("deliveries"), ("what", "when"), "when", "A delivery", verdict)
+    verdict.promises = _things(data.get("promises"), ("what", "by"), "by", "do something", verdict)
     return verdict
 
 
