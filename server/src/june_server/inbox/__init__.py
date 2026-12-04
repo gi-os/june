@@ -316,7 +316,7 @@ class Inbox:
             masked = clean(text, 300)
             if contains_secret(masked) or not _READABLE.search(_MASKS.sub("", masked)):
                 return ""  # nothing readable left
-            return masked
+            return None if masked == text else masked  # already as cleaned: nothing to do on the next start
 
         try:
             masked, gone = self.held.mask_unsafe(mask)

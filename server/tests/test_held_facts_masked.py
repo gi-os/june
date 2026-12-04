@@ -92,7 +92,7 @@ def test_a_fact_with_nothing_readable_left_goes_and_a_declined_one_stays_decline
     assert len(texts) == 2 and not any("4242" in t for t in texts)
     assert held(rig)._load()[1] == [{"id": "hld_x", "key": "k", "words": "w"}]  # what the owner removed stays removed
     told = [i for i in rig.state.activity.page().items if "waiting for your review" in i.title]
-    assert len(told) == 1 and "1 had nothing readable left" in told[0].detail
+    assert len(told) == 1 and "1 fact had nothing readable left" in told[0].detail
 
 
 def test_the_title_and_the_source_label_are_masked_too(rig):
