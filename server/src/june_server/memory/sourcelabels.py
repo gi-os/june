@@ -65,9 +65,14 @@ def _git(root: Path, *args: str, env: dict | None = None) -> str:
     return done.stdout
 
 
+class AfterRewrite(RuntimeError):
+    """The history was rewritten, but a step after it failed: the old objects may still be in the repository."""
+
+
 def plan(root: Path) -> dict:
     """What ``apply`` would change: counts only. ``commits`` is how many commits of the wiki wrote a label that is cleaned
-    now; ``labels`` how many different labels; ``now`` how many labels on the pages today (the start of June cleans these)."""
+    now; ``labels`` how many different labels; ``now`` how many labels on the pages today (the start of June cleans these);
+    ``all`` how many commits the wiki has (``apply`` goes through each of them)."""
     commits: set[str] = set()
     labels: set[tuple[str, str]] = set()
     current = ""
@@ -85,7 +90,7 @@ def plan(root: Path) -> dict:
         if ".git" not in path.parts:
             for found in LABEL.finditer(path.read_text(encoding="utf-8")):
                 now += pagefile.source_title(pagefile._unescape(found.group(2)), found.group(1)) != pagefile._unescape(found.group(2))
-    return {"commits": len(commits), "labels": len(labels), "now": now}
+    return {"commits": len(commits), "labels": len(labels), "now": now, "all": int(_git(root, "rev-list", "--all", "--count").strip() or 0)}
 
 
 def apply(root: Path, copy_to: Path) -> dict:
@@ -98,10 +103,13 @@ def apply(root: Path, copy_to: Path) -> dict:
     src = Path(__file__).resolve().parents[2]  # works from a checkout too, where the package is not installed
     step = f"{shlex.quote(sys.executable)} -I -c {shlex.quote(f'import sys; sys.path.insert(0, {str(src)!r}); from june_server.memory.sourcelabels import filter_tree; filter_tree()')}"
     _git(root, "filter-branch", "-f", "--tree-filter", step, "--", "--all", env={"FILTER_BRANCH_SQUELCH_WARNING": "1"})
-    for ref in _git(root, "for-each-ref", "--format=%(refname)", "refs/original/").split():
-        _git(root, "update-ref", "-d", ref)
-    _git(root, "reflog", "expire", "--expire=now", "--all")
-    _git(root, "gc", "--prune=now", "-q")
+    try:
+        for ref in _git(root, "for-each-ref", "--format=%(refname)", "refs/original/").split():
+            _git(root, "update-ref", "-d", ref)
+        _git(root, "reflog", "expire", "--expire=now", "--all")
+        _git(root, "gc", "--prune=now", "-q")
+    except RuntimeError as problem:
+        raise AfterRewrite(str(problem)) from None  # the commits are rewritten: say so, not "nothing was changed"
     return {"before": before, "after": plan(root)}
 
 
@@ -131,6 +139,7 @@ def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable | No
         counts = plan(root)
         say(f"Commits of the wiki that wrote a source label with something private in it: {counts['commits']} ({counts['labels']} different labels).")
         say(f"Labels on the pages now that June will clean when she starts: {counts['now']}.")
+        say(f"The wiki has {counts['all']} commits; apply goes through each of them, about a second for each.")
         say("Nothing was changed. The words are not printed.")
         if counts["commits"]:
             say(f"To rewrite the history: june stop, june sources{flags} apply --yes, june start. A copy of the wiki is made first.")
@@ -146,6 +155,10 @@ def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable | No
         copy_to = folder / "mine" / f"wiki.copy-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
         try:
             result = apply(root, copy_to)
+        except AfterRewrite as problem:
+            say(f"The history was rewritten, but cleaning up after it failed ({problem}). Old copies of the commits may still be in the wiki folder: run june sources apply --yes again.")
+            say(f"The whole wiki, as it was, is in {copy_to}.")
+            return 1
         except RuntimeError as problem:
             say(f"Nothing was changed: {problem}.")
             return 1

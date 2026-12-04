@@ -180,3 +180,37 @@ def test_apply_refuses_a_wiki_with_changes_that_are_not_committed(tmp_path):
     assert sourcelabels.run(["--data-dir", str(data), "apply", "--yes"], say=said_out.append) == 1
     assert not list((data / "mine").glob("wiki.copy-*"))  # it stopped before the copy: nothing was rewritten
     assert not nothing_private(history(store))
+
+
+def test_cleaning_a_label_twice_gives_the_same_words_whatever_mask_it_holds():
+    """A later masking rule that read a mask as a secret would make a commit at every start: pinned here."""
+    from june_server.redact_text import CODE, LINK, PASSWORD
+
+    for mask in (CODE, LINK, PASSWORD, "(sign-in code removed)", "[card number removed]", "[key removed]", "[code removed]"):
+        label = f"Re: {mask} and your note"
+        once = source_title(label, "mail")
+        assert source_title(once, "mail") == once, mask
+
+
+def test_a_failure_after_the_rewrite_says_the_history_was_rewritten(tmp_path, monkeypatch):
+    store, data = make_history(tmp_path)
+    real = sourcelabels._git
+
+    def fails_on_cleanup(root, *args, **more):
+        if args and args[0] == "reflog":
+            raise RuntimeError("git reflog failed")
+        return real(root, *args, **more)
+
+    monkeypatch.setattr(sourcelabels, "_git", fails_on_cleanup)
+    said_out: list[str] = []
+    assert sourcelabels.run(["--data-dir", str(data), "apply", "--yes"], say=said_out.append) == 1
+    shown = "\n".join(said_out)
+    assert "history was rewritten" in shown and "Nothing was changed" not in shown
+    assert sourcelabels.plan(store.root)["commits"] == 0  # and so it was
+
+
+def test_plan_says_how_many_commits_apply_goes_through(tmp_path):
+    store, data = make_history(tmp_path)
+    said_out: list[str] = []
+    assert sourcelabels.run(["--data-dir", str(data), "plan"], say=said_out.append) == 0
+    assert f"{sourcelabels.plan(store.root)['all']} commits; apply goes through each of them" in "\n".join(said_out)
