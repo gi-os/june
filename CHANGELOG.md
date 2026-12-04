@@ -5,6 +5,9 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 ## Unreleased
 
 - **Today, a day and the Map are lighter on the server when a lot is imported.** Each imported file is read once for all that a screen shows, the Map's places are worked out once until something changes, and Today's stream no longer holds up other requests while it works out its first batch.
+- **A phone can't pair over plain http any more.** June takes a pairing only over https, over Tailscale or from this computer, as approving already did and as the API contract has said since 0.10. So the setup choice "Home network only" pairs no phone: `june setup`, `june pair` and `june doctor` say so, and the choice screen and the setup guide say that anyone on the same Wi-Fi can read what the phone and June send each other. A phone that paired before keeps working for reading. To use a phone, pick Tailscale or https.
+- **Setup and doctor say what home Wi-Fi can't do.** The setup default no longer reads as if it just works, and `june doctor` warns when your setup is plain http only.
+- **SOUL.md comes from the release.** The installer copies it from the checkout it installed, and `june setup` downloads nothing.
 
 ### Security
 

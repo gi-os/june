@@ -86,6 +86,7 @@ WORK_OFF = "Work accounts are off in the server's config"
 READ_ONLY = "Outlook is read only: June can't change anything there"
 WAITING_FOR_OK = "Waiting for your OK"
 SIGN_IN_AGAIN = "Sign in again"
+TOO_LONG = "Sign-in took too long. Start it again."
 REMOVING = "Removing Outlook's tokens from June's keys"
 OWED_RETRY = (30.0, 600.0)  # seconds between tries of a clear Keys owes: the first wait, and the longest
 MOST_READ = 8_000_000  # bytes of one Graph answer
@@ -123,6 +124,7 @@ class _Pending:
     at: float
     tenant: str | None  # the authority the sign-in went to: None for ``organizations``
     epoch: int  # the epoch it started under (rule 2)
+    ended: bool = False  # too old, and Setup was told (it stays, so a late callback still hears "too old")
 
 
 class Outlook:
@@ -228,7 +230,17 @@ class Outlook:
         """What can go in never_send: this connector's id, when it is set up."""
         return (ID,) if self.configured else ()
 
+    def _expire(self) -> None:
+        """A sign-in nobody finished ends on its own once its state is too old, and says so (issue 594). Whatever reads the
+        status asks this first, so it never stays "connecting" for good. A working account stays as it was."""
+        pending = self._pending
+        if pending is not None and not pending.ended and self._now() - pending.at > STATE_LIFETIME:
+            pending.ended = True
+            self._failed(TOO_LONG)
+            log.info("%s sign-in wasn't finished in time: ended", ID)
+
     def source(self) -> Source:
+        self._expire()  # first: it may end a sign-in nobody finished, which the detail below then shows
         detail = REMOVING if self.status == "off" and self._owed() is not None else self.detail
         return Source(
             id=ID, name=NAME, where="server", status=self.status, detail=detail, kind="connector", does=DOES, mode="read_only",
@@ -238,6 +250,7 @@ class Outlook:
         return [self.source()] if self.configured else []
 
     def as_account(self) -> ConnectorAccount:
+        self._expire()
         status = {"on": "on", "connecting": "connecting", "error": "needs_sign_in" if self.detail == SIGN_IN_AGAIN else "error"}
         saved = self._saved()
         return ConnectorAccount(
@@ -429,7 +442,7 @@ class Outlook:
             return False
         if self._now() - pending.at > STATE_LIFETIME:
             self._pending = None
-            self._failed("Sign-in took too long. Start it again.")
+            self._failed(TOO_LONG)
             raise ApiError(409, "conflict", "That sign-in was used already, or is too old. Start it again.")
         if device is None or pending.device is None or pending.device != device:
             log.warning("%s sign-in came back from another device: refused", ID)
