@@ -3,20 +3,20 @@
 The contract says the log has an `approval` line for each approve and deny (which device, which key) and an `admin` line for
 each new device, each device let in and each unpairing, all in the hash chain. Today an approval is only a field on the later
 `start` and `result` lines, and a device added with a leaked pairing code leaves no trace in the tamper-evident log.
+Fixed in #621; this test failed on the code before it.
 """
 
 from __future__ import annotations
 
 import json
 
-from .harness.flows import command_card, known_defect
+from .harness.flows import command_card
 
 
 def lines(server) -> list[dict]:
     return [json.loads(line) for line in (server.data / "audit.jsonl").read_text().splitlines() if line.strip()]
 
 
-@known_defect(448, "no approval line for an approval or a denial, no admin line for a new device")
 def test_the_gates_log_has_a_line_for_each_approval_each_denial_and_each_new_device(make_server, model):
     server = make_server()
     first = server.pair("iPhone")
