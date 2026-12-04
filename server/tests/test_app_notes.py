@@ -208,7 +208,7 @@ def test_a_grant_made_from_the_apps_notes_lets_its_note_act_and_what_june_did_sa
     async def scenario():
         install_id, account = await library(rig, tmp_path, [note(act=RENEW)], [ITEM])
         await link(rig, install_id, f"{install_id}/renew_loan")
-        grant = rig.grants.add(kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until",
+        grant = rig.grants.add(made_by="terminal", kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until",
                                until=(dt.datetime.now(dt.UTC) + dt.timedelta(days=20)).isoformat(), trigger="app", source=install_id, approved_by="test")  # fmt: skip
         hooks._brain = Brain([(f"note__{install_id}__renew_loan", {"loan_id": "L124", "note": "due-L124"})])
         await rig.packages.run_background(install_id, "refresh")
@@ -232,7 +232,7 @@ def test_a_call_that_isnt_the_notes_own_act_asks(tmp_path):
     async def scenario():
         install_id, account = await library(rig, tmp_path, [note(act=RENEW, about=("loan:L124", "loan:L125"))], items)
         await link(rig, install_id, f"{install_id}/renew_loan")
-        rig.grants.add(kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until",
+        rig.grants.add(made_by="terminal", kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until",
                        until=(dt.datetime.now(dt.UTC) + dt.timedelta(days=20)).isoformat(), trigger="app", source=install_id, approved_by="test")  # fmt: skip
         hooks._brain = Brain([(f"note__{install_id}__renew_loan", {"loan_id": "L125", "note": "due-L124"})])
         await rig.packages.run_background(install_id, "refresh")
@@ -263,7 +263,7 @@ def test_money_from_a_note_needs_a_grant_with_a_cap(tmp_path):
         hooks._brain = Brain([(f"note__{install_id}__pay_fine", {"fine_id": "F77", "amount": "2.40", "note": "fine-F77"})])
         await rig.packages.run_background(install_id, "refresh")
         asked = [p for p in rig.proposals.all() if p.title == "Use pay_fine in Library"]
-        rig.grants.add(kind="app.spend", target=f"{install_id}/pay_fine@{account}", mode="until", cap="5",
+        rig.grants.add(made_by="terminal", kind="app.spend", target=f"{install_id}/pay_fine@{account}", mode="until", cap="5",
                        until=(dt.datetime.now(dt.UTC) + dt.timedelta(days=20)).isoformat(), trigger="app", source=install_id, approved_by="test")  # fmt: skip
         # A new note (the first still waits on its card), now under a grant with a cap made from Library's notes.
         again = note("fine-F77-again", "You still owe a $2.40 late fee on Kindred.", act=pay, about=("fine:F77",))
@@ -291,7 +291,7 @@ def test_in_quiet_hours_a_covered_call_runs_and_its_push_waits(tmp_path):
     async def scenario():
         install_id, account = await library(rig, tmp_path, [high], [ITEM])
         await link(rig, install_id, f"{install_id}/renew_loan")
-        rig.grants.add(kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until",
+        rig.grants.add(made_by="terminal", kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until",
                        until=(dt.datetime.now(dt.UTC) + dt.timedelta(days=20)).isoformat(), trigger="app", source=install_id, approved_by="test")  # fmt: skip
         hooks._brain = Brain([(f"note__{install_id}__renew_loan", {"loan_id": "L124", "note": "due-L124"})])
         await rig.packages.run_background(install_id, "refresh")
@@ -334,8 +334,8 @@ def test_a_grant_from_chat_or_another_apps_notes_covers_nothing_here(tmp_path):
         install_id, account = await library(rig, tmp_path, [note(act=RENEW)], [ITEM])
         await link(rig, install_id, f"{install_id}/renew_loan")
         target = f"{install_id}/renew_loan@{account}"
-        rig.grants.add(kind="app.change", target=target, mode="until", until=until, trigger="you", approved_by="test")  # made in chat
-        rig.grants.add(kind="app.change", target=target, mode="until", until=until, trigger="app", source="app_99999999", approved_by="test")
+        rig.grants.add(made_by="terminal", kind="app.change", target=target, mode="until", until=until, trigger="you", approved_by="test")  # made in chat
+        rig.grants.add(made_by="terminal", kind="app.change", target=target, mode="until", until=until, trigger="app", source="app_99999999", approved_by="test")
         hooks._brain = Brain([(f"note__{install_id}__renew_loan", {"loan_id": "L124", "note": "due-L124"})])
         await rig.packages.run_background(install_id, "refresh")
         return install_id
@@ -360,7 +360,7 @@ def test_a_note_with_no_act_and_a_link_removed_mid_turn_dont_run(tmp_path):
     async def scenario():
         install_id, account = await library(rig, tmp_path, [note()], [ITEM])  # no act
         await link(rig, install_id, f"{install_id}/renew_loan")
-        rig.grants.add(kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until", until=until, trigger="app",
+        rig.grants.add(made_by="terminal", kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until", until=until, trigger="app",
                        source=install_id, approved_by="test")  # fmt: skip
         hooks._brain = Brain([(f"note__{install_id}__renew_loan", {"loan_id": "L124", "note": "due-L124"})])
         await rig.packages.run_background(install_id, "refresh")
@@ -450,7 +450,7 @@ def test_a_payment_the_tool_refuses_isnt_recorded_as_paid(tmp_path):
         record.account(added).mode = "ask"
         rig.packages.store.save(record)
         await link(rig, install_id, f"{install_id}/pay_fine")
-        rig.grants.add(kind="app.spend", target=f"{install_id}/pay_fine@{added}", mode="until", cap="5",
+        rig.grants.add(made_by="terminal", kind="app.spend", target=f"{install_id}/pay_fine@{added}", mode="until", cap="5",
                        until=(dt.datetime.now(dt.UTC) + dt.timedelta(days=20)).isoformat(), trigger="app", source=install_id, approved_by="test")  # fmt: skip
         hooks._brain = Brain([(f"note__{install_id}__pay_fine", {"fine_id": "F77", "amount": "2.40", "note": "fine-F77"})])
         await rig.packages.run_background(install_id, "refresh")

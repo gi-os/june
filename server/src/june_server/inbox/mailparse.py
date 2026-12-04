@@ -181,7 +181,7 @@ def _read(text: str):
     angle: list[str] = []
     after: list[str] = []
     comments: list[str] = []
-    seps, state, i, n = 0, "name", 0, len(text)
+    seps, state, i, n = "", "name", 0, len(text)
     while i < n:
         c = text[i]
         bucket = {"name": name, "angle": angle, "after": after}[state]
@@ -230,7 +230,7 @@ def _read(text: str):
             state = "after"
         else:
             if state != "angle" and c in ",;:":
-                seps += 1
+                seps += c
             bucket.append(c)
             if state == "name":
                 written.append(c)
@@ -269,8 +269,15 @@ def _mailbox(text: str) -> tuple[str, str] | None:
     if found is None:
         return None
     name, angle, after, comments, seps, angled, written = found
+    commas_in_the_name = False
     if seps:
-        return None
+        # A comma with nothing but a name before the one pair of brackets (the name "Vale, Robin" with its address in them) is a name that
+        # was not quoted, not a second mailbox: there is exactly one address, in the brackets, and the name is left out
+        # because it cannot be told from a list. A semicolon or colon (a group), a second mailbox after the brackets, or an
+        # at sign before them is still no mailbox.
+        if not (angled and set(seps) == {","} and not "".join(after).strip() and "@" not in "".join(name)):
+            return None
+        commas_in_the_name = True
     if angled:
         if "".join(after).strip():
             return None  # something after the mailbox: a second one, or text that isn't a comment
@@ -284,7 +291,7 @@ def _mailbox(text: str) -> tuple[str, str] | None:
     if not _ADDRESS.fullmatch(address):
         return None
     shown = " ".join(shown.split())
-    return ("" if "@" in shown else shown), address
+    return ("" if "@" in shown or commas_in_the_name else shown), address
 
 
 def _pieces(text: str) -> list[str]:

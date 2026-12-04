@@ -307,7 +307,7 @@ class Watch:
         elif name == "read_message":
             thread = str(args.get("id", "")).strip()
             title = line.summary.removeprefix("read ") if line else ""
-            kind = "mail" if thread.startswith("mail_") else "message"
+            kind = "mail" if thread.startswith(("mail_", "work_")) else "message"
             source = SourceRef(kind=kind, id=_source_id(kind, thread), title=_title(title, "A conversation"), at=now)
         elif name == "calendar":
             span = " to ".join(str(args.get(key)) for key in ("from", "to") if args.get(key))

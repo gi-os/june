@@ -59,9 +59,16 @@ def parse_stamp(text: str) -> dt.datetime:
     return dt.datetime.fromisoformat(text)
 
 
+def is_outlook(key: str) -> bool:
+    """A thread of the work account (``con_outlook``), kept in a store of its own."""
+    return key.startswith("mail:con_outlook:")
+
+
 def short_id(key: str) -> str:
-    """A short name for a thread, for a model to quote back (the thread's own key can be a long message id)."""
-    return ("mail_" if key.startswith("mail:") else "chat_") + hashlib.sha256(key.encode()).hexdigest()[:10]
+    """A short name for a thread, for a model to quote back (the thread's own key can be a long message id). The work
+    account's threads start ``work_``, so a tool can tell them apart before it opens one."""
+    head = "work_" if is_outlook(key) else "mail_" if key.startswith("mail:") else "chat_"
+    return head + hashlib.sha256(key.encode()).hexdigest()[:10]
 
 
 def _like(word: str) -> str:
@@ -202,6 +209,27 @@ class InboxStore:
                 "SELECT id, at, idate FROM messages WHERE source = ? AND account = ? AND folder = ?", (source, account, folder)
             ).fetchall()
         return {i: (at, idate) for i, at, idate in rows}
+
+    # Mail that could not be read (no one sender in its From header): the id of each, with its day, kept in the cursors table
+    # under ``mail:unread:<id>`` (so forgetting the mail forgets these too). They are not fetched again, and they are counted.
+
+    def note_unreadable(self, days: dict[str, str]) -> None:
+        with self._lock, self._db:
+            self._db.executemany("INSERT OR REPLACE INTO cursors VALUES (?, ?)", [(f"mail:unread:{i}", day) for i, day in days.items()])
+
+    def unreadable(self, account: str, folder: str) -> dict[str, str]:
+        """id -> day of the mail of one folder that could not be read."""
+        with self._lock:
+            rows = self._db.execute("SELECT key, value FROM cursors WHERE key LIKE ?", (f"mail:unread:mail:{account}:{folder}:%",)).fetchall()
+        return {key.removeprefix("mail:unread:"): day for key, day in rows}
+
+    def drop_unreadable(self, ids: list[str]) -> None:
+        with self._lock, self._db:
+            self._db.executemany("DELETE FROM cursors WHERE key = ?", [(f"mail:unread:{i}",) for i in ids])
+
+    def unreadable_count(self) -> int:
+        with self._lock:
+            return self._db.execute("SELECT COUNT(*) FROM cursors WHERE key LIKE 'mail:unread:%'").fetchone()[0]
 
     def add(self, entries: list[Entry]) -> set[str]:
         """Keep messages (ones already kept are left alone). Returns the threads that changed."""
