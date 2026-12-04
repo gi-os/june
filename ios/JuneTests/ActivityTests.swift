@@ -161,7 +161,7 @@ struct ActivityStoreTests {
         #expect(late.undo != nil)   // the list still offers it
         await store.undo(late)
         let after = try #require(store.items.first { $0.id == "atv_expired" })
-        #expect(store.notices["atv_expired"] == "Can't undo this anymore")
+        #expect(store.notices["atv_expired"] == "This can no longer be undone.")
         #expect(after.undo == nil)   // so it can't be tried again
         #expect(!after.isUndone)
         #expect(store.undoing.isEmpty)
@@ -306,7 +306,7 @@ struct ActivityTransportTests {
         let store = await MainActor.run { ActivityStore(api: api) }
         await store.undo(item)
         let notice = await store.notices["atv_1"]
-        #expect(notice == "Can't undo this anymore")
+        #expect(notice == "This can no longer be undone.")
     }
 }
 
