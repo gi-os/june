@@ -121,7 +121,8 @@ def seeded(client):
 def test_the_tools_are_offered_and_make_valid_tools_for_claude():
     names = {tool["function"]["name"] for tool in TOOLS}
     assert AGENT_TOOL_NAMES == {
-        "search_messages", "read_message", "calendar", "draft", "remind_me", "schedule_task", "scheduled", "add_to_reminders", "complete_reminder"
+        "search_messages", "read_message", "calendar", "day", "june_did", "draft", "remind_me", "schedule_task", "scheduled", "add_to_reminders",
+        "complete_reminder",
     }
     assert AGENT_TOOL_NAMES <= names
     converted = {tool["name"]: tool for tool in to_claude_tools(TOOLS)}

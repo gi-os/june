@@ -77,6 +77,8 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "search_messages": ("mail.read", "messages.read"),
     "read_message": ("mail.read", "messages.read"),
     "calendar": ("calendar.read",),
+    "day": ("calendar.read",),  # their day as the day page shows it: events with the calendar, places and photos with it
+    "june_did": ("memory.read",),  # What June Did: her own record of what she changed
     "draft": ("draft.write",),
     "remind_me": ("reminder.write",),  # the Reminders group in Autonomy; schedule_task is Plan work for later (job.create)
     "schedule_task": ("job.create",),
