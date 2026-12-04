@@ -143,7 +143,7 @@ struct LearnedView: View {
                     .foregroundStyle(Color.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 if let score = night.score {
-                    Text("Test score \(score.before) to \(score.after) · \(CountText.count(score.questions, "question"))")
+                    Text("Test score went from \(score.before) to \(score.after) · \(CountText.count(score.questions, "question"))")
                         .font(.caption).foregroundStyle(Color.ink2)
                 }
                 if let voice = night.voice?.summary {
@@ -183,7 +183,7 @@ struct LearnedView: View {
 
 extension DraftEditScore {
     var summary: String {
-        "\(percent)% average edit · \(drafts) approved \(drafts == 1 ? "draft" : "drafts")"
+        "You changed about \(percent)% of each draft · \(drafts) \(drafts == 1 ? "draft" : "drafts") approved"
     }
 }
 

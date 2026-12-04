@@ -17,7 +17,7 @@ struct NightVoiceTests {
         let voice = try #require(n.voice)
         #expect(voice.testFlagged == 1)
         #expect(voice.testQuestions == 20)
-        #expect(voice.summary == "Sounded like a bot 3 of 120 times · 3 rewritten · 1 of 20 on the test set")
+        #expect(voice.summary == "3 of 120 things June wrote sounded like a bot, and she rewrote 3 · 1 of 20 test answers did")
     }
 
     @Test func decodesVoiceWithoutATestSet() throws {
@@ -36,8 +36,8 @@ struct NightVoiceTests {
 
     @Test func summaryEdges() {
         #expect(Night.Voice(checked: 0, flagged: 0, rewritten: 0).summary == nil)
-        #expect(Night.Voice(checked: 10, flagged: 2, rewritten: 1).summary == "Sounded like a bot 2 of 10 times · 1 rewritten")
+        #expect(Night.Voice(checked: 10, flagged: 2, rewritten: 1).summary == "2 of 10 things June wrote sounded like a bot, and she rewrote 1")
         #expect(Night.Voice(checked: 0, flagged: 0, rewritten: 0, testFlagged: 2, testQuestions: 20).summary
-                == "Sounded like a bot 2 of 20 times on the test set")
+                == "2 of 20 test answers sounded like a bot")
     }
 }

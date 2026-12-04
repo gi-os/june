@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, Depends, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from .. import clock, sample, sse
@@ -30,9 +31,12 @@ def today(state: State = Depends(get_state)) -> Today:
 
 @router.get("/today/stream", response_class=StreamingResponse, responses=SSE)
 async def today_stream(state: State = Depends(get_state)) -> StreamingResponse:
-    # On a real server the first batch is Today as GET /today has it, "Waiting on you" cards and all.
-    shown = [*state.today.cards.values(), *state.connectors.cards()]  # the sample server's own, and the connectors it suggests
-    first = state.chat.with_threads(state.life.today().cards) if state.real else state.chat.with_threads(shown)
+    def first_batch() -> list[Card]:
+        # On a real server the first batch is Today as GET /today has it, "Waiting on you" cards and all.
+        shown = [*state.today.cards.values(), *state.connectors.cards()]  # the sample server's own, and the connectors it suggests
+        return state.chat.with_threads(state.life.today().cards) if state.real else state.chat.with_threads(shown)
+
+    first = await run_in_threadpool(first_batch)  # GET /today runs in a thread too: working it out here would hold up every other request
 
     async def stream() -> AsyncIterator[str]:
         async for item in state.today.follow(first):
