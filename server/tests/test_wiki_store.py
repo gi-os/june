@@ -182,6 +182,56 @@ def test_a_batch_that_fails_leaves_nothing_behind(wiki):
     assert not (wiki.root / "places").exists() or not list((wiki.root / "places").iterdir())
 
 
+def test_several_facts_are_added_to_a_page_in_one_write_and_one_commit(wiki, monkeypatch):
+    calendar = wiki.create("project", "Calendar")
+    commits = len(log(wiki))
+    writes = []
+    original = wiki._write
+    monkeypatch.setattr(wiki, "_write", lambda page, keep_time=False: (writes.append(page.id), original(page, keep_time))[1])
+    made = wiki.add_facts(calendar.id, [{"text": f"Meeting {n}.", "source": NOTE, "origin": "your_data"} for n in range(5)])
+    assert len(writes) == 1  # the page was rendered and written once
+    assert [fact.text for fact in made] == [f"Meeting {n}." for n in range(5)] and len({fact.id for fact in made}) == 5
+    read = wiki.get(calendar.id)
+    assert [fact.id for fact in read.facts] == [fact.id for fact in made] and on_disk(wiki, calendar.id) == read
+    assert len(log(wiki)) == commits + 1  # and one commit
+
+
+def test_a_fact_you_took_out_stays_out_when_facts_are_added_together(wiki):
+    robin = wiki.create("person", "Robin")
+    gone = wiki.add_fact(robin.id, "Open the link.", source=NOTE)
+    wiki.forget_fact(robin.id, gone.id)
+    made = wiki.add_facts(robin.id, [{"text": "Open the link.", "source": NOTE}, {"text": "Bring the notes.", "source": NOTE}])
+    assert made[0] is None and made[1].text == "Bring the notes."
+    assert [fact.text for fact in wiki.get(robin.id).facts] == ["Bring the notes."]
+
+
+def test_one_fact_that_cannot_be_stored_stops_the_lot_before_anything_is_written(wiki):
+    sam = wiki.create("person", "Sam")
+    head = wiki.head()
+    with pytest.raises(pagefile.PageFormatError):
+        wiki.add_facts(sam.id, [{"text": "Fine.", "source": NOTE}, {"text": "Not fine (you)", "source": NOTE}])
+    assert wiki.head() == head and wiki.get(sam.id).facts == [] and wiki.hand_edits() == []
+
+
+def test_facts_added_together_need_a_source_from_june_and_a_page_that_exists(wiki):
+    sam = wiki.create("person", "Sam")
+    with pytest.raises(WikiError, match="source"):
+        wiki.add_facts(sam.id, [{"text": "Probably grey."}])
+    with pytest.raises(NoSuchPage):
+        wiki.add_facts("pg_nope", [{"text": "Anything.", "source": NOTE}])
+
+
+def test_the_readers_that_do_not_copy_give_what_is_kept(wiki):
+    mini = wiki.create("device", "Mac mini", summary="A Mac.")
+    assert wiki.id_of("  mac MINI ") == mini.id and wiki.id_of("nothing") is None
+    assert wiki.peek(mini.id).title == "Mac mini" and wiki.peek(mini.id) is wiki.peek(mini.id)  # shared: no copy is made
+    assert wiki.get(mini.id) is not wiki.peek(mini.id)  # ``get`` still gives a copy to change
+    wiki.add_fact(mini.id, "Needs Ethernet.", source=NOTE)
+    assert [page.id for page in wiki.peek_pages()] == [mini.id] and wiki.peek(mini.id).facts[0].text == "Needs Ethernet."
+    with pytest.raises(NoSuchPage):
+        wiki.peek("pg_nope")
+
+
 def test_words_that_cannot_be_stored_are_refused_before_anything_is_written(wiki):
     sam = wiki.create("person", "Sam")
     head = wiki.head()
