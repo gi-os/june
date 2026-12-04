@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import re
+from collections.abc import Iterable
 
 from .. import clock
 from ..models import Card, SourceRef
@@ -48,6 +49,32 @@ def quiet(thread: Thread) -> bool:
 # them from a thread that holds something personal, and the floor is a short list, so none of them is shown.
 PLAIN_WHAT = {"deliveries": "A delivery", "events": PLAIN_EVENT, "promises": "do something"}
 PLAIN_PROMISE = "Something you promised"  # one line of several promises
+
+
+# Words that tell nothing about which event a title is: it still takes a shared word that says something to be the same one.
+_PLAIN_TITLE_WORDS = frozenset("the and for with from our your you meeting call".split())
+
+
+def _title_words(text: str) -> set[str]:
+    return {word for word in re.findall(r"[^\W_]+", text.casefold()) if len(word) > 2 and word not in _PLAIN_TITLE_WORDS}
+
+
+def on_calendar(what: str, day: dt.date, time: dt.time | None, events: Iterable[tuple[dt.datetime, str, bool]]) -> bool:
+    """Whether an event learned from mail is one the calendar already has. ``events`` are the calendar's, as (start, title,
+    all day). The same day; the same time when both have one (one with no time, or an all-day one, takes two words in common
+    instead of one); and words in common that say something. The calendar's cards cover it, so mail makes none."""
+    mine = _title_words(what)
+    for start, title, all_day in events:
+        if start.date() != day:
+            continue
+        timed = time is not None and not all_day
+        if timed and (start.hour, start.minute) != (time.hour, time.minute):
+            continue
+        theirs = _title_words(title)
+        need = min(1 if timed else 2, len(mine), len(theirs))
+        if need and len(mine & theirs) >= need:
+            return True
+    return False
 
 
 def _what(thread: Thread, kind: str, item: dict) -> str:
@@ -176,8 +203,10 @@ def _orders_card(store: InboxStore, threads: list[Thread], now: dt.datetime) -> 
     )
 
 
-def _ahead(threads: list[Thread], now: dt.datetime) -> list[tuple[int, dt.datetime, Card]]:
-    """Promises, deliveries and events worth a card now, as (rank, when, card)."""
+def _ahead(threads: list[Thread], now: dt.datetime, calendar: Iterable[tuple[dt.datetime, str, bool]] = ()) -> list[tuple[int, dt.datetime, Card]]:
+    """Promises, deliveries and events worth a card now, as (rank, when, card). An event the ``calendar`` has already (today's
+    events, as for ``on_calendar``) is not one more card: Today has its own for it."""
+    calendar = list(calendar)
     today, tz = now.date(), now.tzinfo
     found: list[tuple[int, dt.datetime, Card]] = []
     promises: list[tuple[dt.date, dict, Thread]] = []
@@ -215,6 +244,8 @@ def _ahead(threads: list[Thread], now: dt.datetime) -> list[tuple[int, dt.dateti
         for item in thread.verdict.get("events", []):
             day, time = _moment(item["when"], tz)
             start = dt.datetime.combine(day, time or dt.time(23, 59), tzinfo=tz)
+            if on_calendar(item["what"], day, time, calendar):
+                continue
             if now - dt.timedelta(hours=1) <= start <= now + SOON + dt.timedelta(days=0):
                 at = f" at {time.hour:02d}:{time.minute:02d}" if time else ""
                 found.append(
@@ -265,8 +296,10 @@ def _ahead(threads: list[Thread], now: dt.datetime) -> list[tuple[int, dt.dateti
     return sorted(found, key=lambda entry: (entry[0], entry[1]))
 
 
-def build(store: InboxStore, settings: InboxSettings, now: dt.datetime, sources: set[str]) -> list[Card]:
-    """The cards for what is on, in the order Today shows them: replies, then what is coming."""
+def build(store: InboxStore, settings: InboxSettings, now: dt.datetime, sources: set[str],
+          calendar: Iterable[tuple[dt.datetime, str, bool]] = ()) -> list[Card]:
+    """The cards for what is on, in the order Today shows them: replies, then what is coming. ``calendar`` is today's calendar
+    (start, title, all day): an event the mail tells about that is on it makes no card here."""
     wait = dt.timedelta(hours=settings.wait_hours)
     cards: list[Card] = []
     threads = [t for t in store.threads_for_cards(now - LONGEST_WAIT - dt.timedelta(days=1)) if t.source in sources]
@@ -277,7 +310,7 @@ def build(store: InboxStore, settings: InboxSettings, now: dt.datetime, sources:
         card = _reply_card(source, waiting, now, store.last_senders([t.key for t in waiting]) if source == "mail" else {})
         if card:
             cards.append(card)
-    cards += [card for _, _, card in _ahead(threads, now)[:MOST_AHEAD]]
+    cards += [card for _, _, card in _ahead(threads, now, calendar)[:MOST_AHEAD]]
     if "mail" in sources and (warning := _orders_card(store, threads, now)) is not None:
         cards.insert(0, warning)  # first: it is the one thing here that is about someone trying something
     for card in cards:  # last line of defense: no code or sign-in link on a card
