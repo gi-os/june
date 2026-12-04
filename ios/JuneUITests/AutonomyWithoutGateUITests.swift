@@ -33,7 +33,7 @@ final class AutonomyWithoutGateUITests: XCTestCase {
         XCTAssertTrue(row.exists, "No Autonomy row in Settings")
         XCTAssertFalse(element(app, "openGate").exists, "A gate row with no gate")
         row.tap()
-        XCTAssertTrue(app.navigationBars["On her own"].waitForExistence(timeout: 10), "Autonomy didn't open")
+        XCTAssertTrue(app.navigationBars["What June may do on her own"].waitForExistence(timeout: 10), "Autonomy didn't open")
     }
 
     /// A group's menu button, by its exact name. If it is not there, the failure carries the screen's tree, which shows

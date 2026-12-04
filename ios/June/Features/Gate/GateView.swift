@@ -18,7 +18,7 @@ struct GateView: View {
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("openDevices")
                 if gate.autonomyAvailable != false {
-                    NavigationLink("What June does on her own") { AutonomyView() }
+                    NavigationLink("What June may do on her own") { AutonomyView() }
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("openAutonomy")
                 }
@@ -27,7 +27,7 @@ struct GateView: View {
                 Section { Text(message).foregroundStyle(Color.clayText).accessibilityIdentifier("gateError") }
             }
         }
-        .navigationTitle("June's gate")
+        .navigationTitle("Safety")
         .navigationBarTitleDisplayMode(.inline)
         .task { await gate.load() }
         .refreshable { await gate.load() }
