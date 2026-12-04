@@ -110,6 +110,17 @@ def _refused(message: str) -> ApiError:
     return ApiError(401, "invalid_code", message)
 
 
+class RemovalNotSaved(NotSaved):
+    """A device was removed in memory (its token is refused, what it held has ended) but the file could not be written.
+    It is a ``NotSaved``, as every change that takes power away and could not be written is: ``kept`` is true."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The device is removed for now, but the removal could not be saved. Free some space on the disk and remove the device again, or it comes back when June restarts.",
+            kept=True,
+        )
+
+
 # --- the pairing window, written by `june pair` and read by the server -------------------------------------------
 
 
@@ -221,10 +232,14 @@ class Devices:
         self._devices: dict[str, dict] = {}
         # Called with a token when it is revoked, so what is kept for that device (its push token) goes too.
         self.on_revoke: Callable[[str], None] | None = None
+        # Called with a device's id once it is removed, however that happened (here, by id, or by `june devices revoke`
+        # while the server runs): what it held (streams, grants, sign-ins) ends there, in one place.
+        self.on_removed: Callable[[str, str], None] | None = None
         # Told of each new device, each one let in and each removal, for the gate's log: (kind, the device's id, words
         # about it, who did it, and the id of the device that did it, if one did). Set to ``Sentinel.admin``.
         self.note: Callable[[str, str, str, str, str], None] | None = None
         self._stamp: tuple[int, int] | None = None  # how devices.json looked when it was read
+        self._unsaved: set[str] = set()  # removed here, but the file still has them (it could not be written): never read back
         if self._path.is_file():
             try:
                 self._devices = self._read()
@@ -291,17 +306,49 @@ class Devices:
         if stamp == self._stamp and not force:
             return
         try:
-            self._devices = self._read() if stamp else {}
+            found = self._read() if stamp else {}
         except (OSError, ValueError):
             return  # keep what is known; the file is probably being replaced
-        self._stamp = stamp
+        found = {digest: record for digest, record in found.items() if digest not in self._unsaved}
+        gone = [record for digest, record in self._devices.items() if digest not in found and record.get("id")]
+        self._devices, self._stamp = found, stamp
+        for record in gone:  # removed by another process
+            self._gone(record)
+
+    def _gone(self, record: dict) -> None:
+        """A device was removed: tell whoever holds something for it. Never fails a removal."""
+        device_id = record.get("id", "")
+        if self.on_removed is not None and device_id:
+            try:
+                self.on_removed(device_id, clean_name(record.get("device_name")) or "a device")
+            except Exception:  # noqa: BLE001 - the device is already gone from the file; the rest is the second line's job
+                log.exception("Could not end everything a removed device held")
 
     def _save(self, takes: bool = True) -> None:
         """Write the devices (saving.py), ``NotSaved`` (a 503) when they can't be. The default is that the change is in effect
         already and only takes power away (a phone removed): it stays, and is tried again. Pairing and letting a device in give
         power: ``takes=False``, and nothing is kept if they can't be written."""
-        self.saver.write(self._path, json.dumps(self._devices, indent=2), takes=takes)
+        self.saver.write(self._path, json.dumps(self._devices, indent=2), takes=takes, again=self._write_again)
         self._stamp = self._stat()
+        self._unsaved.clear()  # what was written is what is in memory, the removed ones left out
+
+    def _write_again(self) -> None:
+        """The saver's retry for devices.json. What waits is what is unsaved here (``_unsaved``, the removals), never a copy
+        of the file made then: another process (``june devices revoke``) may have changed it since. So the file is read as it
+        is now, under the lock every change takes, the unsaved removals are taken out of it, and that is written."""
+        with self._changing():  # reads the file, and drops what is unsaved from what it read
+            self._save()  # raises NotSaved again while there is no room; the saver keeps waiting
+
+    def _save_removal(self, digest: str) -> bool:
+        """Save after a removal. If it can't be written the device stays removed in memory and is never read back from
+        the file. False then."""
+        try:
+            self._save()
+            return True
+        except (OSError, NotSaved) as problem:  # the saver turns a failed write into NotSaved: it is the one that comes here
+            self._unsaved.add(digest)
+            log.warning("Could not save a device's removal (%s)", getattr(problem, "why", "") or getattr(problem, "strerror", "") or type(problem).__name__)
+            return False
 
     # -- the window --
 
@@ -436,16 +483,19 @@ class Devices:
         """Forget a token. It stops working at once."""
         with self._changing():
             record = self._devices.pop(_digest(token), None)
+            saved = True
             if record is not None:
-                saved = False
+                saved = self._save_removal(_digest(token))
                 try:
-                    self._save()
-                    saved = True
                     if self.on_revoke:
                         self.on_revoke(token)
                 finally:  # it is removed in effect whether or not it could be written yet (saving.py): the log says so either way
                     how = "forgot itself" if saved else "forgot itself, not saved yet"  # and says which, so nobody takes it for settled
                     self._noted("device_removed", record, clean_name(record.get("device_name")) or "itself", record["id"], how)
+        if record is not None:
+            self._gone(record)
+            if not saved:
+                raise RemovalNotSaved()
 
     def while_known(self, token: str, work: Callable[[], None]) -> bool:
         """Run ``work`` only if this device is still paired, with revoking held off meanwhile (here and in other
@@ -735,13 +785,18 @@ class Devices:
             for digest, record in self._devices.items():
                 if record["id"] == device_id:
                     del self._devices[digest]
-                    saved = False
-                    try:
-                        self._save()
-                        saved = True
-                    finally:  # removed in effect, written or not yet (saving.py): in the log either way, and the line says which
-                        self._noted("device_removed", record, by or "server", actor, "" if saved else "not saved yet")
-                    return {**record, "device_name": clean_name(record.get("device_name"))}
+                    saved = self._save_removal(digest)
+                    # removed in effect, written or not yet (saving.py): in the log either way, and the line says which
+                    self._noted("device_removed", record, by or "server", actor, "" if saved else "not saved yet")
+                    removed = {**record, "device_name": clean_name(record.get("device_name"))}
+                    break
+            else:
+                removed = None
+        if removed is not None:
+            self._gone(removed)
+            if not saved:
+                raise RemovalNotSaved()
+            return removed
         app = next((item for item in self._sign_ins() if item["id"] == device_id), None)
         if app is not None and self._connections().revoke(device_id):
             self._noted("device_removed", app, by or "server", actor, "an app that signed in")

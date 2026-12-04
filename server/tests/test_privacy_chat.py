@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 import contract
 from conftest import PAIR_CODE
-from helpers import empty, fails, live, ok
+from helpers import approve_privacy_requests, approve_waiting, empty, fails, live, loosen_privacy, ok, set_privacy
 from june_server.app import create_app
 from test_real_server import real_settings  # noqa: F401 (fixture)
 
@@ -37,10 +37,15 @@ def test_privacy_starts_careful(client):
 
 def test_changing_privacy(client):
     changed = ok(client.patch("/v1/settings/privacy", json={"cloud": "allowed"}), contract.PRIVACY)
+    assert changed["cloud"] == "ask" and changed["proposal"]["tier"] == "auth"  # letting more through waits for the key
+    approve_waiting(client, changed["proposal"])
+    changed = ok(client.get("/v1/settings/privacy"), contract.PRIVACY)
     assert changed["cloud"] == "allowed" and len(changed["never_send"]) == 6 and changed["remembered"] == []
     changed = ok(client.patch("/v1/settings/privacy", json={"never_send": ["money", "mail", "meetings"]}), contract.PRIVACY)
+    assert len(changed["never_send"]) == 6 and changed["proposal"]["summary"] == "3 settings that send more to cloud models."
+    approve_waiting(client, changed["proposal"])
+    changed = ok(client.get("/v1/settings/privacy"), contract.PRIVACY)
     assert (changed["cloud"], sorted(changed["never_send"])) == ("allowed", ["mail", "meetings", "money"])
-    assert client.get("/v1/settings/privacy").json() == changed
 
     fails(client.patch("/v1/settings/privacy", json={"never_send": ["shoes"]}), 422, "invalid_request")
     fails(client.patch("/v1/settings/privacy", json={"cloud": "sometimes"}), 422, "invalid_request")
@@ -93,6 +98,9 @@ def test_no_answer_in_time_means_no(settings):
 
 def test_remember_stops_the_asking_until_you_take_it_back(client):
     asked = chat(client, answer={"allow": True, "remember": True}, text=WEB, agent="auto")[0][1]
+    # "Don't ask again" lets more through for good, so it waits for the key, and until then June asks as before.
+    assert "consent" in names(chat(client, answer={"allow": False}, text=WEB, agent="auto"))
+    assert approve_privacy_requests(client) == 1
     events = chat(client, text=WEB, agent="auto")
     assert "consent" not in names(events) and events[-1][1]["where"] == "cloud"
 
@@ -111,12 +119,13 @@ def test_remember_stops_the_asking_until_you_take_it_back(client):
 
 def test_a_remembered_yes_ends_when_the_rule_changes_and_never_beats_never_send(client):
     chat(client, answer={"allow": True, "remember": True}, text=WEB, agent="auto")
+    assert approve_privacy_requests(client) == 1
     # What you marked never-send stays home even with a remembered yes.
     assert chat(client, text="Search the web for why my bank balance dropped", agent="auto")[-1][1]["where"] == "local"
-    client.patch("/v1/settings/privacy", json={"cloud": "never"})
+    set_privacy(client, {"cloud": "never"})
     assert client.get("/v1/settings/privacy").json()["remembered"] == []
     assert chat(client, text=WEB, agent="auto")[-1][1]["where"] == "local"
-    client.patch("/v1/settings/privacy", json={"cloud": "ask"})
+    set_privacy(client, {"cloud": "ask"})
     assert names(chat(client, answer={"allow": False}, text=WEB, agent="auto"))[0] == "consent"
 
 
@@ -127,11 +136,11 @@ def test_saying_yes_without_remember_is_not_listed(client):
 
 
 def test_allowed_and_never(client):
-    client.patch("/v1/settings/privacy", json={"cloud": "allowed"})
+    set_privacy(client, {"cloud": "allowed"})
     events = chat(client, text=WEB, agent="auto")
     assert "consent" not in names(events) and events[-1][1]["where"] == "cloud"
 
-    client.patch("/v1/settings/privacy", json={"cloud": "never"})
+    set_privacy(client, {"cloud": "never"})
     events = chat(client, text=WEB, agent="auto")
     assert "consent" not in names(events) and events[-1][1]["where"] == "local"
     # Picking the cloud agent yourself does not get around "never".
@@ -141,7 +150,7 @@ def test_allowed_and_never(client):
 
 
 def test_what_you_marked_never_send_stays_home(client):
-    client.patch("/v1/settings/privacy", json={"cloud": "allowed"})
+    set_privacy(client, {"cloud": "allowed"})
     events = chat(client, text="Search the web for why my bank balance dropped", agent="auto")
     assert events[-1][1]["where"] == "local"
 

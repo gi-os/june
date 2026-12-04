@@ -17,6 +17,7 @@ from june_server import clock
 from june_server.inbox import chatdb, hidden
 from june_server.inbox.names import normalize
 from june_server.privacy import DEFAULT_NEVER_SEND
+from helpers import set_privacy
 
 SCHEMA = """
 CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0,
@@ -325,5 +326,5 @@ def test_claude_reading_through_mcp_does_not_see_facts_from_messages(rig, chat):
     found = said(rig.client, token, "search_memory", query="dinner Saturday")
     assert "invited you to dinner" not in found
     # Mail is the same once the owner adds it to never_send.
-    rig.client.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "mail", "meetings"]})
+    set_privacy(rig.client, {"never_send": ["messages", "health", "money", "location", "mail", "meetings"]})
     assert hidden.hidden_kinds(rig.state.privacy.settings.never_send) == {"message", "mail", "meeting"}

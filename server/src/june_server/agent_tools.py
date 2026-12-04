@@ -58,8 +58,9 @@ MOST_TO = 10
 MOST_REMINDERS = 20  # items in one add_to_reminders call
 MOST_DRAFT = 8000
 MOST_SUBJECT = 200
-THE_SOURCE = {"mail": "mail", "messages": "Messages"}
-ID_SOURCE = {"mail_": "mail", "chat_": "messages"}
+THE_SOURCE = {"mail": "mail", "messages": "Messages", "outlook": "work mail"}
+ID_SOURCE = {"mail_": "mail", "chat_": "messages", "work_": "outlook"}
+KEPT_BY = {"outlook": {"con_outlook", "mail"}}  # a source kept home by more than its own name (the work account: by its id, or by mail)
 
 
 _ROOT_ID = re.compile(r"^<[^<>\s]+>$")
@@ -175,7 +176,7 @@ class AgentTools:
 
     async def search_messages(self, args: dict, withheld: frozenset[str], turn: dict) -> tuple[str, ToolLine | None]:
         wanted = str(args.get("source") or "").strip().lower()
-        if wanted and wanted not in THE_SOURCE:
+        if wanted and wanted not in ("mail", "messages"):
             return "source is mail or messages. Leave it out to search both.", None
         words = [w.casefold() for w in re.findall(r"[\w'-]+", str(args.get("query") or "")) if len(w) > 1][:MOST_WORDS]
         person = clean(args.get("person"), 80)
@@ -184,6 +185,8 @@ class AgentTools:
         limit = args.get("limit")
         limit = min(max(limit, 1), MOST_RESULTS) if isinstance(limit, int) and not isinstance(limit, bool) else DEFAULT_RESULTS
         sources, left_out = self._sources(withheld, wanted)
+        if wanted == "mail" and "outlook" in self.state.inbox.readable(withheld):
+            sources.add("outlook")  # work mail is mail too
         if not sources:
             if left_out:
                 return HOME_ONLY, None
@@ -191,12 +194,13 @@ class AgentTools:
         inbox = self.state.inbox
         found = await _in_thread(inbox.find, words, person, sources, since, before, limit)
         what = " ".join([*words, *([f"from {person}"] if person else [])]) or "recent"
-        line = ToolLine(summary=f"searched {'mail and Messages' if len(sources) > 1 else THE_SOURCE[next(iter(sources))]} for {what}"[:70])
+        kinds = {"Messages" if source == "messages" else "mail" for source in sources}  # work mail is mail here
+        line = ToolLine(summary=f"searched {' and '.join(sorted(kinds, key=lambda k: k != 'mail'))} for {what}"[:70])
         if not found:
             hint = "It looks in subjects, names, what June noted of each conversation, and messages not read yet. Try fewer words, or a name."
             return " ".join(part for part in ("Nothing matched.", hint, left_out) if part), line
         turn["read"] = True  # titles and names in the results are other people's words
-        Gate.taint(turn, "mail" if sources == {"mail"} else "messages" if sources == {"messages"} else "read")
+        Gate.taint(turn, "mail" if sources <= {"mail", "outlook"} else "messages" if sources == {"messages"} else "read")
         lines = [FROM_OTHERS]
         for thread in found:
             lines.append(await _in_thread(self._result_line, thread))
@@ -207,13 +211,13 @@ class AgentTools:
     def _result_line(self, thread) -> str:
         from .inbox.store import short_id
 
-        store = self.state.inbox.store
         title = clean(thread.title, 80) or "(no subject)"
         who = ", ".join(clean(p, 40) for p in thread.people[:3]) or clean(thread.last_sender, 40)
-        first = clean(store.last_body(thread.key), 80)
+        first = clean(self.state.inbox.last_body(thread), 80)
+        is_work = short_id(thread.key).startswith("work_")
         label = f"Messages with {title}" if thread.source == "messages" else title
         parts = [
-            short_id(thread.key), THE_SOURCE[thread.source], _shown(thread.last_at), label,
+            short_id(thread.key), "work mail" if is_work else THE_SOURCE[thread.source], _shown(thread.last_at), label,
             *([f"with {who}"] if who and thread.source == "mail" else []),
             f"{thread.count} message{'s' if thread.count != 1 else ''}, last from {clean(thread.last_sender, 40) or 'someone'}",
             *([f"\"{first}\""] if first else []),
@@ -223,7 +227,7 @@ class AgentTools:
     async def read_message(self, args: dict, withheld: frozenset[str], turn: dict) -> tuple[str, ToolLine | None]:
         name = str(args.get("id") or "").strip()
         source = next((s for prefix, s in ID_SOURCE.items() if name.startswith(prefix)), "")
-        if source in withheld:
+        if source in withheld or KEPT_BY.get(source, set()) & withheld:
             return HOME_ONLY, None  # the same words whether or not there is such a thread
         sources, left_out = self._sources(withheld)
         if not sources:
@@ -233,7 +237,7 @@ class AgentTools:
             return "There's no message with that id. Search again for a current one.", None
         thread, lines, fresh = opened
         turn["read"] = True
-        Gate.taint(turn, "mail" if thread.source == "mail" else "messages")
+        Gate.taint(turn, "mail" if thread.source == "mail" else "messages")  # the work account's mail is mail: outside text
         head = [FROM_OTHERS, f"{'Email thread' if thread.source == 'mail' else 'Messages chat'}: {clean(thread.title, 120) or '(no subject)'}"]
         if thread.people:
             head.append("With: " + ", ".join(clean(p, 40) for p in thread.people[:8]))

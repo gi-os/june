@@ -9,7 +9,7 @@ import pytest
 
 import contract
 from fake_anthropic import fake_claude, tool_call  # noqa: F401 (fixture)
-from helpers import live, until
+from helpers import live, set_privacy, until
 from june_server import browser as browser_module
 from june_server.brain import LocalModel, ModelError
 from test_browser import call as browser_call, real_browsing, tool  # noqa: F401 (fixture)
@@ -200,7 +200,7 @@ def test_the_wake_respects_privacy_settings_that_got_stricter_while_the_card_wai
     fake_claude.replies[:] = [tool_call("run_command", command="touch made.txt", why="Make a file"), "card's up"]
     proposal = dict(send(both, text="make a file", agent="claude"))["proposal"]
     asked_claude = len(fake_claude.calls)
-    assert both.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200
+    set_privacy(both, {"cloud": "never"})
     fake_claude.replies[:] = ["this must never be asked for"]
     assert answer(both, proposal)["status"] == "done"  # it ran at home, as approved
     settled(both)
@@ -209,7 +209,7 @@ def test_the_wake_respects_privacy_settings_that_got_stricter_while_the_card_wai
 
 
 def test_what_a_command_printed_about_something_kept_home_never_goes_to_claude(both, fake_claude):
-    assert both.patch("/v1/settings/privacy", json={"never_send": ["health"]}).status_code == 200
+    set_privacy(both, {"never_send": ["health"]})
     fake_claude.replies[:] = [tool_call("run_command", command="touch log.txt && echo resting heart 52", why="Log it"), "card's up"]
     proposal = dict(send(both, text="log my morning", agent="claude"))["proposal"]
     fake_claude.replies[:] = ["logged it"]
@@ -389,7 +389,7 @@ def test_a_wake_up_that_waits_its_turn_still_stops_if_privacy_got_stricter(both,
 
     running = both.portal.start_task_soon(another_turn_still_writing)
     until(lambda: june._carrying, WAIT)
-    assert both.patch("/v1/settings/privacy", json={"never_send": [*kept_home, more]}).status_code == 200
+    set_privacy(both, {"never_send": [*kept_home, more]})
     released.append(True)
     running.result(timeout=WAIT)
     settled(both)

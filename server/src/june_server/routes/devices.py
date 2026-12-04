@@ -92,6 +92,3 @@ def unpair(device_id: str, request: Request) -> None:
     me = calling_device(request) or {}  # who asked: its name and id go in the gate's log
     if request.app.state.devices.revoke_id(device_id, by=me.get("device_name") or "app", actor=me.get("id") or "") is None:
         raise not_found("Device")
-    sessions = getattr(request.app.state, "web_sessions", None)
-    if sessions is not None:
-        sessions.end_device(device_id)  # a browser's sign-ins end with it

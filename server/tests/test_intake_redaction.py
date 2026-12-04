@@ -15,6 +15,7 @@ from test_import import connect, ingest
 from test_local_model import fake_model  # noqa: F401 (the fixture)
 from test_mail import add_account
 from test_mcp import facts_reply, model_client, pair, pages, said, refused  # noqa: F401 (the fixture)
+from helpers import set_privacy
 
 CARD = "4242 4242 4242 4242"
 KEY = "sk-" + "ant-api03-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
@@ -192,7 +193,7 @@ def test_with_cloud_never_mcp_reads_return_nothing_private(rig):  # noqa: F811
     dana(rig)
     token = pair(rig.client)
     assert "cello" in said(rig.client, token, "read_page", name="Dana Reyes")
-    assert rig.client.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200
+    set_privacy(rig.client, {"cloud": "never"})
     assert "cello" not in said(rig.client, token, "list_pages")
     assert said(rig.client, token, "search_memory", query="Dana cello") == "Nothing about that."
     assert "cello" not in refused(rig.client, token, "read_page", name="Dana Reyes")
@@ -249,7 +250,7 @@ def test_a_listing_looks_up_the_privacy_marks_once_not_once_per_page(rig, monkey
     store = rig.state.mine.store
     for n in range(8):
         store.add_fact(store.create("person", f"Person {n}").id, f"Person {n} likes tea.", by="you")
-    rig.client.patch("/v1/settings/privacy", json={"never_send": ["messages", "contacts", "location"]})
+    set_privacy(rig.client, {"never_send": ["messages", "contacts", "location"]})
     importer_ = rig.state.importer
     calls = {"contacts": 0, "visits": 0}
     real_contacts, real_visits = importer_.contact_pages, importer_.visit_facts
