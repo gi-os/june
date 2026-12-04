@@ -66,7 +66,10 @@ def devices_command(argv: list[str], tools: Tools) -> int:
         if not args.device:
             say("Say which one: june devices revoke <id>. The ids are in june devices.")
             return 2
-        removed = devices.revoke_id(args.device)
+        from .sentinel import Sentinel  # late: only a removal writes to the log
+
+        devices.note = Sentinel(folder, repair=False).admin  # the gate's log, as the server writes it
+        removed = devices.revoke_id(args.device, by="terminal")
         if removed is None:
             say(f"There is no paired device {args.device}. See june devices.")
             return 1
@@ -112,8 +115,16 @@ def run(command: str, argv: list[str], tools: Tools | None = None) -> int:
             # No settings anywhere: June runs on its built-in defaults, with its data in ./data. That works for
             # trying it out, so open pairing for it and show the code.
             say("No settings found, so this uses June's defaults (data in ./data on this machine).")
-            return 0 if Wizard(Path.cwd() / LOCAL_CONFIG, tools, args.data_dir).pair() else 1  # a file that is not there reads as empty
-        return 0 if Wizard(view.path, tools, args.data_dir).pair() else 1
+            try:
+                return 0 if Wizard(Path.cwd() / LOCAL_CONFIG, tools, args.data_dir).pair() else 1  # a file that is not there reads as empty
+            except OSError as problem:
+                say(f"june pair: couldn't open pairing ({problem.strerror or problem}). Free some space or fix the data folder, then run it again.")
+                return 1
+        try:
+            return 0 if Wizard(view.path, tools, args.data_dir).pair() else 1
+        except OSError as problem:  # a full disk, or a data folder that can't be written
+            say(f"june pair: couldn't open pairing ({problem.strerror or problem}). Free some space or fix the data folder, then run it again.")
+            return 1
 
     address = view.local_address if view else f"http://127.0.0.1:{DEFAULT_PORT}"
     if service is None:

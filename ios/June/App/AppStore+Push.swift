@@ -64,6 +64,15 @@ extension AppStore {
         }
     }
 
+    /// Opens June's gate or Autonomy from a link. The sheet picks what to show once it knows what the server has.
+    func openGate(_ route: GateRoute) {
+        if showSettings { applyServerAddress() }
+        showSettings = false
+        activityRoute = false
+        notificationSettingsRoute = false
+        gateRoute = route
+    }
+
     /// Called whenever the client is rebuilt. When the connection changed, notifications from the old one are cleared, and
     /// the old server is told to stop pushing to this phone (best effort: the payload names no server, so a push that
     /// still came from it could not be told apart from the new one's).

@@ -64,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sentinel = Sentinel.from_settings(settings, external_spent=lambda: app.state.june.proposals.spent_today())
     app.state.june = State(settings, app.state.uploads, sentinel=app.state.sentinel)
     app.state.devices.on_revoke = app.state.june.notifier.store.unregister  # unpairing drops the phone's push token
+    app.state.devices.note = lambda *what: app.state.june.gate.sentinel.admin(*what)  # a new device, one let in, one removed: the gate's log
     app.state.june.notifier.paired = app.state.devices.paired  # and a phone removed some other way is never pushed to
     app.state.june.notifier.digest_of = app.state.devices.digest_of
     # One way to write a change that matters (saving.py), for each store that writes one: a failed write is a 503 that says so,

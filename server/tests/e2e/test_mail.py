@@ -48,8 +48,16 @@ def june(model, mail, tmp_path_factory):
     # Not before she has read: Setup answers 500 in the moment after a mail sign-in about one time in five (issue 469).
     until(lambda: mail.fetches() > fetched, what="June to read the mail")
     until(lambda: mail_source(owner).get("items") == 2, what="the mail to be in threads")
+    # The reader asks the model about each thread a moment after the threads are stored, in the same round. Wait for that, or a
+    # test that looks at what the model was asked finds nothing when the machine is fast and the reader has not got there yet.
+    until(lambda: len(asked_about_threads(model)) >= 2, seconds=60, what="the mail reader to ask the model about the threads")
     yield server
     server.stop()
+
+
+def asked_about_threads(model) -> list[dict]:
+    """The requests the mail reader made to the model about a conversation (not a chat turn's)."""
+    return [r for r in model.background_seen if "You read one conversation" in system(r)]
 
 
 def mail_source(device) -> dict:
@@ -57,8 +65,11 @@ def mail_source(device) -> dict:
 
 
 def tool_said(model) -> str:
-    """What the last tool call gave back to the model, in the request it then made."""
-    return "\n".join(str(m["content"]) for m in model.last["messages"] if m["role"] == "tool")
+    """What the last tool call gave back to the model, in the request it then made. Taken from the chat turns' requests (the
+    ones that carry tools), not from the last request of any kind: the mail reader's own asks to the model carry none, and one
+    that lands after a turn, or after ``model.reset()``, must not be taken for it (``model.last`` would be that ask)."""
+    turn = model.turns()[-1]
+    return "\n".join(str(m["content"]) for m in turn["messages"] if m["role"] == "tool")
 
 
 def test_mail_is_read_into_threads_and_found_from_chat(june, phone, model):
@@ -74,7 +85,8 @@ def test_mail_is_read_into_threads_and_found_from_chat(june, phone, model):
 
     model.reset()
     model.script(call("read_message", id=thread), "Saturday, with the tent.")
-    phone.chat("open it")
+    reply = phone.chat("open it")
+    assert reply.error is None and reply.tools, f"the chat did not open the thread: error {reply.error!r}, tools {reply.tools!r}"
     opened = tool_said(model)
     assert "Saturday works. Bring the tent." in opened
     assert opened.index("Shall we go on Saturday?") < opened.index("Saturday works.")  # in the order they were written
@@ -82,7 +94,11 @@ def test_mail_is_read_into_threads_and_found_from_chat(june, phone, model):
 
 
 def test_codes_and_links_are_taken_out_before_the_model_reads_a_thread(june, model):
-    asked = [r for r in model.background_seen if "You read one conversation" in system(r)]
+    try:  # the fixture waited already; this does not depend on that
+        until(lambda: len(asked_about_threads(model)) >= 2, seconds=60, what="the mail reader to ask the model about the threads")
+    except AssertionError:
+        pass
+    asked = asked_about_threads(model)
     assert len(asked) >= 2, "the mail reader never asked the model about the threads"
     bank = next(user(r) for r in asked if "Your sign-in code" in user(r))
     assert "482913" not in bank and "abc123xyz789" not in bank

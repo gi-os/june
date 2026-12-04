@@ -43,6 +43,7 @@ A command line comes with it: ``python -m june_server.sentinel status|tail|verif
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
@@ -74,6 +75,7 @@ log = logging.getLogger("june.sentinel")
 Verdict = Literal["allow", "ask", "deny"]
 ORDER: dict[str, int] = {"allow": 0, "ask": 1, "deny": 2}
 GENESIS = "0" * 64
+LOG_GONE = "the log file is gone: put it back, or restart June to start a new one"
 HOUR, DAY = 3600, 86400
 MOST_TARGET, MOST_DETAIL, MOST_RESULT = 300, 600, 300
 
@@ -722,6 +724,8 @@ class Sentinel:
             verdict, rule, switched_off = "deny", "setting", "Sending mail is switched off"
         if kind == "mcp.trusted" and self.autonomy is not None and self.autonomy.choice_for("mcp.call") == "deny":
             verdict, rule = "deny", "setting"  # Never for Use connected services stops a tool the config trusts too
+        if kind in ("command.safe", "command.workspace") and self.autonomy is not None and self.autonomy.choice_for("command.run") == "deny":
+            verdict, rule = "deny", "setting"  # Never for Run commands means no command at all: the read-only ones too
         if ORDER[verdict] < ORDER[spec.floor]:
             verdict, rule = spec.floor, "floor"
         reason = {"default": "", "unknown": "June does not know this kind of action", "setting": "Your settings say so", "policy": "Your settings say so", "rule": "A rule of yours says so", "floor": "This always needs your OK"}[rule]
@@ -886,7 +890,7 @@ class Sentinel:
         while window and window[0] <= now - per:
             window.popleft()
         if len(window) >= most:
-            return f"Too many {kind} actions ({most} in {_span_words(per)}). Try later."
+            return f"Too many {LIMIT_WORDS.get(kind, 'actions of that kind')} ({most} in {_span_words(per)}). Try later."
         window.append(now)
         return ""
 
@@ -1043,13 +1047,56 @@ class Sentinel:
         self.record(kind, target, "ok", ref=decision.id, approval=approval, spent=cost if KINDS.get(decision.kind, UNKNOWN).spends else None)
         return Guarded(decision, ran=True, value=value, approval=approval)
 
-    def admin(self, kind: str, target: str = "", detail: str = "", by: str = "owner") -> None:
-        """An ``admin`` line in the log: a grant made or ended, say. Never raises."""
+    def admin(self, kind: str, target: str = "", detail: str = "", by: str = "owner", device: str = "") -> None:
+        """An ``admin`` line in the log: a grant made or ended, a device added or removed, say. ``device`` is the id of
+        the device that did it, when one did (``by`` is only the name it was given). Never raises."""
         entry: dict[str, Any] = {"ev": "admin", "kind": clean_text(kind, 40), "by": clean_text(by, 60)}
+        if device:
+            entry["device"] = clean_text(device, 60)
         if target:
             entry["target"] = clean_target(target)
         if detail:
             entry["detail"] = clean_text(detail, MOST_DETAIL)
+        with self._lock:
+            try:
+                self._append(entry)
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
+
+    def approval(
+        self, kind: str, target: str, result: str, *, proposal: str, device: str = "", by: str = "", signed_with: str = "",
+    ) -> None:
+        """An ``approval`` line: you said yes or no to a proposal (``result`` is ``approved`` or ``denied``), on which
+        device (its id, and the name you gave it) and with which key (``tap``, ``auth`` or ``none``). Written when the
+        answer is taken, before what was approved starts. Never raises: the action that follows writes its own line first,
+        and does not run when the log can't be written."""
+        entry: dict[str, Any] = {"ev": "approval", "kind": kind_name(kind), "target": clean_target(target), "result": clean_text(result, 20)}
+        entry["approval"] = clean_text(proposal, 60)
+        if device:
+            entry["device"] = clean_text(device, 60)
+        if by:
+            entry["by"] = clean_text(by, 60)
+        if signed_with:
+            entry["signed_with"] = clean_text(signed_with, 20)
+        with self._lock:
+            try:
+                self._append(entry)
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
+
+    def refused(self, kind: str, target: str, reason: str, *, rule: str, detail: str = "", source: str = "", trigger: str = "you") -> None:
+        """A ``check`` line for something turned away before the policy was asked (a request out of a room to a private
+        address): verdict ``deny``, with the ``rule`` and the ``reason``. It counts against no limit. Never raises."""
+        entry: dict[str, Any] = {
+            "ev": "check", "kind": kind_name(kind), "target": clean_target(target), "verdict": "deny", "rule": clean_text(rule, 20),
+            "reason": clean_text(reason, 200),
+        }
+        if detail:
+            entry["detail"] = clean_text(detail, MOST_DETAIL)
+        if source:
+            entry["source"] = clean_text(source, 60)
+        if trigger and trigger != "you":
+            entry["trigger"] = clean_text(trigger, 20)
         with self._lock:
             try:
                 self._append(entry)
@@ -1159,9 +1206,17 @@ class Sentinel:
         self._log_trouble = ""
         return seq
 
+    def _log_gone(self) -> bool:
+        """Whether the log had lines when this server last looked and the file is not there now: someone deleted or moved it.
+        Writing would start a new chain out of sight (``verify`` of the new file would say all is well), so June stops and
+        says so instead. A server that starts with no file has no lines to lose: that is a new log, not a gone one."""
+        return self._head[2] > 0 and not self.audit_path.exists()
+
     def _write(self, entry: dict[str, Any]) -> int:
         if self._audit_error:
             raise AuditError(self._audit_error)
+        if self._log_gone():
+            raise AuditError("the log file is gone") from FileNotFoundError(errno.ENOENT, LOG_GONE)
         entry = {**entry, "ts": self._now().isoformat()}
         try:
             fd = os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
@@ -1213,6 +1268,9 @@ class Sentinel:
         with self._lock:
             if self._audit_error:
                 return self._log_why()
+            if self._log_gone():  # looking must not bring it back empty and quiet
+                self._log_trouble = LOG_GONE
+                return self._log_trouble
             try:
                 os.close(os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
             except OSError as problem:
@@ -1276,6 +1334,23 @@ def read_tail(path: Path, count: int = 50) -> list[dict[str, Any]]:
         except ValueError:
             continue
     return out[-count:]
+
+
+# What a kind's limit counts, in the words June may pass on to the owner (never the kind's own name: browser.checkout).
+LIMIT_WORDS = {
+    "command.run": "commands", "command.workspace": "commands that change the workspace", "file.write": "file writes",
+    "skill.write": "skill changes", "memory.write": "notes in memory", "pinned.write": "changes to your profile",
+    "job.create": "new jobs", "job.change": "job changes", "job.cancel": "job cancellations", "draft.write": "drafts",
+    "reminders.add": "reminders added", "reminders.done": "reminders ticked off", "reminder.write": "reminders",
+    "push.send": "notifications", "model.background": "background model calls", "net.fetch": "web requests",
+    "browser.navigate": "pages opened", "browser.click": "clicks", "browser.search": "searches", "browser.type": "texts typed",
+    "browser.submit": "forms sent", "browser.download": "downloads", "browser.signin": "sign-ins", "browser.checkout": "purchases",
+    "purchase": "purchases", "payment": "payments", "research.run": "research runs", "mail.send": "emails sent",
+    "message.send": "messages sent", "calendar.write": "calendar changes", "mail.file": "mails filed", "mail.draft": "mail drafts",
+    "app.write": "app changes", "app.remove": "app removals", "app.suggest": "app suggestions", "mcp.call": "tool calls",
+    "mcp.trusted": "tool calls", "mcp.signin": "connector sign-ins", "secret.read": "secrets read", "app.change": "changes by apps",
+    "app.spend": "app purchases", "app.install": "app installs", "app.link": "app links",
+}  # fmt: skip
 
 
 def _span_words(seconds: int) -> str:

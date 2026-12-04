@@ -141,6 +141,12 @@ struct Activity: Codable, Hashable, Identifiable, Sendable {
             guard let first = label.lowercased().split(whereSeparator: { !$0.isLetter }).first else { return false }
             return Self.destructive.contains(String(first))
         }
+
+        /// The button that closes the question without undoing: "Cancel", unless the undo itself is called Cancel (a thing that
+        /// was scheduled). The two buttons never share a word.
+        var closingLabel: String {
+            label.lowercased().split(whereSeparator: { !$0.isLetter }).contains("cancel") ? "Keep it" : "Cancel"
+        }
     }
 
     var id: String
