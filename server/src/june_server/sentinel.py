@@ -316,6 +316,13 @@ def clean_target(value: Any) -> str:
     return clean_text(text, MOST_TARGET)
 
 
+def _why(problem: BaseException) -> str:
+    """Why a file couldn't be used, in a few plain words ("Permission denied"), never with its path."""
+    cause = problem.__cause__ if isinstance(problem, AuditError) and problem.__cause__ is not None else problem
+    said = getattr(cause, "strerror", None) or ("" if isinstance(cause, AuditError) else str(cause))
+    return clean_text(said, 80) or "it can't be written"
+
+
 POLICY_KEYS = {"paused", "profile", "verdicts", "rules", "limits", "daily_spending_cap", "per_purchase_cap", "just_do_it_cap"}
 
 
@@ -371,6 +378,8 @@ class Sentinel:
         self._spent: list[tuple[str, Decimal]] = []  # (day, amount) committed today
         self._holding: list[Decimal] = []  # amounts that passed ``recheck(hold=True)`` and are being spent now
         self._audit_error = ""
+        self._audit_why = ""  # the same, in a few plain words for the owner
+        self._log_trouble = ""  # why the last write to the log failed, until one works (``log_problem``)
         self._pending_repair = False
         self._mark: tuple[tuple[int, int] | None, dict | None] = (None, None)  # the pause file as last read
         self._load_policy(force=True)
@@ -1074,6 +1083,7 @@ class Sentinel:
                     self._append({"ev": "admin", "kind": "audit_repaired", "detail": "the log ended in half a line, which was removed"})
             except (OSError, AuditError) as problem:
                 self._audit_error = str(problem)
+                self._audit_why = _why(problem)
                 log.warning("cannot open the audit log: %s", problem)
             self._rebuild_spent()
 
@@ -1132,7 +1142,17 @@ class Sentinel:
                 continue
 
     def _append(self, entry: dict[str, Any]) -> int:
-        """Add one line to the log, chained to the one before. Returns its sequence number."""
+        """Add one line to the log, chained to the one before. Returns its sequence number. Remembers whether it
+        worked, for ``log_problem``."""
+        try:
+            seq = self._write(entry)
+        except AuditError as problem:
+            self._log_trouble = _why(problem)
+            raise
+        self._log_trouble = ""
+        return seq
+
+    def _write(self, entry: dict[str, Any]) -> int:
         if self._audit_error:
             raise AuditError(self._audit_error)
         entry = {**entry, "ts": self._now().isoformat()}
@@ -1172,6 +1192,42 @@ class Sentinel:
         """The last ``count`` entries, newest last."""
         return read_tail(self.audit_path, count)
 
+    def _log_why(self) -> str:
+        """Why the log can't be written, as far as is known now, or "". Looks at nothing."""
+        if self._audit_error:  # it never opened: nothing is written until June starts again
+            return f"{self._audit_why or 'it could not be opened'}, and it needs a restart once that is fixed"
+        return self._log_trouble
+
+    def log_problem(self) -> str:
+        """Why June can't write her log right now, in a few plain words, or "" when she can.
+
+        Looks whether the file can be opened for adding a line, and writes nothing. Only after a write failed does it
+        write, one ``admin`` line, because only a write shows that the log works again (a full disk opens fine)."""
+        with self._lock:
+            if self._audit_error:
+                return self._log_why()
+            try:
+                os.close(os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
+            except OSError as problem:
+                self._log_trouble = _why(problem)
+                return self._log_trouble
+            if self._log_trouble:
+                try:
+                    self._append({"ev": "admin", "kind": "log_back", "detail": "the log can be written again", "by": "June"})
+                except AuditError:
+                    pass  # ``_append`` kept why
+            return self._log_trouble
+
+    def trouble(self) -> str:
+        """What stops June for a reason of her own, in words for the owner, or "": a policy file she can't read, or a log
+        she can't write. A pause the owner asked for is not one of these. Looks at the log (``log_problem``)."""
+        with self._lock:
+            self._load_policy()
+            if self._policy.broken:
+                return "June's policy file can't be read"
+            why = self.log_problem()
+            return f"June can't write her log ({why})" if why else ""
+
     def summary(self) -> dict[str, Any]:
         """For a status screen: paused or not, today's spending, and the log's last line."""
         with self._lock:
@@ -1190,6 +1246,7 @@ class Sentinel:
                 "audit_entries": self._head[0],
                 "audit_last_hash": self._head[1],
                 "policy_problem": self._policy.broken or None,
+                "log_problem": self._log_why() or None,  # as far as is known: ``log_problem()`` looks
             }
 
 
@@ -1255,7 +1312,7 @@ def verify_file(path: Path) -> Verification:
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
-    from .config import load_settings
+    from .config import load_or_exit
 
     parser = argparse.ArgumentParser(prog="python -m june_server.sentinel", description="June's Sentinel: policy, pause and audit log.")
     parser.add_argument("--config", type=Path, help="the config file (default: the usual one)")
@@ -1275,7 +1332,7 @@ def main(argv: list[str] | None = None) -> int:
     profile.add_argument("name", choices=list(PROFILES))
     args = parser.parse_args(argv)
 
-    settings = load_settings(args.config)
+    settings = load_or_exit(args.config, "june sentinel")
     data_dir = args.data or settings.server.data_dir
     # Looking never changes anything: `verify` and `tail` do not even open the log for writing, and
     # `status` leaves a half-written last line alone (a server that starts repairs it and says so).
