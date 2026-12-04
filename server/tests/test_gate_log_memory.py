@@ -11,12 +11,21 @@ from __future__ import annotations
 import json
 import shutil
 
+import pytest
+
+from june_server import sentinel as sentinel_module
 from june_server.sentinel import STATE_FILE, Sentinel, verify_file
 from test_devices_command import command, setup_folder
 from test_gate_log_whole_lines import HALF, Disk, audit, clock  # noqa: F401 (fixture)
 from test_real_server import real_settings, start  # noqa: F401 (fixture)
 from test_sentinel import lines, make
 from june_server.devices import Devices
+
+
+@pytest.fixture
+def gone(monkeypatch):
+    """The processes that left a marker have ended. (Every Sentinel here is in this one process, which is alive.)"""
+    monkeypatch.setattr(sentinel_module, "_alive", lambda pid: False)
 
 
 def write_three(tmp_path, clock) -> Sentinel:
@@ -97,24 +106,26 @@ def full(sentinel) -> Disk:
     return disk
 
 
-def test_lines_still_owed_when_a_process_stops_are_counted_at_the_next_start(tmp_path, clock):
+def test_lines_still_owed_when_a_process_stops_are_counted_at_the_next_start(tmp_path, clock, gone):
     first = make(tmp_path, clock)
     first.admin("grant_end", "grant_0", "ended", by="June")
     full(first)
     first.admin("grant_end", "grant_1", "ended", by="June")
     first.admin("grant_end", "grant_2", "ended", by="June")
-    assert state(tmp_path)["owed"]["count"] is None  # a marker, set when the first line was kept
+    [mine] = state(tmp_path)["owed"].values()
+    assert mine["count"] is None  # a marker of this process's own, set when the first line was kept
     first.leave()  # the process ends with two still owed
-    assert state(tmp_path)["owed"]["count"] == 2
+    [mine] = state(tmp_path)["owed"].values()
+    assert mine["count"] == 2
     again = make(tmp_path, clock)
     found = lines(audit(tmp_path))
     assert [item["kind"] for item in found] == ["grant_end", "log_gap"]
     assert found[-1]["detail"].startswith("2 lines could not be written when June last stopped, the first at ")
     assert again.notes[-1][1] == "log_gap" and verify_file(audit(tmp_path)).ok
-    assert "owed" not in state(tmp_path) or state(tmp_path)["owed"] is None  # said once
+    assert "owed" not in state(tmp_path)  # said once
 
 
-def test_a_process_that_is_killed_with_lines_owed_leaves_a_marker_that_says_some_were(tmp_path, clock):
+def test_a_process_that_is_killed_with_lines_owed_leaves_a_marker_that_says_some_were(tmp_path, clock, gone):
     first = make(tmp_path, clock)
     first.admin("grant_end", "grant_0", "ended", by="June")
     full(first)
@@ -128,10 +139,10 @@ def test_lines_that_were_written_after_all_clear_the_marker(tmp_path, clock):
     first = make(tmp_path, clock)
     disk = full(first)
     first.admin("grant_end", "grant_0", "ended", by="June")
-    assert state(tmp_path)["owed"]["since"]
+    assert [item["since"] for item in state(tmp_path)["owed"].values()][0]
     disk.room = None
     assert first.flush_waiting() == 0
-    assert state(tmp_path)["owed"] is None
+    assert "owed" not in state(tmp_path)
     first.leave()
     make(tmp_path, clock)
     assert [item["kind"] for item in lines(audit(tmp_path))] == ["grant_end", "log_back"]  # no gap: nothing was lost
@@ -154,6 +165,36 @@ def test_a_cut_whose_line_died_with_the_process_is_written_at_the_next_start(tmp
     assert again.repairs == [(2, len(HALF))] and verify_file(audit(tmp_path)).ok
     make(tmp_path, clock)  # counted now: a third start has nothing more to say
     assert [item["kind"] for item in lines(audit(tmp_path))] == ["command.run", "audit_repaired"]
+
+
+def test_the_count_a_command_leaves_is_not_wiped_by_the_running_server(tmp_path, clock, gone):
+    server = write_three(tmp_path, clock)
+    terminal = make(tmp_path, clock, repair=False)
+    full(terminal)
+    terminal.admin("device_removed", "dev_1", "Removed Old phone", by="Phone terminal")  # no room: it can't be written
+    assert terminal.waiting_lines() == 1
+    terminal.leave()  # and the command ends, leaving the count
+    server.admin("grant_end", "grant_3", "ended", by="June")  # the running server writes its next line
+    make(tmp_path, clock)  # and then starts again
+    found = lines(audit(tmp_path))
+    assert found[-1]["kind"] == "log_gap" and found[-1]["detail"].startswith("a line could not be written when June last stopped")
+    assert verify_file(audit(tmp_path)).ok and "owed" not in state(tmp_path)
+
+
+def test_a_command_does_not_report_or_clear_a_running_servers_marker(tmp_path, clock, gone):
+    server = make(tmp_path, clock)
+    server.admin("grant_end", "grant_0", "ended", by="June")
+    disk = full(server)
+    server.admin("grant_end", "grant_1", "ended", by="June")  # kept: the server's marker is set, and it is still running
+    [theirs] = state(tmp_path)["owed"].values()
+    terminal = make(tmp_path, clock, repair=False)
+    terminal.admin("device_removed", "dev_1", "Removed Old phone", by="Phone terminal")  # with room: written
+    assert [item["kind"] for item in lines(audit(tmp_path))] == ["grant_end", "device_removed"]  # no log_gap: June has not stopped
+    assert list(state(tmp_path)["owed"].values()) == [theirs]  # and the server's marker is as it was
+    disk.room = None
+    assert server.flush_waiting() == 0  # the server writes its own line late, and clears its own marker
+    assert [item["kind"] for item in lines(audit(tmp_path))] == ["grant_end", "device_removed", "grant_end", "log_back"]
+    assert "owed" not in state(tmp_path)
 
 
 # --- a cut made by another process ------------------------------------------------------------------------------------
