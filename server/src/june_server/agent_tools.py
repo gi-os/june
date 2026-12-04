@@ -27,14 +27,13 @@ import datetime as dt
 import logging
 import re
 from collections.abc import Iterable
-from email.utils import formataddr, parseaddr
+from email.utils import parseaddr
 
 from . import clock
 from .errors import ApiError
 from .gate import Gate
 from .importer import clean
 from .models import DraftPatch, ToolLine
-from .proposals import draft_card
 from .schedule import HOW_TO_SAY_WHEN, MOST_PROMPT, MOST_TEXT, REPEATS, Item, Schedule, at_wall, parse_when, wall_of, when_words
 
 log = logging.getLogger("june.tools")
@@ -84,11 +83,6 @@ def _correspondent(wanted: str, people: list[tuple[str, str]]) -> tuple[str, tup
     if len({p[1].casefold() for p in hits}) > 1:
         return "many", None
     return "found", hits[0]
-
-
-def _addressed(name: str, address: str) -> str:
-    """``Name <address>`` for a header, or the bare address when the name is the address."""
-    return address if not name or "@" in name else formataddr((name, address))
 
 
 async def _in_thread(function, *args):
@@ -379,11 +373,11 @@ class AgentTools:
                 )
                 + "Tell them it's ready to look at."
             )
-        who = ", ".join(draft.to or [])
         turn["draft_id"] = draft.id  # so a save to the Drafts folder, asked for with this call, knows which
         if draft.kind == "email":
             said += self._answer(draft, wanted_thread, turn)
-        state.today.put(draft_card(draft))
+        who = ", ".join(state.drafts.shown_to(draft))  # as the owner sees it: the address, where one was found in the thread
+        state.today.put(state.drafts.card(draft))
         article = "an" if draft.kind == "email" else "a"
         return f"{said} (id {draft.id})", ToolLine(summary=f"drafted {article} {draft.kind}{f' to {who}' if who else ''}"[:70])
 
@@ -410,7 +404,7 @@ class AgentTools:
                     continue  # read, but not the one these are written to
                 tail = thread.key.split(":", 2)[2] if thread.key.count(":") >= 2 else ""
                 root = tail if _ROOT_ID.match(tail) else None
-                known = {r: _addressed(*person) for r, (found, person) in matched.items() if found == "found"}
+                known = {r: person[1] for r, (found, person) in matched.items() if found == "found"}  # the address alone: a name on a mail is its sender's own claim
                 break
         state.drafts.answers(draft.id, root, known)
         lost = [r for r in draft.to or [] if "@" not in parseaddr(r)[1] and r not in known]

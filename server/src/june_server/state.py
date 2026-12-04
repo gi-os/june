@@ -795,7 +795,7 @@ class State:
         found, missing = [], []
         for recipient in draft.to or []:
             if _HAS_ADDRESS.search(recipient):
-                found.append(recipient)
+                found.extend(_HAS_ADDRESS.findall(recipient))  # the address alone, whatever name came with it
             elif recipient in known:
                 found.append(known[recipient])
             else:

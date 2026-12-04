@@ -47,9 +47,10 @@ MOST_DRAFTS = 50  # June's drafts kept on a real server, the oldest going first:
 DRAFT_CARD = "card_draft_"  # a draft's card on Today is DRAFT_CARD + its id
 
 
-def draft_card(draft: Draft) -> Card:
-    """The card on Today that opens a draft June wrote ("See the draft"). The body of a card with a ``draft`` action is the draft."""
-    who = ", ".join(draft.to or [])
+def draft_card(draft: Draft, to: list[str] | None = None) -> Card:
+    """The card on Today that opens a draft June wrote ("See the draft"). The body of a card with a ``draft`` action is the draft.
+    ``to`` is who it says the draft is to (``Drafts.shown_to``): the draft's own words when it is left out."""
+    who = ", ".join((draft.to or []) if to is None else to)
     return Card(
         id=f"{DRAFT_CARD}{draft.id}", kind="other", tag="Draft", pebble="mist",
         title=(f"Draft {draft.kind}" + (f" to {who}" if who else ""))[:100], body=draft.text[:600],
@@ -682,13 +683,23 @@ class Drafts:
 
     def answers(self, draft_id: str, thread: str | None, addresses: dict[str, str]) -> None:
         """This draft answers the mail thread whose root has this Message-ID, and each name in ``addresses`` is that address
-        (as ``Name <address>``). Nothing about the draft that the app shows changes."""
+        (the address alone: a name on a mail is its sender's own claim). Nothing about the draft that the app shows changes."""
         self.get(draft_id)
         if thread or addresses:
             self._replies[draft_id] = {"thread": thread or "", "addresses": dict(addresses)}
         else:
             self._replies.pop(draft_id, None)
         self._save()
+
+    def shown_to(self, draft: Draft) -> list[str]:
+        """Who the draft is to, as the owner should see it: the address June found in the mail thread for a name, since the name
+        is whatever its sender wrote, and the recipient's own words for the rest."""
+        found = (self._replies.get(draft.id) or {}).get("addresses") or {}
+        return [found.get(recipient, recipient) for recipient in draft.to or []]
+
+    def card(self, draft: Draft) -> Card:
+        """The card on Today for this draft, with who it is to as ``shown_to`` says."""
+        return draft_card(draft, self.shown_to(draft))
 
     def reply_of(self, draft_id: str) -> dict | None:
         """What this draft answers (``thread``, ``addresses``), or None."""
