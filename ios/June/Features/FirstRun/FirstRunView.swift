@@ -70,17 +70,17 @@ struct FirstRunView: View {
                 .buttonStyle(PillButtonStyle(fill: .card, foreground: .ink, height: 44))
                 .accessibilityIdentifier("firstRunShare")
             }
-            Text("It installs June and asks a few questions. At the end it shows a code.")
+            Text("It installs June and asks a few questions. At the end it shows a QR code and a link.")
                 .font(.body).foregroundStyle(Color.ink2)
         case .pair:
             title("Pair this phone")
             if QRScannerView.isAvailable {
-                Text("Point the camera at the code on the computer.")
+                Text("Point the camera at the QR code on the computer.")
                     .font(.body).foregroundStyle(Color.ink2)
                 QRScannerView { model.scanned($0) }
                     .frame(height: 240)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .accessibilityLabel("Camera for the pairing code")
+                    .accessibilityLabel("Camera for the QR code")
                     .accessibilityIdentifier("firstRunScanner")
                 Text("Or paste the link.").font(.body).foregroundStyle(Color.ink2)
             } else {
@@ -112,8 +112,8 @@ struct FirstRunView: View {
                 .font(.body).foregroundStyle(Color.ink2)
         case .failed(let note):
             title("Could not pair")
-            Text(note).font(.body).foregroundStyle(Color.ink2)
-            ForEach(FirstRunHelp.advice(for: note), id: \.self) { line in
+            Text(FirstRunHelp.headline(for: note)).font(.body).foregroundStyle(Color.ink2)
+            ForEach(FirstRunHelp.advice(for: note, server: model.triedServer), id: \.self) { line in
                 Text(LocalizedStringKey(line)).font(.body).foregroundStyle(Color.ink2)
             }
         }
