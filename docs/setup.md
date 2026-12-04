@@ -79,7 +79,7 @@ If your home server runs Docker, see [server/docs/deploy.md](../server/docs/depl
 | Data | `~/.june/data` |
 | API key | `~/.june/data/secrets/anthropic_key`, readable only by you |
 | June's personality | `~/.june/SOUL.md`, copied from the release by the install line. A copy you edited is kept |
-| Log (Mac) | `~/Library/Logs/june-server.log` |
+| Log (Mac) | `~/Library/Logs/june-server.log` (moved aside at 5 MB, the last three kept) |
 | Log (Linux) | `journalctl --user -u june` |
 
 If you set `JUNE_HOME`, June uses that folder instead of `~/.june`.

@@ -347,17 +347,26 @@ class Doctor:
         return ok("Budgets", text)
 
     def autonomy(self) -> list[Line]:
-        """What the policy file says that Settings override, or that makes them stricter (autonomy.py)."""
+        """What the policy file says that Settings override, or that makes them stricter (autonomy.py), and, on a
+        server whose policy settings moved into Autonomy, what going back to 0.6.0 would lose."""
         data = self.settings.server.data_dir
+        lines: list[Line] = []
+        if (data / "sentinel.json.before-autonomy").is_file():
+            lines.append(ok(
+                "Rollback",
+                "going back to 0.6.0 or earlier drops the profile, caps and verdicts you set (they now live in autonomy.json, which "
+                "0.6.0 doesn't read) unless sentinel.json.before-autonomy is put back as sentinel.json first. "
+                "Changes made under Autonomy since the update are not carried back. Steps: server/docs/deploy.md, \"Going back to a version before Autonomy\"",
+            ))
         if not (data / "sentinel.json").is_file():
-            return []
+            return lines
         store = Autonomy.open(data, None, currency=self.settings.actions.currency)
         if store.problem:
-            return [fail("Autonomy", store.problem, "fix or delete autonomy.json in the data folder")]
+            return [fail("Autonomy", store.problem, "fix or delete autonomy.json in the data folder"), *lines]
         notes = store.notes(Sentinel(data, repair=False))
         if not notes:
-            return [ok("Autonomy", "sentinel.json and the settings agree")]
-        return [warn("Autonomy", note, "change it in Settings, or edit sentinel.json") for note in notes]
+            return [ok("Autonomy", "sentinel.json and the settings agree"), *lines]
+        return [*(warn("Autonomy", note, "change it in Settings, or edit sentinel.json") for note in notes), *lines]
 
     def hardening(self) -> list[Line]:
         """File modes, links out of the workspace, synced folders, disk encryption and risky settings (hardening.py)."""

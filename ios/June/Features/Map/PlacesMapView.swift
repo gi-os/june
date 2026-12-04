@@ -8,6 +8,9 @@ struct PlacesMapView: UIViewRepresentable {
     /// Bumped to fit every place in view again.
     var fitToken: Int
     @Binding var selectedID: String?
+    /// Told after every fit whether every place is in view, and whether the person asked for the fit ("Show everything").
+    /// A map this size cannot always zoom out far enough for places on two continents.
+    var onFit: (_ allShown: Bool, _ asked: Bool) -> Void = { _, _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -20,6 +23,7 @@ struct PlacesMapView: UIViewRepresentable {
         map.preferredConfiguration = MKStandardMapConfiguration(emphasisStyle: .muted)
         map.register(MKMarkerAnnotationView.self, forAnnotationViewWithReuseIdentifier: Coordinator.pinID)
         map.accessibilityLabel = "Map of places"
+        map.fitted = { [weak coordinator = context.coordinator] allShown in coordinator?.fitted(allShown) }
         return map
     }
 
@@ -29,7 +33,8 @@ struct PlacesMapView: UIViewRepresentable {
         coordinator.sync(places, in: map)
         if coordinator.fitToken != fitToken {
             coordinator.fitToken = fitToken
-            map.fit(PlacesRegion.fit(places), animated: true)
+            coordinator.asked = true
+            map.fit(places, animated: true)
         }
         let current = (map.selectedAnnotations.first as? PlaceAnnotation)?.place.id
         if current != selectedID {
@@ -43,19 +48,46 @@ struct PlacesMapView: UIViewRepresentable {
 
     /// Sets its first region as soon as it has a size, so a map made before layout still opens on the places.
     final class FitMapView: MKMapView {
-        private var pending: MKCoordinateRegion?
+        private var pending: (places: [MapPlace], animated: Bool)?
+        /// Called after every fit, with whether every place is in view.
+        var fitted: @MainActor (Bool) -> Void = { _ in }
 
-        func fit(_ region: MKCoordinateRegion?, animated: Bool) {
-            guard let region else { return }
-            if bounds.width > 0 && bounds.height > 0 { setRegion(region, animated: animated) } else { pending = region }
+        func fit(_ places: [MapPlace], animated: Bool) {
+            guard PlacesRegion.fit(places) != nil else { return }
+            if bounds.width > 0 && bounds.height > 0 { apply(places, animated: animated) } else { pending = (places, animated) }
         }
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            if let region = pending, bounds.width > 0, bounds.height > 0 {
-                pending = nil
-                setRegion(region, animated: false)
+            if let pending, bounds.width > 0, bounds.height > 0 {
+                self.pending = nil
+                apply(pending.places, animated: false)
             }
+        }
+
+        /// Fits the places with room around them, or without it when that is all the map can zoom out to. MapKit limits how
+        /// far out a map of this size goes, so each region is set without animation first, which shows what it allows;
+        /// the animation, when asked for, then runs from where the map was.
+        private func apply(_ places: [MapPlace], animated: Bool) {
+            guard let padded = PlacesRegion.fit(places) else { return }
+            let start = visibleMapRect
+            var target = padded
+            setRegion(padded, animated: false)
+            var allShown = PlacesRegion.outside(visibleMapRect, of: places).isEmpty
+            if !allShown, let tight = PlacesRegion.fit(places, margin: 1.05) {
+                setRegion(tight, animated: false)
+                if PlacesRegion.outside(visibleMapRect, of: places).isEmpty {
+                    target = tight
+                    allShown = true
+                } else {
+                    setRegion(padded, animated: false)
+                }
+            }
+            if animated {
+                setVisibleMapRect(start, animated: false)
+                setRegion(target, animated: true)
+            }
+            fitted(allShown)
         }
     }
 
@@ -73,7 +105,9 @@ struct PlacesMapView: UIViewRepresentable {
         var parent: PlacesMapView
         var pins: [String: PlaceAnnotation] = [:]
         var fitToken = 0
-        private var fitted = false
+        /// The next fit is one the person asked for.
+        var asked = false
+        private var didFit = false
 
         init(_ parent: PlacesMapView) { self.parent = parent }
 
@@ -91,10 +125,17 @@ struct PlacesMapView: UIViewRepresentable {
                 added.append(pin)
             }
             map.addAnnotations(added)
-            if !fitted, !places.isEmpty {
-                fitted = true
-                map.fit(PlacesRegion.fit(places), animated: false)
+            if !didFit, !places.isEmpty {
+                didFit = true
+                map.fit(places, animated: false)
             }
+        }
+
+        /// A fit is done while SwiftUI updates this view, so the answer goes on after it.
+        func fitted(_ allShown: Bool) {
+            let asked = self.asked
+            self.asked = false
+            Task { @MainActor in parent.onFit(allShown, asked) }
         }
 
         func mapView(_ map: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
