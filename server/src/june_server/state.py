@@ -2245,13 +2245,13 @@ class State:
                             return await approver(*asked, **more)
 
                 return await self._browse(name, args, backend, patient, read_before, hold)
+        except PageProblem as problem:
+            return problem.words, None, None, None  # said in plain words: a blocked address, no answer, a download
         except TimeoutError:
             # A page that never lets go (a busy loop): start the browser fresh rather than hang.
             log.warning("A browser step took too long; restarting the browser")
             await self.browser.close()
             return "That page stopped responding, so the browser was restarted. Open the page again if you need it.", None, None, None
-        except PageProblem as problem:
-            return problem.words, None, None, None  # said in plain words: a blocked address, no answer, a download
         except Exception as problem:
             # Never the error's own words: a page can put text in them, and some quote what was typed.
             log.info("A browser step failed: %s", type(problem).__name__)
