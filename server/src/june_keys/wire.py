@@ -140,9 +140,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return None
         return value if isinstance(value, dict) else None
 
-    def send_json(self, status: int, value: Any) -> None:
+    def send_json(self, status: int, value: Any, headers: dict[str, str] | None = None) -> None:
         body = json.dumps(value, separators=(",", ":")).encode()
         self.send_response(status)
+        for name, header in (headers or {}).items():
+            self.send_header(name, header)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))
         self.send_header("cache-control", "no-store")

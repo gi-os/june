@@ -117,7 +117,7 @@ final class PushActivityUITests: XCTestCase {
         XCTAssertFalse(late.exists)
         XCTAssertFalse(more.exists, "Show more should be gone after the last page")
 
-        app.buttons["Done"].tap()
+        app.navigationBars["What June Did"].buttons["Done"].tap()  // not app.buttons["Done"]: a Today reminder card has a Done too
         XCTAssertFalse(app.navigationBars["What June Did"].waitForExistence(timeout: 2))
     }
 
@@ -203,7 +203,7 @@ final class PushActivityUITests: XCTestCase {
 
         app.open(URL(string: "june://activity")!)
         XCTAssertTrue(app.navigationBars["What June Did"].waitForExistence(timeout: 10))
-        app.buttons["Done"].tap()
+        app.navigationBars["What June Did"].buttons["Done"].tap()  // not app.buttons["Done"]: a Today reminder card has a Done too
 
         app.open(URL(string: "june://settings/notifications")!)
         XCTAssertTrue(app.navigationBars["Notifications"].waitForExistence(timeout: 10))

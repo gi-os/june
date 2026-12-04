@@ -4,7 +4,8 @@ import Foundation
 ///
 /// - Screens: `june://today`, `days/<yyyy-mm-dd>`, `chat`, `map/<board>`, `learned`, `desk`
 /// - `june://meetings/<id>`, `june://browser`, `june://reminders`, `june://apps` or `june://apps/<id>`
-/// - `june://activity` (What June Did) and `june://settings/notifications`
+/// - `june://activity` (What June Did), `june://settings/notifications` and `june://settings/autonomy`
+/// - `june://gate` (June's gate; a server with no gate opens Autonomy instead)
 /// - `june://connect/<source id>` (only from a card: it starts that connector's sign-in)
 /// - `june://pair?server=…&code=…` (only from outside the app)
 ///
@@ -25,6 +26,10 @@ enum DeepLink: Equatable {
     case connect(String)
     /// The notification settings (`june://settings/notifications`). Plain `june://settings` is not a link.
     case notificationSettings
+    /// What June does on her own (`june://settings/autonomy`).
+    case autonomySettings
+    /// June's gate (`june://gate`). On a server with no gate it opens Autonomy.
+    case gate
 
     /// Where a link came from. A pairing link from a card is dropped: only someone outside the app can hand one over,
     /// and then the person still has to confirm it.
@@ -62,7 +67,15 @@ enum DeepLink: Equatable {
             return !hasQuery && parts.isEmpty && comps.fragment == nil ? .activity : nil
         }
         if host == "settings" {
-            return !hasQuery && comps.fragment == nil && parts == ["notifications"] ? .notificationSettings : nil
+            guard !hasQuery, comps.fragment == nil else { return nil }
+            switch parts {
+            case ["notifications"]: return .notificationSettings
+            case ["autonomy"]: return .autonomySettings
+            default: return nil
+            }
+        }
+        if host == "gate" {
+            return !hasQuery && parts.isEmpty && comps.fragment == nil ? .gate : nil
         }
         // Everything else takes no query and at most one path part.
         guard !hasQuery, parts.count <= 1, comps.fragment == nil else { return nil }
