@@ -28,7 +28,7 @@ from fake_anthropic import fake_claude  # noqa: F401 (fixture)
 from june_server import checks, control, doctor, home, tomlwrite, wizard
 from june_server.checks import Tools, Verdict
 from june_server.config import CheckinSettings, WorkerSettings, claude_key, load_settings
-from june_server.pair_page import CANT_APPROVE
+from june_server.pair_page import PLAIN_HTTP_NOTE
 from test_chat import send
 from test_claude import sent_key
 from test_real_server import frozen, start  # noqa: F401 (fixture)
@@ -331,7 +331,7 @@ def test_first_run_with_claude_ends_with_a_paired_phone(setup, running_june, cla
     assert kind == "install" and "--config" in job.program and str(setup.config) in job.program
     assert job.folder == setup.root
     assert "June is running." in script.out
-    assert f"june://pair?server=http%3A%2F%2F{PHONE}%3A{running_june.port}&code={PAIR_CODE}" in script.out
+    assert "june://" not in script.out and f"Code: {PAIR_CODE}" in script.out  # home network: no link, the server would refuse it
     assert "Paired: Test phone." in script.out
     assert not (setup.root / "SOUL.md").exists()  # setup downloads nothing: the installer put the release's copy there, or nobody did
 
@@ -656,22 +656,28 @@ def test_tailscale_sets_the_public_address_and_turns_on_serve(setup, running_jun
     assert ["/usr/bin/tailscale", "serve", "--bg", str(running_june.port)] in calls
     assert "https://studio.example-tailnet.test answers." in script.out
     assert "https://studio.example-tailnet.test/pair#code=" + PAIR_CODE in script.out
-    assert CANT_APPROVE not in script.out  # over https the phone can approve, so setup does not say it can't
+    assert PLAIN_HTTP_NOTE not in script.out  # over https a phone can pair and approve, so setup does not say it can't
 
 
-def test_the_home_network_choice_says_the_phone_can_read_but_not_approve(setup, running_june, claude):
-    """The home network is the default, and over plain http the server refuses approvals (routes/proposals.py)."""
+def test_the_home_network_choice_says_a_phone_cannot_pair_or_approve(setup, running_june, claude):
+    """The home network is the default, and over plain http the server refuses a pairing and an approval."""
     script, service = Script(FIRST_RUN, [KEY]), FakeService()
     setup.pair_when_asked(script)
     assert run_wizard(setup, script, service) == 0
 
     out = script.out
-    assert "Home network only. Nothing to install. Your phone can read June but can't approve." in out  # the menu
-    assert "Tailscale. Works anywhere, and your phone can approve." in out
+    assert "Home network only. Nothing to install. Your phone can't pair or approve, and only this machine can use June." in out  # the menu
+    assert (
+        "On plain http anyone on the same Wi-Fi can read what the phone and June say to each other, the phone's token included. "
+        "Use it only on a Wi-Fi you trust."
+    ) in out  # and what it costs, where the choice is made
+    assert "Tailscale. Works anywhere, and your phone can pair and approve." in out
     assert "Works on your Wi-Fi at home" not in out  # the old line, which said it just works
-    assert out.count(CANT_APPROVE) == 2  # when the choice is made, and again once the phone has paired
-    assert "To change that, run june setup again and pick Tailscale." in out
-    assert out.index("Paired: Test phone.") < out.rindex(CANT_APPROVE)
+    assert out.count(PLAIN_HTTP_NOTE) == 2  # when the choice is made, and again where pairing would show a link
+    assert "To use a phone, run june setup again and pick Tailscale." in out
+    assert "To pair a phone, run june setup and pick Tailscale. Here is the code for a client on this machine:" in out
+    assert out.index(PLAIN_HTTP_NOTE) < out.index(f"Code: {PAIR_CODE}")
+    assert "june://" not in out and "pair#code=" not in out  # no link or QR code for a phone
 
 
 def test_the_tailscale_mac_app_is_found_when_the_command_is_not_on_path(setup, running_june, claude, tmp_path, monkeypatch):
@@ -704,7 +710,7 @@ def test_tailscale_not_installed_falls_back_to_the_home_network(setup, running_j
     assert "Tailscale is not installed on this machine." in script.out
     server = setup.toml()["server"]
     assert server["host"] == "0.0.0.0" and "public_url" not in server
-    assert CANT_APPROVE in script.out  # the fallback is the home network, so it says what that means
+    assert PLAIN_HTTP_NOTE in script.out  # the fallback is the home network, so it says what that means
 
 
 def test_tailscale_address_pasted_by_hand(setup, running_june, claude, monkeypatch):
@@ -919,7 +925,7 @@ def test_a_new_pairing_code_is_shown_again(setup, running_june, claude, monkeypa
 
     script.on_sleep = change
     run_wizard(setup, script, FakeService())
-    assert "code=111111" in script.out and "code=222222" in script.out
+    assert "Code: 111111" in script.out and "Code: 222222" in script.out  # the home network shows the code alone: no link a phone could use
     assert "The pairing code changed. Use this one:" in script.out
 
 
@@ -1386,17 +1392,17 @@ def test_a_missing_personality_file_is_fixed_by_the_installer_not_by_setup(setup
     assert "Fix: june setup" not in script.out
 
 
-def test_the_doctor_says_a_phone_on_plain_http_can_read_but_not_approve(setup, serve, claude):
+def test_the_doctor_says_a_phone_on_plain_http_cannot_pair_or_approve(setup, serve, claude):
     fake = serve(june_server)
     good_install(setup, fake, claude, host="0.0.0.0")  # the home network: no https address, and June listens on the network
     script = Script()
     assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 0  # worth a look, not a failure
-    assert "??  Approving" in script.out and CANT_APPROVE in script.out
+    assert "??  Phone" in script.out and PLAIN_HTTP_NOTE in script.out
     assert "Fix: run june setup and pick Tailscale" in script.out
 
 
 def test_the_doctor_says_nothing_when_a_phone_can_approve(setup, serve, claude, monkeypatch):
-    """Over https, over a Tailscale address, or from this machine, the server takes an approval."""
+    """Over https, over a Tailscale address, or from this machine, the server takes a pairing and an approval."""
     fake = serve(june_server)
     monkeypatch.setattr(doctor, "healthy", lambda address, timeout=3.0: True)
     for server in (
@@ -1408,7 +1414,7 @@ def test_the_doctor_says_nothing_when_a_phone_can_approve(setup, serve, claude, 
         good_install(setup, fake, claude, **server)
         script = Script()
         run_doctor(setup, script, FakeService(installed=True, running=True))
-        assert "Approving" not in script.out, server
+        assert PLAIN_HTTP_NOTE not in script.out, server
 
 
 def test_the_doctor_in_a_container_says_it_too_unless_there_is_an_https_address(setup, serve, claude, monkeypatch):
@@ -1418,11 +1424,11 @@ def test_the_doctor_in_a_container_says_it_too_unless_there_is_an_https_address(
     good_install(setup, fake, claude)
     script = Script()
     run_doctor(setup, script, None, container=True)
-    assert CANT_APPROVE in script.out
+    assert PLAIN_HTTP_NOTE in script.out
     good_install(setup, fake, claude, public_url="https://june.example.test")
     script = Script()
     run_doctor(setup, script, None, container=True)
-    assert "Approving" not in script.out
+    assert PLAIN_HTTP_NOTE not in script.out
 
 
 def test_chromium_is_looked_for_where_playwright_puts_it(tmp_path, monkeypatch):
@@ -1473,14 +1479,14 @@ def test_start_stop_restart_status_uninstall(setup, running_june, capsys):
     assert control.run("stop", base, tools) == 1 and "Run june setup." in script.out  # no longer installed
 
 
-def test_pair_shows_the_link_for_a_running_june(setup, running_june):
+def test_pair_opens_a_window_for_a_running_june(setup, running_june):
     from june_server import control
 
     script = Script()
     setup.pair_when_asked(script, name="Alex's phone")
     assert control.run("pair", ["--config", str(setup.config)], script.tools(FakeService())) == 0
     assert "Paired: Alex's phone." in script.out
-    assert CANT_APPROVE in script.out  # running_june listens on the home network over plain http
+    assert PLAIN_HTTP_NOTE in script.out and "june://" not in script.out  # running_june is the home network over plain http
 
 
 def test_install_browser_without_playwright_says_so(monkeypatch):
@@ -1710,7 +1716,7 @@ def test_pairing_on_a_machine_that_listens_only_on_itself_shows_the_code_alone(s
     assert control.run("pair", ["--config", str(setup.config)], script.tools()) == 0
     assert f"Code: {PAIR_CODE}" in script.out and "no link for a phone" in script.out
     assert "june://" not in script.out and "Paired: Test phone." in script.out
-    assert CANT_APPROVE not in script.out  # a client on this machine can approve
+    assert PLAIN_HTTP_NOTE not in script.out  # a client on this machine can pair and approve
 
 
 def test_pairing_without_any_settings_uses_the_default_folder(tmp_path, monkeypatch):

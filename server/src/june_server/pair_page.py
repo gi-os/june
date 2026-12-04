@@ -27,8 +27,9 @@ from fastapi.responses import HTMLResponse
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 WILDCARD = {"", "0.0.0.0", "::"}
 
-# What `june setup` and `june doctor` say when a phone can only reach June over plain http.
-CANT_APPROVE = "Your phone can read June here but can't approve. Use Tailscale or https."
+# What `june setup` and `june doctor` say when a phone can only reach June over plain http: the server refuses a
+# pairing and an approval that come that way (routes/pairing.py and routes/proposals.py).
+PLAIN_HTTP_NOTE = "Your phone can't pair or approve here, only this machine can use June. Use Tailscale or https."
 
 
 def private_address(name: str) -> bool:
@@ -45,8 +46,8 @@ def private_address(name: str) -> bool:
 def plain_http_only(public_url: str, host: str, container: bool = False) -> bool:
     """Whether a phone reaches June only over plain http, from a network that is not Tailscale.
 
-    It can read June there, and the server refuses its approvals: an approval must come over https, from this
-    machine or over Tailscale (``came_privately`` in routes/proposals.py).
+    The server refuses a pairing and an approval that come that way: they must come over https, from this machine or
+    over Tailscale (``came_privately`` in routes/proposals.py). A phone paired before can still read.
 
     The phone uses ``public_url`` when there is one, else the home network at ``host``. In a container the
     config's host says nothing, because compose publishes the port."""

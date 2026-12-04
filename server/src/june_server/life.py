@@ -17,8 +17,10 @@ import hashlib
 import json
 import logging
 import math
+import unicodedata
 from collections import Counter
 
+from .memory.personal import RULE, left_out, stays_personal
 from . import clock
 from .activity import RECAP_AT
 from .importer import PLACED
@@ -46,8 +48,16 @@ CARD_LIMIT = 8
 SOON = dt.timedelta(hours=3)
 BIRTHDAYS_AHEAD = 7
 MOST_REMINDER_CARDS = 3
+HELD_TRANSCRIBE, HELD_DELETE = "act_transcribe", "act_delete_recording"  # the two `server` actions on a held recording
 RESTART_SEEN = "act_restart_seen"  # "Got it" on a card about a step a restart cut off (a `server` action)
 REMINDER_DONE = "act_reminder_done"  # the "Done" action on a reminder card (a `server` action)
+
+
+def _plain(name: object) -> str:
+    """A device's name as the owner reads it in a card's words: it is the name the device gave when it paired, so only
+    letters, digits, spaces, hyphens, dots and underscores stay, cut short."""
+    kept = "".join(char for char in str(name or "") if unicodedata.category(char)[0] in "LN" or char in " -._")
+    return " ".join(kept.split())[:40].strip()
 
 
 def _id(*parts: str) -> str:
@@ -160,6 +170,7 @@ class Life:
         live = list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
         cards += [c for c in live if not (c.stream and c.stream.kept)]
         cards += self._waiting_cards()
+        cards += self._held_recording_cards()
         cards += self._restart_cards()
         cards += self.state.connectors.cards()  # an app or service June suggests connecting
         cards += self._recap_cards(now)
@@ -206,6 +217,20 @@ class Life:
                 if (card := self.state.stream.decorate(card, "follow_up", [said])) is not None:
                     owed_cards.append(card)
         return cards + self.state.stream.admit(owed_cards)  # follow-ups come at the stream's pace
+
+    def _held_recording_cards(self) -> list[Card]:
+        """A recording a removed device sent in full waits here until the owner says what to do with it."""
+        return [
+            self._card(
+                f"held:{meeting_id}", kind="other", tag="Held", pebble="ochre",
+                title=f"A recording from '{_plain(name) or 'a device'}', which you removed, wasn't transcribed",
+                actions=[
+                    Action(id=HELD_TRANSCRIBE, label="Transcribe", kind="server", target=meeting_id),
+                    Action(id=HELD_DELETE, label="Delete", kind="server", target=meeting_id),
+                ],
+            )
+            for meeting_id, name in self.state.meetings.held()
+        ]
 
     def _restart_cards(self) -> list[Card]:
         """An approved step a restart cut off stays on Today until it is closed: it may or may not have happened."""
@@ -466,8 +491,12 @@ class Life:
         # A cloud model is told only of facts noted while Claude answered: one from a chat at home may hold anything.
         claude_chats = self.state.cloud_chat_sources() if withheld else None
         for page in self.state.mine.store.pages():
+            if "personal" in withheld and stays_personal(page.title, *page.aliases):
+                continue  # a page named in words that stay personal stays home whole, its name with it (#457)
             for fact in page.facts:
                 if fact.date == day and fact.source is not None and fact.source.kind == "chat":
+                    if "personal" in withheld and stays_personal(fact.text):
+                        continue  # what stays personal never goes to a cloud model (#457)
                     if claude_chats is None or fact.source.id in claude_chats:
                         entries.append(DayEntry(time=self._noted_at(fact), text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
         return sorted(entries, key=lambda entry: entry.time)
@@ -662,7 +691,7 @@ class Life:
                 "content": (
                     f"Write your line for the day page of {clock.weekday(day)}, {day:%B} {day.day}. "
                     "It's written, not texted: normal case, one sentence under 14 words, no list, no emoji, "
-                    "no names of the days or dates. They read it, so call them \"you\". Use only these entries:\n" + listing
+                    "no names of the days or dates. They read it, so call them \"you\". " + RULE + " Use only these entries:\n" + listing
                 ),
             },
         ]
@@ -671,6 +700,9 @@ class Life:
         except Exception:  # the model is optional here: the plain line stays
             return None
         note = " ".join((answer.get("content") or "").split()).strip('"')
+        if note and stays_personal(note):
+            left_out()  # the day page gets no line rather than this one
+            note = None
         if not note or len(note) > 140 or check(note):
             note = None  # not kept, and not asked for again until the day changes
         path = self._note_path(day)

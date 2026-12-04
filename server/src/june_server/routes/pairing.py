@@ -8,6 +8,7 @@ from ..deps import OUT, bearer_token, get_settings
 from ..errors import ApiError
 from ..models import PairBody, PairResult, Status
 from ..web import access as web
+from .proposals import came_privately
 
 open_router = APIRouter(tags=["Pairing and status"])
 router = APIRouter(tags=["Pairing and status"])
@@ -17,7 +18,13 @@ router = APIRouter(tags=["Pairing and status"])
 def pair(body: PairBody, request: Request, response: Response) -> PairResult:
     """Trade the pairing code for a token. With ``keys``, the device signs its approvals; a new ``app`` device that
     signs waits for one you already use to let it in, unless none signs yet (then the code is the proof).
-    A browser (``client: web``) gets a session cookie instead of a token, and makes its passkey next."""
+    A browser (``client: web``) gets a session cookie instead of a token, and makes its passkey next.
+
+    The code is the only proof, so it must not cross a network anyone could read: the request has to come over
+    https, from this machine or over Tailscale, as an approval does (contract, Basics). That is checked first, before
+    the code, so a refused request spends no guess and says nothing about whether the code was right."""
+    if not came_privately(request):
+        raise ApiError(403, "forbidden", "Pairing needs Tailscale, https or this machine")
     if body.client == "web":
         return _pair_browser(body, request, response)
     keys = signing.keys_from(body.keys)
@@ -64,7 +71,7 @@ def unpair(request: Request) -> Response:
         return done
     device = web.web_device(request)
     if device is not None:
-        request.app.state.devices.revoke_id(device["id"])
+        request.app.state.devices.revoke_id(device["id"], by=device.get("device_name") or "itself", actor=device["id"])
         request.app.state.web_sessions.end_device(device["id"])
     web.clear_cookie(done)
     return done

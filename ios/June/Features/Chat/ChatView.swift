@@ -471,6 +471,17 @@ private struct MessageView: View {
                         .accessibilityHint("Cancels this message before June starts on it")
                         .accessibilityIdentifier("takeBack")
                 }
+                if let why = store.answerFailures[message.id] {
+                    if !message.text.isEmpty { Text(message.text).serif(19, relativeTo: .body).foregroundStyle(Color.ink) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("Could not answer.", systemImage: "exclamationmark.circle").font(.caption.weight(.semibold))
+                        if !why.isEmpty { Text(verbatim: why).font(.caption) }
+                    }
+                    .foregroundStyle(Color(hex: 0x8A3F24))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("June could not answer. \(why)")
+                    .accessibilityIdentifier("couldNotAnswer")
+                } else {
                 Text(message.text.isEmpty ? (queuedPosition.map(QueueText.line(position:)) ?? "…") : message.text)
                     .serif(19, relativeTo: .body)
                     .foregroundStyle(message.text.isEmpty && queuedPosition != nil ? Color.ink3 : Color.ink)
@@ -489,6 +500,7 @@ private struct MessageView: View {
                     .font(.caption)
                     .foregroundStyle(Color(hex: 0x8A3F24))
                     .accessibilityIdentifier("cutOffNote")
+                }
                 }
                 imageGrid(alignment: .leading)
                 MessageExtras(message: message)
