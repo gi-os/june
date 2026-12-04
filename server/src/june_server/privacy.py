@@ -175,7 +175,7 @@ class PrivacyStore:
         self.meetings_card = "due"
         new = self.settings.model_copy(deep=True)
         if "meetings" not in new.never_send:
-            new.never_send = [*new.never_send, "meetings"]  # the saved list as it was, and meetings after it
+            new.never_send = self._ordered([*new.never_send, "meetings"])  # in the fixed order, as every start reads it
             self.added_by_update = self.added_by_update | {"meetings"}
         try:
             self._commit(new)
