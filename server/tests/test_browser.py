@@ -66,6 +66,9 @@ class FakeBackend(Backend):
         self.card_field = False  # the page has a card number field
         self.sign_out = False  # the page has a control that signs out: somebody is signed in
         self.login_outcome = "signed_in"
+        # What the page shows of a person check (person_check.find). A list is seen one at a time, the last one for good.
+        self.signals: dict | list = {}
+        self.focused: str | None = None  # the kind of field with the focus: "password", "card" or None
 
     async def start(self, on_frame, on_page) -> None:
         self.on_frame, self.on_page = on_frame, on_page
@@ -159,7 +162,17 @@ class FakeBackend(Backend):
     async def press(self, key: str) -> None:
         self.inputs.append(("key", key))
 
-    async def fill_card(self, card: dict, origin: str) -> str:
+    async def focused_field(self) -> str | None:
+        return self.focused
+
+    async def probe(self) -> dict:
+        if isinstance(self.signals, list):
+            return dict(self.signals.pop(0) if len(self.signals) > 1 else self.signals[0])
+        return dict(self.signals)
+
+    async def fill_card(self, card: dict, origin: str, may=None) -> str:
+        if may is not None and not may():
+            return "checking"
         if self.fill_error:
             raise RuntimeError(self.fill_error.format(number=card["number"]))
         if origin_of(self.url) != origin:
@@ -168,7 +181,9 @@ class FakeBackend(Backend):
             self.cards_filled.append((dict(card), origin))
         return self.card_outcome
 
-    async def fill_login(self, username: str, password: str, approved_url: str) -> str:
+    async def fill_login(self, username: str, password: str, approved_url: str, may=None) -> str:
+        if may is not None and not may():
+            return "checking"
         if self.fill_error:
             raise RuntimeError(self.fill_error.format(password=password))  # an error that quotes its input
         if self.moves_to:
@@ -257,7 +272,9 @@ def test_june_opens_a_page_and_reads_it_with_refs(browsing):
     assert "Address: https://shop.example/basket" in result and "Two lamps in your basket." in result
     assert "- e2 button 'Place order' (sends a form)" in result and "- e1 button 'Help'\n" in result
     assert line.summary == "opened shop.example" and proposal is None
-    until(lambda: client.get("/v1/browser").json() == {"state": "working", "url": "https://shop.example/basket", "title": "Shop"})
+    until(lambda: client.get("/v1/browser").json() == {
+        "state": "working", "url": "https://shop.example/basket", "title": "Shop", "site": "shop.example", "host": "shop.example",
+    })  # fmt: skip
 
 
 def test_after_reading_a_page_june_saves_no_skill_and_writes_no_file(browsing):
@@ -719,8 +736,9 @@ def test_asking_for_help_puts_a_card_on_today_until_you_take_over(browsing):
     client, june, fake = browsing
     result, line, _, _ = tool(client, june, "browser_ask_for_help", note="Enter the code they texted you")
     assert line.summary == "asked for help in the browser"
-    assert client.get("/v1/browser").json() == {"state": "needs_you", "note": "Enter the code they texted you"}
+    assert client.get("/v1/browser").json() == {"state": "needs_you", "note": "Enter the code they texted you", "help": {"reason": "other"}}
     card = next(c for c in client.get("/v1/today").json()["cards"] if c["id"] == "card_browser")
+    assert card["title"] == "June needs you in the browser"  # a blank page: no site to name
     assert card["body"] == "Enter the code they texted you"
     assert card["actions"] == [{"id": "open_browser", "label": "Open", "kind": "link", "target": "june://browser"}]
     client.portal.call(june.browser.your_input, {"type": "tap", "x": 1, "y": 1})
@@ -1363,8 +1381,8 @@ def test_a_total_that_grew_with_the_card_buys_nothing(paying):
     _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
     real_fill = fake.fill_card
 
-    async def fill_and_add_shipping(card, origin):
-        outcome = await real_fill(card, origin)
+    async def fill_and_add_shipping(card, origin, may=None):
+        outcome = await real_fill(card, origin, may=may)
         fake.total = "49.50"
         return outcome
 

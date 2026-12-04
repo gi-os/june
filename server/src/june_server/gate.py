@@ -356,16 +356,19 @@ def issue_card(cards, proposal_id: str, amount: str, currency: str, merchant: st
     return Hand("make a one-time card", lambda: cards.issue(proposal_id, amount, currency, merchant, origin), lambda made: f"card ending {made[0].last4}")
 
 
-def fill_one_time_card(backend, vault, stand_in: str, origin: str) -> Hand:
+def fill_one_time_card(backend, vault, stand_in: str, origin: str, may=None) -> Hand:
     """A one-time card into the checkout: the vault gives the number for the stand-in once, only on the origin the
-    owner approved, at the moment it is typed in. It goes nowhere else (never the log), and is dropped after."""
+    owner approved, at the moment it is typed in. It goes nowhere else (never the log), and is dropped after. ``may``
+    says, at the last moment, whether anything may be filled now (not while June waits on a person check)."""
 
     async def go() -> str:
+        if may is not None and not may():
+            return "checking"
         details = vault.redeem(stand_in, origin)
         if details is None:
             return "gone"
         try:
-            return await backend.fill_card(details, origin)
+            return await backend.fill_card(details, origin, may=may)
         finally:
             details.clear()
 
@@ -386,14 +389,16 @@ def open_card_and_press(cards, card_id: str, backend, pin: str, opened: Callable
     return Hand("press the order button", go, lambda done: "ok" if done else "page changed")
 
 
-def fill_login(backend, username: str, password: str, approved_url: str) -> Hand:
-    """The password goes from the password manager into the page, and nowhere else (never the log)."""
-    return Hand("sign in", lambda: backend.fill_login(username, password, approved_url), str)
+def fill_login(backend, username: str, password: str, approved_url: str, may=None) -> Hand:
+    """The password goes from the password manager into the page, and nowhere else (never the log). ``may`` is asked
+    right before it goes in (not while June waits on a person check)."""
+    return Hand("sign in", lambda: backend.fill_login(username, password, approved_url, may=may), str)
 
 
-def fill_card(backend, card: dict, origin: str) -> Hand:
-    """The card goes from the password manager into the checkout, and nowhere else (never the log)."""
-    return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
+def fill_card(backend, card: dict, origin: str, may=None) -> Hand:
+    """The card goes from the password manager into the checkout, and nowhere else (never the log). ``may`` is asked
+    right before each field is filled."""
+    return Hand("fill the card", lambda: backend.fill_card(card, origin, may=may), str)
 
 
 def draft_to_mail(writer, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace=None, reply: str | None = None) -> Hand:
