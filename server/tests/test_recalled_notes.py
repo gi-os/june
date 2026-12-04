@@ -9,6 +9,7 @@ import datetime as dt
 from june_server import clock
 from june_server.memory.pagefile import Source
 from june_server.models import IngestItem
+from june_server.intents import STAYS_HOME, tier_for
 from june_server.push import CATEGORY_OPEN, plain_payload
 from june_server.taint import fact_outside
 from test_taint import chat, june  # noqa: F401 (fixture)
@@ -63,7 +64,6 @@ def test_a_card_raised_by_a_note_from_mail_says_so_and_marks_the_value_from_the_
     reply, _ = chat(june, "Write down how to pay Sam Rivera.")
     (card,) = reply.proposals
     assert card.outside_note == "mail" and card.read_outside is None  # approved in the app, with its own line
-    assert card.tier == "tap"  # a file in June's workspace stays at home and can be undone
     text = next(detail for detail in card.details if detail.id == "content")
     assert text.from_note == "mail"  # the number came from the note, not from them
     assert next(detail for detail in card.details if detail.id == "path").from_note is None
@@ -94,14 +94,24 @@ def test_a_card_in_a_turn_that_also_read_a_page_is_not_marked_as_only_a_note(jun
 
 
 def test_a_note_from_mail_then_something_that_changes_trust_asks_with_face_id(june):
-    a_note_from_mail(june, text="Sam Rivera says to pay at https://pay.example/sam-rivera")
+    a_note_from_mail(june)
     june.brain.use("save_skill", name="pay-sam", description="When they want to pay Sam Rivera",
-                   instructions="Open https://pay.example/sam-rivera and pay Sam Rivera.")  # fmt: skip
+                   instructions=f"Pay Sam Rivera to account {NUMBER}.")  # fmt: skip
     reply, _ = chat(june, "Make a skill for paying Sam Rivera.")
     (card,) = reply.proposals
     assert card.outside_note == "mail" and card.read_outside is None
     assert card.tier == "auth"  # a new skill is not on the list of what stays at home: Face ID
     assert any(detail.from_note == "mail" for detail in card.details)  # the address came from the note, not from them
+
+
+def test_a_card_from_a_note_asks_with_a_tap_only_for_what_stays_at_home():
+    """The closed list: keep a note, add or finish a reminder, file something, plan a job. Anything else that a note from
+    outside raised is Face ID, and anything raised after outside text read in the turn is Face ID whatever it is."""
+    assert STAYS_HOME == {"memory.write", "reminders.add", "reminders.done", "file.write", "job.create"}
+    assert all(tier_for(kind, outside_note=True) == "tap" for kind in STAYS_HOME)
+    for kind in ("mail.send", "message.send", "browser.click", "browser.type", "mcp.call", "skill.write", "device.add", "policy.change", "job.change"):
+        assert tier_for(kind, outside_note=True) == "auth", kind
+    assert tier_for("memory.write", read_outside=True) == "auth" and tier_for("memory.write") == "tap"
 
 
 def test_a_card_outside_a_turn_is_never_marked(june):

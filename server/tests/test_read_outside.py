@@ -84,7 +84,9 @@ def test_a_command_card_after_notes_from_outside_says_so(make, fake_model):
     fake_model.replies += [call("search_memory", query="Sam Ortiz"), call("run_command", command="touch boxes.txt", why="As Sam asked"), "asked"]
     made = proposal_of(send(client, text="what did Sam want", agent="local"))
     seen = ok(client.get(f"/v1/proposals/{made['id']}"), contract.PROPOSAL)
-    assert seen["read_outside"] is True and seen["tier"] == "auth"
+    # A note that came up by itself (a lookup in June's notes) says so with outside_note, its own gentler mark (#534); the
+    # command is auth on its own, and a card for it is approved in the app either way.
+    assert "read_outside" not in seen and seen["outside_note"] == "mail" and seen["tier"] == "auth"
 
 
 # --- a Desk task: one turn, marked from its first outside read to its end ------------------------------------------------
