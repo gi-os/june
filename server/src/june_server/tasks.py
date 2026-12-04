@@ -192,7 +192,7 @@ class TaskStore:
             run.steers = run._waiting_steers()
             if run.task.status not in TERMINAL:
                 # Whatever it was doing stopped with the server; say so rather than hang.
-                run.emit("message", _message(run, "this stopped when june restarted. start it again if you still need it", []))
+                run.emit("message", _message(run, "This stopped when June restarted. Start it again if you still need it.", []))
                 run.emit("status", {"status": "failed"})
                 self.ended_by_restart.append(run.task.id)
 
