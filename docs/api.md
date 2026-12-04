@@ -5,13 +5,13 @@
 ## Basics
 
 - Base URL: `http://<home-server>:8787/v1`, reached over Tailscale. Behind `tailscale serve` it is `https://<home-server>.<tailnet>.ts.net/v1`, with a path in front if June is served under one.
-- Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain. A token says which device is asking, not that you agreed: since 0.10 an approval also carries a signature from the phone's own key (see Signed approvals), and each token has a scope (see Devices). A browser (the web client, new in 0.11) holds no token: it has a session cookie and approves with a passkey (see Web client).
+- Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain. A token says which device is asking, not that you agreed: since 0.10 an approval also carries a signature from the phone's own key (see Signed approvals), and each token has a scope (see Devices). A device that pairs while a device that signs is already paired waits: its token does nothing until you approve it on a phone that signs (see Waiting for approval, new in the next contract version). A browser (the web client, new in 0.11) holds no token: it has a session cookie and approves with a passkey (see Web client).
 - JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items, `app_` apps, `con_` connectors, `atv_` activity items, `ptk_` phone tasks, `dev_` devices, `grt_` grants, `ntf_` notifications, `job_` jobs June runs on a schedule, and since 0.11 `thr_` side threads, `stn_` steer notes, `nte_` notes from apps, `lnk_` links from an app's notes, `upl_` recording uploads.
 - Binary values (keys, signatures, nonces) are base64url without padding (RFC 4648 section 5). SHA-256 digests are 64 lowercase hex characters.
 - Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too. Dates (a day, no time) are `YYYY-MM-DD`. Every field below named `at`, `when`, `eta`, `*_at` or `starts_at`/`ends_at` is a time; `date` is a date.
 - Optional fields (marked `?`) are left out when empty, never sent as `null`. The exceptions are `rating` in `POST /feedback`, where `null` clears a rating, and the money caps in `PATCH /settings/autonomy`, where `null` clears a cap.
 - Status codes: `200` for any response with a body (including `POST /tasks`), `202` where this document says so (recording upload), `204` where this document says so.
-- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `forbidden` 403 (approving or pairing over plain `http`, below), `wrong_scope` 403 (the token's scope doesn't cover the route, see Devices), `signature_required` 403 and `bad_signature` 403 (see Signed approvals), `over_limit` 403 (a spending cap, see Autonomy), `conflict` 409, `expired` 409 (a proposal past its `expires_at`), `paused` 409 (June is paused, see The gate), `switched_off` 409 (a switch you control is off, such as sending mail; new in 0.11), `invalid_request` 422, `unavailable` 503 (a machine June needs, such as the model server on the GPU box, doesn't answer; also sent as a chat stream `error` event).
+- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `forbidden` 403 (approving or pairing over plain `http`, below), `wrong_scope` 403 (the token's scope doesn't cover the route, see Devices), `waiting` 403 (the device hasn't been approved yet, see Waiting for approval; new in the next contract version), `signature_required` 403 and `bad_signature` 403 (see Signed approvals), `over_limit` 403 (a spending cap, see Autonomy), `conflict` 409, `expired` 409 (a proposal past its `expires_at`), `paused` 409 (June is paused, see The gate), `switched_off` 409 (a switch you control is off, such as sending mail; new in 0.11), `invalid_request` 422, `unavailable` 503 (a machine June needs, such as the model server on the GPU box, doesn't answer; also sent as a chat stream `error` event).
 - Plain `http` is fine on the home network and over Tailscale, except for approving and pairing. Those need Tailscale, `https` or this machine (since 0.10; before, only approving a `cost` did), and so does sending an app's key (since 0.11, see App packages). Otherwise the server answers `403 forbidden`. On a home network without Tailscale, serve `https` and pin its certificate with the pairing link. The web client needs `https` with a certificate the browser trusts (see Web client).
 - Streams use Server-Sent Events (`text/event-stream`). Each event has an `event:` name and a one-line JSON `data:` line. Lines starting with `:` are keep-alive comments (about every 15 s) and are ignored.
 
@@ -43,7 +43,8 @@ What an action's `target` means, by `kind`:
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| POST | `/pair` | `{ "code": "123456", "device_name": "iPhone", "scope": "app|mcp|read"?, "keys": DeviceKeys?, "client": "ios|web"? }` (code shown by the server; no auth) | `{ "token": "…", "device_id": "dev_…", "scope": "app", "can_approve": true, "proposal_id": "prop_…"? }` |
+| POST | `/pair` | `{ "code": "123456", "device_name": "iPhone", "scope": "app|mcp|read"?, "keys": DeviceKeys?, "client": "ios|web"? }` (code shown by the server; no auth) | `{ "token": "…", "device_id": "dev_…", "scope": "app", "can_approve": true, "proposal_id": "prop_…"?, "waiting": true? }` |
+| GET | `/pair` | (auth: the calling token) | `PairStatus`: this device's own state, also while it waits (see Waiting for approval; new in the next contract version) |
 | DELETE | `/pair` | (auth: the token to revoke) | `204`. The token stops working at once. The app calls this from "Forget this phone" before deleting its own copy |
 | GET | `/status` | | `{ "version", "contract": "0.12"?, "brain": { "where": "local|cloud", "model" }, "machines": [Machine], "models": [Model] }` (both types in The box) |
 
@@ -65,8 +66,37 @@ DeviceKeys { "tap": "<public key>", "auth": "<public key>" }
 - The private halves never leave the Secure Enclave and aren't in backups. A phone restored from a backup pairs again.
 - The server can't see how the app made its keys. It trusts the app you paired. Not in 0.10: an optional App Attest check may come later. It won't be required, since pairing already needs you at the server while it is open (ten minutes), and App Attest depends on Apple's service and on one build's app ID, which gets in the way of people building their own copy.
 - `keys` is optional, so older apps keep pairing. An `app` device without keys, once let in (below), approves unsigned, the 0.9 way, until signed only is on (see Moving to 0.10). A device with keys signs every approval.
-- **New approvers.** If a device that signs is already paired, a new `app` device can't approve until one of them lets it, whether or not it sends keys: `POST /pair` answers `can_approve: false` and a `proposal_id`, a `device.add` proposal (tier `auth`) on the devices that sign. Approving it lets the new device approve. Denying it unpairs the new device. With no device that signs yet (the first phone, or only phones without keys), the pairing code is the proof, as before, and the new device can approve at once.
+- **New approvers.** If a device that signs is already paired, a new device waits until one of them lets it in, whether or not it sends keys (see Waiting for approval; before the next contract version only a new `app` device was held back from approving). `POST /pair` answers `can_approve: false`, `waiting: true` and a `proposal_id`: a `device.add` proposal (tier `auth`) on the devices that sign. Approving it lets the new device in. Denying it unpairs the new device. With no device that signs yet (the first phone, or only phones without keys), the pairing code is the proof, as before, and the new device can approve at once.
 - `scope` is `app` unless the body says otherwise. Only `app` devices approve. See Devices for what each scope can do.
+
+### Waiting for approval (new in the next contract version)
+
+A device that pairs while a device that signs is already paired is *waiting*. Its token is real (a browser's is a real session), but it does nothing until you approve the device on a phone that signs.
+
+- **Who waits.** Every new device, whatever its scope (`app`, `mcp` or `read`) and whether or not it sent keys, once one device that signs has been let in. The first device, on a server where none signs yet, doesn't wait: the code is the proof, as before. A device that was let in and later sends keys (`PUT /devices/keys`, for an app that updates to 0.10) isn't waiting: it keeps what it has and can't approve until its new request is approved, as since 0.10.
+- **The request.** `POST /pair` answers `waiting: true`, `can_approve: false` and a `proposal_id`: a `device.add` proposal (tier `auth`) on the devices that sign, for every scope. Its card and its push say "<name> was paired <when> and is waiting for your OK", and Deny removes the device. A browser's request is made when it registers its passkey (see Web client).
+- **What a waiting token may call.** Only these:
+  - `GET /pair`: its own status, below.
+  - `DELETE /pair`: forget itself.
+  - `PUT /devices/keys`, for a device that has no keys: it sends them, and its request is replaced, as in 0.10.
+  - For a browser, the passkey and sign-in routes under `/web/` (see Web client), so it can make its passkey and with it its request.
+- **Every other route answers `403` with `code` `waiting` and the `message` "Waiting for approval on your other phone."** It is the same for a read, a change, a stream and a socket: nothing is read, started, changed or opened. That includes chat, Today, the wiki, settings, `GET /devices`, `GET /status`, registering a push token and `/mcp`.
+
+```jsonc
+PairStatus { "device_id": "dev_…", "device_name": "iPad", "scope": "app|mcp|read", "waiting": true,
+             "can_approve": false, "proposal_id": "prop_…"?, "waiting_since": "…"?, "expires_at": "…"? }
+```
+
+- `waiting` is `true` until the device is approved. `waiting_since` is when it paired and `expires_at` is when its request runs out (24 hours after it was made); both are left out once `waiting` is `false`. After the approval `GET /pair` answers the same shape with `waiting: false`, `can_approve` as for any device of its scope, and every route works.
+- **Where it ends.**
+  - *Approval*: the `device.add` proposal is approved on a phone that signs. `waiting` becomes `false` and the token works as any token of its scope does.
+  - *Denial*: the device is removed at once.
+  - *No answer*: 24 hours after the request was made, or when June restarts (a restart ends every waiting request), the device is removed. What June Did says "Removed <name>: it wasn't approved within a day" (or that June restarted first), with nothing to undo.
+  - *`DELETE /pair` or `DELETE /devices/{id}`*: removed, as for any device.
+- **After it was removed unapproved.** Its token answers `401 unauthorized` with the `message` "This device wasn't approved. Pair again." The server remembers the last fifty such tokens. A token it has never heard of gets "Missing or unknown device token". An app that was showing the waiting screen shows the `message` and offers to pair again.
+- **The way back.** An owner who lost their only phone that signs uses the server's own terminal. `june devices` lists the devices (a waiting one says so), and `june devices revoke <id>` removes one, the lost phone included. With no device left that signs, the next device pairs as the first one does, with the code as the proof (`june pair` opens a window). A device that was waiting when the last device that signs was removed is not let in by that: its request runs out, or you remove it.
+- **Browsers** wait the same way, with the session cookie where a phone has a token. A browser shows the `message` of the `403`.
+- **Older apps.** An app that doesn't know `waiting` shows the `message` of the error, which says what to do.
 
 ### Pairing link (new in 0.3.2)
 
@@ -1217,17 +1247,17 @@ Every phone, tablet or program that holds a token, and what it may do.
 
 ```jsonc
 Device { "id": "dev_…", "name": "iPhone", "scope": "app|mcp|read", "paired_at", "last_seen_at"?,
-         "signs": true, "can_approve": true, "this_device": true?, "proposal_id": "prop_…"?,
+         "signs": true, "can_approve": true, "waiting": true?, "this_device": true?, "proposal_id": "prop_…"?,
          "via": "pairing|sign_in"?, "returns_to": "https://claude.ai"?, "access": Access?,
          "client": "ios|web"?, "passkey": { "fingerprint": "<hex>", "provider": "Windows Hello"? }? }
 Access { "read": "all|some|none", "kinds": ["person", "project"]?, "write": true }
 ```
 
-- `signs`: the server has its keys (for a web device, its passkey). `can_approve`: it can approve now, as an `app` device that was let in and either signs or, while signed only is off, has no keys (never a web device). `proposal_id`: the `device.add` proposal it is waiting on, if any.
+- `signs`: the server has its keys (for a web device, its passkey). `can_approve`: it can approve now, as an `app` device that was let in and either signs or, while signed only is off, has no keys (never a web device). `proposal_id`: the `device.add` proposal it is waiting on, if any. `waiting` (new in the next contract version) is `true` on a device that hasn't been approved yet, and left out otherwise (see Waiting for approval); its token does nothing, and you remove it with `DELETE /devices/{id}` or deny its request.
 - `this_device` marks the device asking. `last_seen_at` is its last request, within five minutes.
 - `client` and `passkey` are new in 0.11 (see Web client). Left out on an `app` or `read` device, `client` is `ios`. An `mcp` device has none.
 - In `/devices/push` and `/devices/keys`, `push` and `keys` mean the calling device; they aren't ids. Device ids start with `dev_`.
-- Unpairing needs only an `app` token, since it only takes power away, and any `app` device can unpair any other. To unpair the calling device, use `DELETE /pair`. For a lost phone with no other device at hand, the server's command line lists and unpairs devices too.
+- Unpairing needs only an `app` token, since it only takes power away, and any `app` device can unpair any other (not one that is still waiting for approval, whose token can call only `DELETE /pair`: see Waiting for approval). To unpair the calling device, use `DELETE /pair`. For a lost phone with no other device at hand, the server's command line lists and unpairs devices too.
 - New devices and unpairings go in the gate's log. A device not seen for 90 days, or an `mcp` or `read` device not seen for 30, gets a Today card offering to unpair it, with a `link` to `june://devices` and a `server` action Keep that asks again after the same time.
 
 | Scope | May use | Made by |
@@ -1274,7 +1304,7 @@ The `…JSON` types are WebAuthn Level 3's JSON forms (what `PublicKeyCredential
 1. During a pairing window, the browser sends `POST /pair` with `client: web`. The answer has no `token`: it sets the session cookie. `can_approve` is `false` until the device has a passkey. A web device never approves unsigned, even while signed only is off, and never counts in the gate's `unsigned_approvers`.
 2. `POST /web/passkey/options` returns options for `navigator.credentials.create()`: `rp.id` is the host of the base address and `rp.name` is `June`; `user.id` is 16 random bytes this server keeps for you; `challenge` is 32 random bytes, good once and for 5 minutes; `pubKeyCredParams` are ES256 (-7), Ed25519 (-8) and RS256 (-257); `authenticatorSelection` is `{ "residentKey": "required", "userVerification": "required" }`; `attestation` is `none`; and `excludeCredentials` lists the passkeys already registered.
 3. `POST /web/passkey` sends the result. The server checks `type` `webauthn.create`, the challenge, the origin, the rp id hash, and that user present and user verified are set, and keeps the public key, the credential id, the sign count and the authenticator's AAGUID. One passkey per web device: a second is `409 conflict`. The passkey is the device's keys: `PUT /devices/keys` is `409 conflict` for a web device, and on a new server whose first `app` device is a web one, signed only turns on when it registers its passkey (as 0.10 does for a phone that pairs with keys).
-4. As for a phone (0.10), if a device that signs is already paired, a `device.add` proposal (tier `auth`) goes to it, and `can_approve` stays `false` until it's approved. Its content names the browser, its scope, the passkey's fingerprint (SHA-256 of its public key in COSE form) and, when the AAGUID says, the passkey's provider ("iCloud Keychain", "Windows Hello").
+4. As for a phone, if a device that signs is already paired, a `device.add` proposal (tier `auth`) goes to it, and the browser waits (see Waiting for approval): `can_approve` stays `false` and its session does nothing until it's approved. Its content names the browser, its scope, the passkey's fingerprint (SHA-256 of its public key in COSE form) and, when the AAGUID says, the passkey's provider ("iCloud Keychain", "Windows Hello").
 
 **The session.**
 
@@ -1305,7 +1335,7 @@ The web client signs the same bytes the phone does (see Signed approvals). The W
 
 **What else.**
 
-- A web device is `app` (it approves once let in) or `read` (it only looks, like a screen on the wall). A `read` web device makes a passkey too, only to sign in again, and may use the `/web/…` routes for that; it never approves, so it needs no `device.add`. `mcp` doesn't pair from a browser.
+- A web device is `app` (it approves once let in) or `read` (it only looks, like a screen on the wall). A `read` web device makes a passkey too, only to sign in again, and may use the `/web/…` routes for that; it never approves, but while a device that signs exists it waits for a `device.add` like any other device (new in the next contract version). `mcp` doesn't pair from a browser.
 - Where this document asks for Face ID, a web device's `auth` assertion (user verified set) counts the same. So an `app` web device can let in a new device or an outside app's sign-in (see Outside apps).
 - It gets no pushes and no phone tasks in this version, and calls stay on the phone.
 - A passkey saved in a password manager that syncs (iCloud Keychain, Google Password Manager, 1Password) can approve from any device that opens that manager. `passkey.provider` says which, so you can tell.
@@ -1480,6 +1510,16 @@ Research is June looking something up on the open web, apart from everything els
 - It stops after 30 minutes or 100 pages, unless the server's config says less, and when June is paused.
 
 ## Changes
+
+### Next version (the number is set when this merges)
+
+A new device waits for you.
+
+- **Changed: a new device does nothing until you approve it.** While a device that signs is paired, every new device, whatever its scope, is *waiting*: its token answers `403 waiting` on every route except `GET /pair`, `DELETE /pair`, `PUT /devices/keys` and, for a browser, the `/web/` passkey and sign-in routes. Approval opens it. Denial, 24 hours with no answer, or a restart of June removes it. The first device on a server where none signs pairs as before. See Waiting for approval.
+- **New: `GET /pair`** (the calling device's own status, `PairStatus`), `waiting` on `POST /pair` and on `Device`, and the error code `waiting` (403).
+- **Changed: `mcp` and `read` devices, and a `read` web device,** get a `device.add` request too while a device that signs exists, since the code alone no longer opens them.
+- **Changed: a removed unapproved device's token** answers `401 unauthorized` with the `message` "This device wasn't approved. Pair again."
+- **Nothing else changes** on a server with no device that signs, or for a device that was already let in.
 
 ### 0.12
 
