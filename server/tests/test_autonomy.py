@@ -677,3 +677,17 @@ def test_never_for_run_commands_stops_the_read_only_ones_too(tmp_path):
     door.autonomy.set({"commands": "ask"})
     assert door.check_now("command.safe", "ls").verdict == "allow"  # Ask me asks for what writes, as before
     assert door.check_now("command.run", "touch a").verdict == "ask"
+
+
+def test_never_for_run_commands_stops_a_local_git_line_and_each_caller_of_a_command(tmp_path):
+    """The reviewer's two extra cases for Never: a read-only local git line and one that changes the workspace, asked by
+    the owner's own chat, by a job on its schedule, by an app, and after outside text."""
+    door = Sentinel(tmp_path)
+    door.autonomy = Autonomy(tmp_path / "autonomy.json")
+    door.autonomy.set({"commands": "deny"})
+    for kind, line in (("command.safe", "git status"), ("command.workspace", "git commit -m tidy")):
+        for caller in ({}, {"trigger": "schedule", "source": "job_a"}, {"trigger": "app", "source": "app_a"}, {"tainted": True}):
+            stopped = door.check_now(kind, line, **caller)
+            assert (stopped.verdict, stopped.rule) == ("deny", "setting"), (kind, caller)
+    door.autonomy.set({"commands": "ask"})
+    assert door.check_now("command.safe", "git status").verdict == "allow"  # not Never: a read of the workspace runs, as before

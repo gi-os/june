@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from . import CONTRACT_VERSION, __version__, connector_page, errors, hardening, pair_page, routes, signing
+from .token_first import TokenBeforeBody
 from .config import Settings, load_settings
 from .connect import Connect
 from .brain_watch import CARD_ID
@@ -78,6 +79,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """The one place a removed device's holdings end, whichever way it was removed (here, by id, from the terminal,
         or the phone forgetting itself). A new thing a device can hold is ended here."""
         app.state.streams.end_device(device_id)  # event streams and sockets
+        app.state.june.meetings.hold_for_device(device_id, name)  # a recording it sent in full waits for the owner (a card)
         told(name, app.state.june.grants.end_device(device_id), device_id)  # what it approved for more than one action
         app.state.web_sessions.end_device(device_id)  # a browser's sign-ins
 
@@ -144,6 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     errors.install(app)
+    app.add_middleware(TokenBeforeBody)  # the token is judged from the headers, before any of the body is read
     install_access_path_only()  # an access line holds the path, never the query string
     app.include_router(pair_page.router)
     app.include_router(web_client.router)  # the web client's files, at /web/

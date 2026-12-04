@@ -745,6 +745,16 @@ class Stream:
         self._save()
         return card
 
+    def keep_again(self, card_id: str) -> None:
+        """A card that was kept before it went comes back kept (an app put back after it was removed). It isn't a new
+        Keep: nothing is learned from it."""
+        item = self.items.get(card_id)
+        if item is None or item.get("kept"):
+            return
+        item["kept"], item["stale_at"] = True, None
+        self._save()
+        self.state.today.put(self._card(item))
+
     def _note_status(self, item: dict, status: str) -> None:
         """A card made from an app's note was kept or put away: the note says so too (its notes list, ``GET /apps/{id}/notes``)."""
         app, note_id = item.get("app") or {}, item.get("note_id")
