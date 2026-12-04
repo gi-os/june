@@ -50,6 +50,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -81,6 +82,8 @@ HOUR, DAY = 3600, 86400
 MOST_TARGET, MOST_DETAIL, MOST_RESULT = 300, 600, 300
 MOST_WAITING = 200  # lines that could not be written yet, kept to write when there is room (past this the oldest are dropped, and counted)
 HALF_LINES = "audit.half-lines"  # where a half line cut off the end of the log is kept
+STATE_FILE = "audit.state"  # beside the log: its last line's number and hash, and whether lines are owed (a second place to look)
+NOTE_KINDS = frozenset({"audit_repaired", "log_missing", "log_shorter", "log_changed", "log_gap"})  # lines whose news is for the owner
 
 
 @dataclass(frozen=True)
@@ -322,6 +325,21 @@ def clean_target(value: Any) -> str:
     return clean_text(text, MOST_TARGET)
 
 
+def _alive(pid: Any) -> bool:
+    """Whether a process with this id is running (the one that left a marker, or another that has taken its number)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # it is there, and is another user's
+    except OSError:
+        return False
+    return True
+
+
 def _no_room(problem: BaseException) -> bool:
     """Whether a log write failed for lack of room on the disk (or in the account's share of it)."""
     cause = problem.__cause__ if isinstance(problem, AuditError) else problem
@@ -394,7 +412,15 @@ class Sentinel:
         self._audit_why = ""  # the same, in a few plain words for the owner
         self._log_trouble = ""  # why the last write to the log failed, until one works (``log_problem``)
         self._half = 0  # bytes of a half line the log ends in, as last seen: cut off before anything is added (``_mend``)
-        self._owed: list[int] = []  # half lines already cut off whose line in the log, saying so, is not written yet (a full disk)
+        self._owed: list[dict[str, Any]] = []  # lines that say what happened to the log (a cut, a loss) and are not written yet: each ``{"entry", "half"}``
+        self.state_path = self.data_dir / STATE_FILE
+        self._state: dict[str, Any] = {}  # the state beside the log as this process last read or wrote it (every change starts from the file, not from this)
+        self._compared = False  # whether this process has compared it with the log yet: once, before its first line, under the log's lock
+        self._owed_since = ""  # when the first line that is still owed was made
+        self._me = f"{os.getpid()}-{secrets.token_hex(3)}"  # this process's name in the state: what it left owed is its own, and only it changes it
+        self._marked = False  # whether this process has set its marker (some of its lines are kept)
+        self._in_flock = False  # whether this thread holds the log's lock (see ``_locked``)
+        self.notes: list[tuple[int, str, str]] = []  # what the log says happened to it, for the owner: (line number, kind, words)
         self._write_bytes = write_bytes  # a test stands in for the disk with its own
         self._waiting: deque[dict[str, Any]] = deque()  # lines that could not be written yet: written, in order, when there is room
         self._lost = [0, "", ""]  # lines dropped from the waiting ones (too many), and the time of the first and of the last
@@ -1178,16 +1204,18 @@ class Sentinel:
             try:
                 self.data_dir.mkdir(parents=True, exist_ok=True)
                 self._head, self._half = self._read_head()
-                if self._half and self._repair:
-                    try:
-                        with self._locked() as fd:  # a server that starts cuts a half line off now; a command that only looks leaves it
-                            self._mend(fd)
-                    except AuditError as problem:
-                        if not _no_room(problem):
-                            raise
-                        # Cut, but the line saying so can't be written yet (the disk is still full): it is owed, and goes before the next
-                        # line. The log is not "unable to open" for that: it would never be written, and nothing would say it was cut.
-                        log.warning("the audit log's half line was cut off; the line saying so is owed (%s)", _why(problem))
+                if self._repair:  # a server that starts looks at what happened to the log, and says so now; a command that only looks leaves it
+                    self._see_tail()
+                    if self.audit_path.exists() or self._read_state():
+                        try:
+                            with self._locked() as fd:  # the comparing happens in ``_mend``, where the head is read again under the lock
+                                self._mend(fd)
+                        except AuditError as problem:
+                            if not _no_room(problem):
+                                raise
+                            # The line saying so can't be written yet (the disk is still full): it is owed, and goes before the next
+                            # line. The log is not "unable to open" for that: it would never be written, and nothing would say it.
+                            log.warning("what happened to the audit log is owed a line (%s)", _why(problem))
             except (OSError, AuditError) as problem:
                 self._audit_error = str(problem)
                 self._audit_why = _why(problem)
@@ -1232,8 +1260,10 @@ class Sentinel:
             if fcntl:
                 fcntl.flock(fd, fcntl.LOCK_EX)
             try:
+                self._in_flock = True
                 yield fd
             finally:
+                self._in_flock = False
                 if fcntl:
                     fcntl.flock(fd, fcntl.LOCK_UN)
         except OSError as problem:
@@ -1245,20 +1275,168 @@ class Sentinel:
         """Holding the lock, before a line is added: make sure the log ends in a whole line. A half line (a power cut, a
         writer that stopped) is cut off and kept in a file of its own, and the next line says so. A new line never starts in
         the middle of an old one, whoever writes it."""
-        if os.fstat(fd).st_size != self._head[2] or self._half:  # another process wrote, the file changed, or it ends in half a line
+        first = not self._compared
+        if first or os.fstat(fd).st_size != self._head[2] or self._half:  # the first look, another process wrote, the file changed, or it ends in half a line
+            before = self._head[2]
             self._head, self._half = self._read_head()
+            if self._head[2] > before:
+                self._see(before, self._head[2])  # what another process wrote, in case the owner should hear of it
+        if first:
+            self._compare_state()  # with the head just read under the lock: a line another process writes meanwhile is not "a shorter log"
         if self._half:
             half, keep = self._half, self._head[2] - self._half
             self._set_aside(keep, half)
             os.ftruncate(fd, keep)
             self._head, self._half = (self._head[0], self._head[1], keep), 0
-            self._owed.append(half)
+            self._owe({"ev": "admin", "kind": "audit_repaired", "detail": f"the log ended in half a line ({half} bytes); it was set aside, and the log goes on from the last whole line"}, half)
         while self._owed:  # the line that says so comes first; if it can't be written yet it is owed, and goes before the next one
-            half = self._owed[0]
-            seq = self._put(fd, {"ev": "admin", "kind": "audit_repaired", "detail": f"the log ended in half a line ({half} bytes); it was set aside, and the log goes on from the last whole line"})
+            owed = self._owed[0]
+            seq = self._put(fd, owed["entry"])
             self._owed.pop(0)
-            self.repairs.append((seq, half))
-            log.warning("the audit log ended in half a line; it was set aside")
+            self.notes.append((seq, owed["entry"]["kind"], owed["entry"]["detail"]))
+            if owed["half"]:
+                self.repairs.append((seq, owed["half"]))
+            if owed["clears"]:  # said: the markers it reported are not left for another start to say again
+                self._update_state(lambda state, names=tuple(owed["clears"]): self._forget(state, names))
+            log.warning("the audit log: %s", owed["entry"]["detail"])
+
+    def _owe(self, entry: dict[str, Any], half: int = 0, clears: Iterable[str] = ()) -> None:
+        """A line that says what happened to the log: written before the next line, whoever writes it."""
+        self._owed.append({"entry": {**entry, "by": "June"}, "half": half, "clears": list(clears)})
+
+    def _read_state(self) -> dict[str, Any]:
+        try:
+            raw = json.loads(self.state_path.read_text())
+        except (OSError, ValueError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def _update_state(self, change: Callable[[dict[str, Any]], None]) -> bool:
+        """Change what is remembered beside the log: the last line's number and hash, and what each process left owed. The file is
+        read as it is now, changed, and written back (temp and replace) under the lock every process takes on the log, so what
+        another process wrote since is never wiped by an old copy. A tiny file in the same folder: it protects against what happens
+        by accident (a log that is deleted, cut short or swapped), not against someone who can rewrite the folder. Best effort:
+        False when it could not be written (a disk that is full leaves it as it was)."""
+        try:
+            if self._in_flock:
+                return self._rewrite_state(change)
+            with self._locked():
+                return self._rewrite_state(change)
+        except AuditError:
+            return False
+
+    def _rewrite_state(self, change: Callable[[dict[str, Any]], None]) -> bool:
+        state = self._read_state()
+        change(state)
+        scratch = self.state_path.with_suffix(".tmp")
+        try:
+            handle = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(handle, (json.dumps(state, sort_keys=True) + "\n").encode())
+            finally:
+                os.close(handle)
+            os.replace(scratch, self.state_path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                scratch.unlink()
+            return False
+        self._state = state
+        return True
+
+    def _set_marker(self, state: dict[str, Any], count: int | None = None) -> None:
+        """This process's marker: lines of its own are kept, and how many once it knows (when it stops)."""
+        state.setdefault("owed", {})[self._me] = {"pid": os.getpid(), "since": self._owed_since, "count": count}
+
+    @staticmethod
+    def _forget(state: dict[str, Any], names: Iterable[str]) -> None:
+        owed = state.get("owed")
+        if isinstance(owed, dict):
+            for name in names:
+                owed.pop(name, None)
+            if not owed:
+                state.pop("owed", None)
+
+    def _compare_state(self) -> None:
+        """Once per process, holding the log's lock, before its first line: what was remembered beside the log, against the log
+        now. A log that is missing, shorter than it was, or whose last line is not the one remembered owes a line that says so,
+        and so does a cut whose line died with a process. A process that repairs (the server's start) also owes one for what the
+        processes that are gone left owed; a command never reports or clears another process's marker. Writes nothing."""
+        self._compared = True
+        state = self._read_state()
+        seq, last = self._head[0], self._head[1]
+        had, then = state.get("seq"), state.get("hash")
+        if isinstance(had, int) and had > 0:
+            if had > seq and seq == 0:
+                self._owe({"ev": "admin", "kind": "log_missing", "detail": f"the log before this one is missing: it ended at line {had}"})
+            elif had > seq:
+                self._owe({"ev": "admin", "kind": "log_shorter", "detail": f"the log is shorter than it was: it ended at line {had}, and now ends at line {seq}"})
+            elif had == seq and then and then != last:
+                self._owe({"ev": "admin", "kind": "log_changed", "detail": f"the last line of the log, line {seq}, is not the one June last wrote"})
+        for length in self._unaccounted_cuts():
+            self._owe({"ev": "admin", "kind": "audit_repaired", "detail": f"the log ended in half a line ({length} bytes) before a stop; it was set aside then, and the line saying so is written now"}, length)
+        owed = state.get("owed")
+        if self._repair and isinstance(owed, dict):
+            # A marker under this process's own number is its predecessor's: a server in a container has the same number at every start,
+            # and nothing else can hold that number while this process runs. Any other number is gone when no process has it.
+            gone = {
+                name: info for name, info in owed.items()
+                if name != self._me and isinstance(info, dict) and (info.get("pid") == os.getpid() or not _alive(info.get("pid")))
+            }
+            if gone:
+                counts = [info.get("count") for info in gone.values()]
+                since = min((str(info["since"]) for info in gone.values() if info.get("since")), default="")
+                known = all(isinstance(count, int) for count in counts)
+                total = sum(counts) if known else 0  # type: ignore[arg-type]
+                many = f"{total} lines" if known and total > 1 else "a line" if known and total == 1 else "an unknown number of lines"
+                detail = clean_text(f"{many} could not be written when June last stopped" + (f", the first at {since}" if since else ""), MOST_DETAIL)
+                self._owe({"ev": "admin", "kind": "log_gap", "detail": detail}, clears=list(gone))
+
+    def _unaccounted_cuts(self) -> list[int]:
+        """Pieces kept in ``audit.half-lines`` that no ``audit_repaired`` line in the log accounts for: a cut whose line died with a
+        process that stopped before there was room to write it (a kill as well as a normal stop). The newest are the ones left over,
+        at most 20 (a log the owner cleared would otherwise count every old piece). Reads the log whole, but only when there are pieces."""
+        try:
+            pieces = [len(raw) for raw in self.audit_path.with_name(HALF_LINES).read_bytes().split(b"\n") if raw]
+        except OSError:
+            return []
+        if not pieces:
+            return []
+        try:
+            with open(self.audit_path, "rb") as handle:
+                said = sum(1 for raw in handle if b'"kind":"audit_repaired"' in raw)
+        except OSError:
+            said = 0
+        return pieces[-min(len(pieces) - said, 20):] if len(pieces) > said else []
+
+    def _see(self, start: int, end: int) -> None:
+        """Lines another process wrote between two places in the log: what the owner should hear of (a cut, a loss) is noted."""
+        try:
+            with open(self.audit_path, "rb") as handle:
+                start = max(start, end - 1_048_576)
+                handle.seek(start)
+                data = handle.read(end - start)
+        except OSError:
+            return
+        self._note_lines(data.split(b"\n"))
+
+    def _see_tail(self) -> None:
+        """The last lines of the log when a server starts: what the terminal wrote while the server was off. Told once whatever
+        the number of starts, because what the owner is told is keyed by the line's number."""
+        for entry in read_tail(self.audit_path, 200):
+            self._note(entry)
+
+    def _note_lines(self, lines) -> None:
+        for raw in lines:
+            try:
+                self._note(json.loads(raw))
+            except ValueError:
+                continue
+
+    def _note(self, entry: Any) -> None:
+        if isinstance(entry, dict) and entry.get("ev") == "admin" and entry.get("kind") in NOTE_KINDS and isinstance(entry.get("seq"), int):
+            found = (entry["seq"], str(entry["kind"]), str(entry.get("detail") or ""))
+            if found not in self.notes:
+                self.notes.append(found)
 
     def _set_aside(self, start: int, count: int) -> None:
         """Keep the half line that is about to be cut off the log, so the cut loses nothing. The disk may be full: then it is
@@ -1312,11 +1490,18 @@ class Sentinel:
                 self._wait(entry)
             raise
         self._log_trouble = ""
+        if not (self._waiting or self._owed or self._lost[0]):
+            self._owed_since = ""
+            if self._marked and self._update_state(lambda state: self._forget(state, (self._me,))):
+                self._marked = False  # nothing of this process's is owed any more
         return seq
 
     def _wait(self, entry: dict[str, Any]) -> None:
         """Keep a line that could not be written. Past ``MOST_WAITING`` the oldest is dropped and counted: the log then says
         how many lines it lost and when, so it has a gap that says so, not one that is only there."""
+        if not self._marked:
+            self._owed_since = self._owed_since or str(entry.get("ts", ""))
+            self._marked = self._update_state(self._set_marker)  # if this process is killed, the next start knows some of its lines were owed
         if len(self._waiting) >= MOST_WAITING:
             gone = self._waiting.popleft()
             self._lost[0] += 1
@@ -1333,6 +1518,15 @@ class Sentinel:
         while self._waiting:
             self._write({**self._waiting[0], "late": True})  # "late": written after it happened (its ``ts`` is when it did)
             self._waiting.popleft()
+
+    def leave(self) -> None:
+        """A process that ends, with lines still owed: leave the count beside the log, so the next start says how many were lost.
+        Best effort, and the reserve goes to it. A process that is killed can't: its marker says some were owed."""
+        with self._lock:
+            owed = len(self._waiting) + self._lost[0] + len(self._owed)
+            if owed:
+                self.saver.make_room()
+                self._update_state(lambda state: self._set_marker(state, owed))
 
     def waiting_lines(self) -> int:
         """How many lines are waiting to be written (a gap, or a cut half line, that is not yet in the log counts as one)."""
@@ -1382,6 +1576,7 @@ class Sentinel:
                 raise
             self._put_whole(fd, line, size)  # the megabyte kept for this is back on the disk
         self._head = (seq + 1, entry["hash"], size + len(line))
+        self._update_state(lambda state: state.update(seq=seq + 1, hash=entry["hash"]))  # the last line, remembered beside the log (best effort)
         return seq + 1
 
     def _put_whole(self, fd: int, line: bytes, size: int) -> None:
