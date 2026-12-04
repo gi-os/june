@@ -160,6 +160,25 @@ async def content(proposal_id: str, state: State = Depends(get_state)) -> PlainT
     return PlainTextResponse(state.proposals.content(proposal_id).encode("utf-8"), media_type="text/plain; charset=utf-8")
 
 
+# An app's file is its maker's text: shown as text only, never run or rendered by a browser that opens it.
+FILE_HEADERS = {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox", "Cache-Control": "no-store"}
+
+
+@router.get("/proposals/{proposal_id}/files")
+async def package_files(proposal_id: str, state: State = Depends(get_state)) -> list[dict]:
+    """The files of the package an install or update card pins (``[PackageFile]``); an update marks each ``change``."""
+    state.proposals.get(proposal_id)  # an unknown proposal is a 404
+    return state.packages.files(proposal_id)
+
+
+@router.get("/proposals/{proposal_id}/files/{file_path:path}", response_class=PlainTextResponse)
+async def package_file(proposal_id: str, file_path: str, old: bool = False, state: State = Depends(get_state)) -> PlainTextResponse:
+    """One of those files, from the copy the card pins (``old=true``: the installed version's, for an update)."""
+    state.proposals.get(proposal_id)
+    data = state.packages.file(proposal_id, file_path, old=old)
+    return PlainTextResponse(data, media_type="text/plain; charset=utf-8", headers=FILE_HEADERS)
+
+
 @router.post("/proposals/{proposal_id}", response_model=Proposal, **OUT)
 async def decide(proposal_id: str, body: ProposalDecision, request: Request, state: State = Depends(get_state)) -> Proposal:
     device = first_check(request, body.decision)
