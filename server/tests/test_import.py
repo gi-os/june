@@ -107,7 +107,7 @@ def test_your_summary_stays_yours(client, state):
 
 def test_items_are_kept_on_disk(client, state):
     connect(client, "calendar")
-    ingest(client, "calendar", {"id": "e9", "kind": "event", "title": "Standup"})
+    ingest(client, "calendar", {"id": "e9", "kind": "event", "at": "2026-11-20T09:00:00Z", "title": "Standup"})
     assert state.importer.items("calendar")["e9"]["title"] == "Standup"
     assert (state.settings.server.data_dir / "import" / "calendar.json").is_file()
 

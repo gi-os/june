@@ -1269,7 +1269,7 @@ def verify_file(path: Path) -> Verification:
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
-    from .config import load_settings
+    from .config import load_or_exit
 
     parser = argparse.ArgumentParser(prog="python -m june_server.sentinel", description="June's Sentinel: policy, pause and audit log.")
     parser.add_argument("--config", type=Path, help="the config file (default: the usual one)")
@@ -1289,7 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
     profile.add_argument("name", choices=list(PROFILES))
     args = parser.parse_args(argv)
 
-    settings = load_settings(args.config)
+    settings = load_or_exit(args.config, "june sentinel")
     data_dir = args.data or settings.server.data_dir
     # Looking never changes anything: `verify` and `tail` do not even open the log for writing, and
     # `status` leaves a half-written last line alone (a server that starts repairs it and says so).

@@ -7,15 +7,19 @@ same generic defaults as ``config/june.example.toml``, so it runs on any laptop.
 
 from __future__ import annotations
 
+import codecs
+import difflib
 import os
 import re
 import stat
+import sys
 import tomllib
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .config_types import ConfigError, check_table, check_value, typed
 from .connector_catalog import CONNECTOR_ID, Entry as ConnectorEntry
 
 CONFIG_ENV = "JUNE_CONFIG"
@@ -24,12 +28,13 @@ DEFAULT_GIT_COMMIT_EMAIL = "15931917+gi-os@users.noreply.github.com"
 GITHUB_NOREPLY_EMAIL = re.compile(r"[A-Za-z0-9._+\[\]-]+@users\.noreply\.github\.com", re.IGNORECASE)
 
 
+@typed("[server]")
 @dataclass(frozen=True)
 class ServerSettings:
     # Loopback unless a config file says otherwise: a laptop running the
     # skeleton should not listen on the whole network by accident.
     host: str = "127.0.0.1"
-    port: int = 8787
+    port: int = field(default=8787, metadata={"min": 1, "max": 65535})
     data_dir: Path = Path("data")
     # June's personality file. Empty means: look for SOUL.md in the folder the
     # server starts in, and the folders above it.
@@ -51,12 +56,14 @@ class ServerSettings:
             raise ValueError("server.git_commit_email must be a GitHub noreply address")
 
 
+@typed("[you]")
 @dataclass(frozen=True)
 class YouSettings:
     # What June calls you. Empty means June doesn't know yet and won't guess.
     name: str = ""
 
 
+@typed("[machines.gpu]")
 @dataclass(frozen=True)
 class GpuSettings:
     base_url: str = ""
@@ -64,6 +71,7 @@ class GpuSettings:
     fast_model: str = "qwen3-30b-a3b"
 
 
+@typed("[machines.mac]")
 @dataclass(frozen=True)
 class MacSettings:
     ssh_host: str = ""
@@ -72,12 +80,14 @@ class MacSettings:
 BRAIN_PROVIDERS = ("local", "claude")
 
 
+@typed("[brain]")
 @dataclass(frozen=True)
 class BrainSettings:
     # "local": the OpenAI-compatible model in [machines.gpu]. "claude": Claude through the API.
     provider: str = "local"
 
 
+@typed("[claude]")
 @dataclass(frozen=True)
 class ClaudeSettings:
     # The key itself is never in config or code: the name of the environment variable that
@@ -91,6 +101,7 @@ class ClaudeSettings:
     fast_model: str = "claude-haiku-5-5"  # calls and check-ins
 
 
+@typed("[privacy]")
 @dataclass(frozen=True)
 class PrivacySettings:
     mail: bool = True
@@ -101,6 +112,7 @@ class PrivacySettings:
     work_accounts: bool = False
 
 
+@typed("[research]")
 @dataclass(frozen=True)
 class ResearchSettings:
     # A research run (server/docs/research.md). Each limit can only be made smaller than its default, which is the
@@ -121,6 +133,7 @@ class ResearchSettings:
             raise ValueError("[research] search_url is an https address with {query} in it")
 
 
+@typed("[actions]")
 @dataclass(frozen=True)
 class ActionSettings:
     # The most that approvals may spend in one day, as a decimal string in
@@ -135,6 +148,7 @@ class ActionSettings:
     currency: str = "USD"
 
 
+@typed("[cards]")
 @dataclass(frozen=True)
 class CardSettings:
     # One-time cards (server/docs/one-time-cards.md): a card made for each approved purchase, capped at its total.
@@ -154,6 +168,7 @@ class CardSettings:
             raise ValueError("[cards] close_after_minutes is a whole number from 1 to 60")
 
 
+@typed("[[meeting_services]]")
 @dataclass(frozen=True)
 class MeetingServiceSettings:
     """A notes service you already use for meetings, read through its MCP server.
@@ -202,6 +217,7 @@ def same_address(one: str, other: str) -> bool:
     )
 
 
+@typed("[meetings]")
 @dataclass(frozen=True)
 class MeetingSettings:
     """Recording meetings: where the audio is turned into words, and the limits on an upload.
@@ -223,22 +239,24 @@ class MeetingSettings:
                 raise ValueError(f"[meetings] {name} must be a whole number above 0")
 
 
+@typed("[checkins]")
 @dataclass(frozen=True)
 class CheckinSettings:
     # June looks at your day by herself and speaks up, in the app only, when something is worth it.
     enabled: bool = True
-    every_minutes: int = 30  # how often she looks
+    every_minutes: int = 30  # how often she looks (the loop never goes below a minute, whatever this says)
     start: str = "08:00"  # she only speaks between these two times, in the server's timezone
     end: str = "22:00"
-    most_per_day: int = 4
-    min_gap_minutes: int = 120  # at least this long between two check-ins
-    most_looks_per_day: int = 48  # model looks, even when nothing is posted
+    most_per_day: int = field(default=4, metadata={"min": 0})
+    min_gap_minutes: int = field(default=120, metadata={"min": 0})  # at least this long between two check-ins
+    most_looks_per_day: int = field(default=48, metadata={"min": 0})  # model looks, even when nothing is posted
 
 
 MCP_NAME = re.compile(r"[a-z][a-z0-9_-]{0,23}")
 MCP_APPROVE = ("all", "none")
 
 
+@typed("[[mcp.servers]]")
 @dataclass(frozen=True)
 class McpServerSettings:
     """A tool server June can use (MCP). Either a program she starts (``command``) or one she reaches (``url``)."""
@@ -271,10 +289,11 @@ class McpServerSettings:
             raise ValueError(f"{where}: args and run_at_once are lists of text")
 
 
+@typed("[mcp]")
 @dataclass(frozen=True)
 class McpSettings:
     servers: tuple[McpServerSettings, ...] = ()
-    most_tools: int = 40  # tools offered to the model, across every server
+    most_tools: int = field(default=40, metadata={"min": 1})  # tools offered to the model, across every server
 
     def __post_init__(self) -> None:
         names = [server.name for server in self.servers]
@@ -285,6 +304,7 @@ class McpSettings:
             raise ValueError("[[mcp.servers]]: names that start with con_ are for connectors (see [connectors])")
 
 
+@typed("[connectors]")
 @dataclass(frozen=True)
 class ConnectorSettings:
     """Apps and services June can sign in to as you (``[connectors]``). The built-in list is in ``connector_catalog``."""
@@ -314,6 +334,7 @@ class ConnectorSettings:
 _GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
+@typed("[outlook]")
 @dataclass(frozen=True)
 class OutlookSettings:
     """A work Microsoft 365 account, read only (``[outlook]``, see ``outlook/``). Off until ``client_id`` is set.
@@ -339,6 +360,7 @@ def _connectors(table: dict) -> ConnectorSettings:
     known = set(ConnectorEntry.__dataclass_fields__) - {"docs"}
     built = []
     for entry in added:
+        check_table(ConnectorEntry, entry)
         values = {key: value for key, value in entry.items() if key in known}
         for key in ("domains", "words", "asks"):
             if key in values:
@@ -352,10 +374,8 @@ def _connectors(table: dict) -> ConnectorSettings:
     off = table.get("off", [])
     if not isinstance(off, list):
         raise ValueError("[connectors] off is a list")
-    return ConnectorSettings(
-        add=tuple(built), off=tuple(off), suggest=bool(table.get("suggest", True)),
-        client_metadata_url=str(table.get("client_metadata_url", "")), metadata_documents=bool(table.get("metadata_documents", True)),
-    )
+    values = {key: table[key] for key in ("suggest", "client_metadata_url", "metadata_documents") if key in table}
+    return ConnectorSettings(add=tuple(built), off=tuple(off), **values)
 
 
 def _mcp(table: dict) -> McpSettings:
@@ -365,6 +385,7 @@ def _mcp(table: dict) -> McpSettings:
     known = set(McpServerSettings.__dataclass_fields__)
     built = []
     for entry in servers:
+        check_table(McpServerSettings, entry)
         values = {key: value for key, value in entry.items() if key in known}
         for key in ("args", "run_at_once"):
             if key in values:
@@ -374,7 +395,8 @@ def _mcp(table: dict) -> McpSettings:
         if "name" not in values:
             raise ValueError("[[mcp.servers]]: every server needs a name")
         built.append(McpServerSettings(**values))
-    return McpSettings(servers=tuple(built), most_tools=max(1, int(table.get("most_tools", 40))))
+    values = {key: table[key] for key in ("most_tools",) if key in table}
+    return McpSettings(servers=tuple(built), **values)
 
 
 def _time_of_day(value) -> str:
@@ -389,15 +411,17 @@ def _time_of_day(value) -> str:
     return f"{int(hour):02d}:{int(minute):02d}"
 
 
+@typed("[worker]")
 @dataclass(frozen=True)
 class WorkerSettings:
     # June keeps working in the background while nobody is using her model: tidying memory, getting
     # ready for the day, looking ahead. Chat, calls and Desk tasks always go first.
     enabled: bool = True
     quiet_hours: str = ""  # "23:00-07:00": no background work between these times; empty means none
-    cloud_daily_tokens: int = 20_000  # on a Claude brain, the most background work may use in a day
+    cloud_daily_tokens: int = field(default=20_000, metadata={"min": 0})  # on a Claude brain, the most background work may use in a day
 
 
+@typed("[budgets]")
 @dataclass(frozen=True)
 class BudgetSettings:
     """What chat, Desk tasks and calls may use in a day when the brain is a cloud model (``[brain] provider = "claude"``).
@@ -407,9 +431,9 @@ class BudgetSettings:
     home has none of these: nothing is counted and nothing is refused.
     """
 
-    chat_daily_tokens: int = 400_000
-    tasks_daily_tokens: int = 1_000_000
-    calls_daily_tokens: int = 150_000
+    chat_daily_tokens: int = field(default=400_000, metadata={"min": 0})
+    tasks_daily_tokens: int = field(default=1_000_000, metadata={"min": 0})
+    calls_daily_tokens: int = field(default=150_000, metadata={"min": 0})
 
 
 def _quiet_hours(value) -> str:
@@ -427,6 +451,7 @@ def _quiet_hours(value) -> str:
 WORKROOM_USE = ("auto", "never", "always")
 
 
+@typed("[workroom]")
 @dataclass(frozen=True)
 class WorkroomSettings:
     # Where June's hands run (server/docs/workroom.md). "auto": in a workroom when this machine has one, else as
@@ -444,6 +469,7 @@ class WorkroomSettings:
             raise ValueError("[workroom] tools_on_server is a list of tool server names")
 
 
+@typed("[push]")
 @dataclass(frozen=True)
 class PushSettings:
     # Push notifications through Apple (APNs), with token-based sign-in. Create a key in your Apple Developer
@@ -484,6 +510,7 @@ class Settings:
     sample_delay: float = 0.35  # seconds between sample stream events
     consent_seconds: float = 120.0  # how long a "may I use the cloud?" waits for you
     source: Path | None = None  # the config file that was loaded, if any
+    warnings: tuple[str, ...] = ()  # what the file holds that nothing reads (a typo, most often); see ``_unknown``
 
     def __post_init__(self) -> None:
         ids = [service.id for service in self.meeting_services]
@@ -532,18 +559,6 @@ def _provider(value) -> str:
     return text
 
 
-def _switch(name: str):
-    """A true/false setting called ``name`` (``[section] key``, which the error names). Only TOML's own true counts: a string
-    such as "false" must never switch it on."""
-
-    def read(value) -> bool:
-        if not isinstance(value, bool):
-            raise ValueError(f"{name} must be true or false, without quotes")
-        return value
-
-    return read
-
-
 def _currency(value) -> str:
     """An ISO currency code such as "USD", checked, so a typo stops the server at startup."""
     text = str(value).strip().upper()
@@ -552,15 +567,13 @@ def _currency(value) -> str:
     return text
 
 
-def _tokens(value) -> int:
-    """A token budget: a whole number of 0 or more (0 turns it off)."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError("a budget is a whole number of tokens, 0 or more (0 turns it off)")
-    return value
-
-
-def _section(cls, table: dict, **converters):
-    """Build a settings dataclass from a TOML table, ignoring unknown keys."""
+def _section(cls, table, **converters):
+    """Build a settings dataclass from a TOML table. Every value is checked against its field's type first (a
+    switch is true or false and nothing else, a number is a whole number), then converted if it needs it. Keys
+    the class doesn't have are left out here and reported by ``_unknown``."""
+    if not isinstance(table, dict):
+        raise ConfigError(f"{cls.__config_label__} has to be a table, with its settings under it")
+    check_table(cls, table)
     known = {name for name in cls.__dataclass_fields__}
     values = {key: value for key, value in table.items() if key in known}
     for key, convert in converters.items():
@@ -569,55 +582,197 @@ def _section(cls, table: dict, **converters):
     return cls(**values)
 
 
+# Every settings table of the config file that one dataclass holds, by its name in the file.
+SECTIONS = {
+    "server": ServerSettings,
+    "you": YouSettings,
+    "machines.gpu": GpuSettings,
+    "machines.mac": MacSettings,
+    "brain": BrainSettings,
+    "claude": ClaudeSettings,
+    "privacy": PrivacySettings,
+    "research": ResearchSettings,
+    "actions": ActionSettings,
+    "cards": CardSettings,
+    "outlook": OutlookSettings,
+    "meetings": MeetingSettings,
+    "checkins": CheckinSettings,
+    "worker": WorkerSettings,
+    "budgets": BudgetSettings,
+    "workroom": WorkroomSettings,
+    "push": PushSettings,
+}
+# Lists of tables, by the name of the list in the file.
+TABLE_LISTS = {"meeting_services": MeetingServiceSettings, "mcp.servers": McpServerSettings, "connectors.add": ConnectorEntry}
+# Read where they are used, not into ``Settings``: (kind, smallest whole number) of each key. ``[inbox]`` is read by
+# ``inbox/settings.py`` and ``[zones]`` by ``zones.py``; they are checked here so that a wrong value stops the
+# server at start instead of being ignored there.
+INBOX_KEYS = {"chat_db": ("str", None), "address_book": ("str", None), "recent_days": ("int", 0), "history_years": ("int", 0),
+              "poll_seconds": ("int", 0), "wait_hours": ("int", 0), "learn_batch": ("int", 0)}
+ZONES_KEYS = {"keys_socket": ("str", None), "claude_key": ("str", None)}
+# Keys that sit directly in a table the classes above only partly hold.
+OTHER_KEYS = {"mcp": {"servers", "most_tools"}, "connectors": {"add", "off", "suggest", "client_metadata_url", "metadata_documents"}}
+
+
+def _check_extra(raw: dict) -> None:
+    """Check ``[inbox]`` and ``[zones]``, which are read outside ``Settings``."""
+    for name, spec in (("inbox", INBOX_KEYS), ("zones", ZONES_KEYS)):
+        table = raw.get(name, {})
+        if not isinstance(table, dict):
+            raise ConfigError(f"[{name}] has to be a table, with its settings under it")
+        for key, (kind, low) in spec.items():
+            if key in table:
+                check_value(f"[{name}]", key, kind, table[key], low)
+
+
+def _closest(name: str, known) -> str:
+    near = difflib.get_close_matches(name, sorted(known), n=1, cutoff=0.6)
+    return near[0] if near else ""
+
+
+# Sections where a key June doesn't know stops the server, not just a warning: a typo here leaves a setting at its
+# default, and for these the default can be the open side (``mial`` leaves mail on, ``enabeld`` leaves check-ins on).
+# A section name that is nearly a real one (``[privcy]``) stops it too, wherever it would have gone.
+STRICT_SECTIONS = {"privacy", "zones", "actions", "outlook", "push", "checkins", "worker", "server"}
+
+
+def _unknown(raw: dict) -> list[tuple[bool, str]]:
+    """What the file holds that nothing reads, as (stops the server, the line). Most often a typo.
+
+    A key in a section outside ``STRICT_SECTIONS`` is only a warning (it is ignored, as it always was)."""
+    found: list[tuple[bool, str]] = []
+
+    def unknown_keys(label: str, table, known, strict: bool) -> None:
+        if not isinstance(table, dict):
+            return
+        for key in table:
+            if key in known:
+                continue
+            near = _closest(key, known)
+            if strict:
+                found.append((True, f"Unknown setting {label} {key}." + (f" Did you mean {near}?" if near else "") + " Fix the spelling or take the line out."))
+            else:
+                found.append((False, f"Unknown setting {label} {key} is ignored." + (f" Did you mean {near}?" if near else "")))
+
+    def unknown_section(label: str, name: str, known) -> None:
+        near = _closest(name, known)
+        if near:
+            found.append((True, f"Unknown section {label} looks like [{near}]. Fix the spelling or take it out."))
+        else:
+            found.append((False, f"Unknown section {label} is ignored."))
+
+    top = {name.split(".")[0] for name in SECTIONS} | {"mcp", "connectors", "meeting_services", "inbox", "zones"}
+    for name in raw:
+        if name not in top:
+            unknown_section(f"[{name}]", name, top)
+    for name, cls in SECTIONS.items():
+        table = raw
+        for part in name.split("."):
+            table = table.get(part, {}) if isinstance(table, dict) else {}
+        unknown_keys(cls.__config_label__, table, set(cls.__dataclass_fields__), name in STRICT_SECTIONS)
+    machines = raw.get("machines", {})
+    if isinstance(machines, dict):
+        for key in machines:
+            if key not in ("gpu", "mac"):
+                unknown_section(f"[machines.{key}]", key, {"gpu", "mac"})
+    for name, keys in OTHER_KEYS.items():
+        unknown_keys(f"[{name}]", raw.get(name, {}), keys, name in STRICT_SECTIONS)
+    for name, cls in TABLE_LISTS.items():
+        table = raw
+        for part in name.split("."):
+            table = table.get(part, []) if isinstance(table, dict) else []
+        known = set(cls.__dataclass_fields__) - ({"docs"} if cls is ConnectorEntry else set())
+        for entry in table if isinstance(table, list) else []:
+            unknown_keys(cls.__config_label__, entry, known, False)
+    unknown_keys("[inbox]", raw.get("inbox", {}), set(INBOX_KEYS), "inbox" in STRICT_SECTIONS)
+    unknown_keys("[zones]", raw.get("zones", {}), set(ZONES_KEYS), "zones" in STRICT_SECTIONS)
+    return found
+
+
+def _refuse_unknown(found: list[tuple[bool, str]]) -> None:
+    stops = [text for strict, text in found if strict]
+    if stops:
+        raise ConfigError(stops[0] + (f" ({len(stops) - 1} more like it.)" if len(stops) > 1 else ""))
+
+
+def read_table(path: Path) -> dict:
+    """The config file as a dict. Anything that stops it being read is a ``ConfigError`` that says so in one line:
+    a file that is not UTF-8 text, one that starts with a byte-order mark (some Windows editors add one), invalid TOML."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        raise ConfigError(f"There is no config file at {path}.") from None
+    except OSError as problem:
+        raise ConfigError(f"The config file {path} can't be read ({problem.strerror}).") from None
+    if data.startswith(codecs.BOM_UTF8):
+        raise ConfigError(f"The config file {path} starts with a byte-order mark. Save it again as UTF-8 without one.")
+    try:
+        return tomllib.loads(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ConfigError(f"The config file {path} isn't UTF-8 text. Save it again as UTF-8.") from None
+    except tomllib.TOMLDecodeError as problem:
+        raise ConfigError(f"{path} is not valid TOML: {problem}") from None
+
+
 def load_settings(path: Path | None = None) -> Settings:
-    """Load settings from ``path``, or from the file ``find_config`` picks."""
+    """Load settings from ``path``, or from the file ``find_config`` picks.
+
+    A value of the wrong type, or one out of range, raises ``ConfigError`` (a ``ValueError``) with one plain line.
+    A setting or section it doesn't know stops it too where a typo would leave something on (``STRICT_SECTIONS``) and
+    is listed in ``Settings.warnings`` elsewhere."""
     path = path or find_config()
     if path is None:
         return Settings()
-    with path.open("rb") as handle:
-        raw = tomllib.load(handle)
+    raw = read_table(path)
+    _check_extra(raw)
+    unknown = _unknown(raw)
+    _refuse_unknown(unknown)
     machines = raw.get("machines", {})
+    if not isinstance(machines, dict):
+        raise ConfigError("[machines] has to be a table, with [machines.gpu] and [machines.mac] under it")
+    for name in ("meeting_services",):
+        if not isinstance(raw.get(name, []), list) or not all(isinstance(table, dict) for table in raw.get(name, [])):
+            raise ConfigError(f"[[{name}]] has to be a list of tables")
+    mcp, connectors = raw.get("mcp", {}), raw.get("connectors", {})
+    for label, table in (("[mcp]", mcp), ("[connectors]", connectors)):
+        if not isinstance(table, dict):
+            raise ConfigError(f"{label} has to be a table, with its settings under it")
     return Settings(
-        server=_section(
-            ServerSettings,
-            raw.get("server", {}),
-            data_dir=lambda value: Path(value).expanduser(),
-            port=int,
-        ),
+        server=_section(ServerSettings, raw.get("server", {}), data_dir=lambda value: Path(value).expanduser()),
         you=_section(YouSettings, raw.get("you", {})),
-        cards=_section(CardSettings, raw.get("cards", {}), issuer=str, api_key_file=str, base_url=str),
+        cards=_section(CardSettings, raw.get("cards", {})),
         gpu=_section(GpuSettings, machines.get("gpu", {})),
         mac=_section(MacSettings, machines.get("mac", {})),
         brain=_section(BrainSettings, raw.get("brain", {}), provider=_provider),
-        claude=_section(ClaudeSettings, raw.get("claude", {}), api_key_env=str, api_key_file=str),
-        mcp=_mcp(raw.get("mcp", {})),
-        connectors=_connectors(raw.get("connectors", {})),
-        outlook=_section(OutlookSettings, raw.get("outlook", {}), client_id=str, tenant=str),
-        research=_section(ResearchSettings, raw.get("research", {}), search_url=str),
+        claude=_section(ClaudeSettings, raw.get("claude", {})),
+        mcp=_mcp(mcp),
+        connectors=_connectors(connectors),
+        outlook=_section(OutlookSettings, raw.get("outlook", {})),
+        research=_section(ResearchSettings, raw.get("research", {})),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
-        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch("[actions] pay_with_saved_card"), currency=_currency),
-        meeting_services=tuple(
-            _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])
-        ),
-        meetings=_section(
-            MeetingSettings, raw.get("meetings", {}), transcribe_url=str, transcribe_model=str, part_size=int, max_megabytes=int, max_hours=int
-        ),
-        checkins=_section(
-            CheckinSettings,
-            raw.get("checkins", {}),
-            every_minutes=int,
-            most_per_day=int,
-            most_looks_per_day=int,
-            min_gap_minutes=int,
-            start=_time_of_day,
-            end=_time_of_day,
-        ),
-        budgets=_section(BudgetSettings, raw.get("budgets", {}), chat_daily_tokens=_tokens, tasks_daily_tokens=_tokens, calls_daily_tokens=_tokens),
-        worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours, cloud_daily_tokens=int),
-        workroom=_section(WorkroomSettings, raw.get("workroom", {}), use=str, backend=str, tools_on_server=tuple),
-        push=_section(PushSettings, raw.get("push", {}), key_file=str, key_id=str, team_id=str, bundle_id=str),
+        actions=_section(ActionSettings, raw.get("actions", {}), currency=_currency),
+        meeting_services=tuple(_section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])),
+        meetings=_section(MeetingSettings, raw.get("meetings", {})),
+        checkins=_section(CheckinSettings, raw.get("checkins", {}), start=_time_of_day, end=_time_of_day),
+        budgets=_section(BudgetSettings, raw.get("budgets", {})),
+        worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours),
+        workroom=_section(WorkroomSettings, raw.get("workroom", {}), tools_on_server=tuple),
+        push=_section(PushSettings, raw.get("push", {})),
         source=path,
+        warnings=tuple(text for _, text in unknown),
     )
+
+
+def load_or_exit(path: Path | None, program: str) -> Settings:
+    """``load_settings`` for a command: a config that can't be used stops the command with one plain line (no
+    traceback), and what nothing reads in it (a typo, most often) is said on stderr as a warning."""
+    try:
+        settings = load_settings(path)
+    except (OSError, ValueError) as problem:
+        raise SystemExit(f"{program}: {problem}") from None
+    for line in settings.warnings:
+        print(f"{program}: warning: {line}", file=sys.stderr)
+    return settings
 
 
 class PrivateFileError(Exception):

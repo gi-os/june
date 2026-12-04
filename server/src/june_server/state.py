@@ -639,8 +639,11 @@ class State:
 
     def styled_draft(self, draft: Draft) -> Draft:
         note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
-        # Whether Send works for it now: an email only while sending mail is switched on (Autonomy).
-        return draft.model_copy(update={"style_note": note, "can_send": self._mail_on() if draft.kind == "email" else True})
+        # Whether Send works for it now: an email only while sending mail is switched on (Autonomy), and nothing at all on a
+        # server where no mail or text is delivered yet (``Drafts.sends``, false on a real server today). The app hides Send
+        # then, instead of offering one that asks for an approval and ends "Not sent".
+        works = self.drafts.sends and (self._mail_on() if draft.kind == "email" else True)
+        return draft.model_copy(update={"style_note": note, "can_send": works})
 
     def _mail_on(self) -> bool:
         """Whether sending mail is switched on. A server with no autonomy settings attached (a test's own Sentinel) has no switch."""

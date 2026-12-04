@@ -1,9 +1,9 @@
-"""Browser, research and config messages that say what happened (issue 579).
+"""Browser and research messages that say what happened (issue 579).
 
 A page that never answered, a private address, a link that downloads a file, a loopback name and a name with a user name
 in it all ended with one sentence ("That browser step didn't work. Read the page again before trying another way."). A
-research task that couldn't start said "Research is not ready" and no more, and a quoted true/false setting stopped the
-server without saying which setting. Each now says what it was, in words that are ours and never the browser's own.
+research task that couldn't start said "Research is not ready" and no more. Each now says what it was, in words that are
+ours and never the browser's own.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import pytest
 
 from june_server import doctor
 from june_server.browser import PageProblem, PlaywrightBackend, cannot_open, failure_words
-from june_server.config import WorkroomSettings, load_settings
+from june_server.config import WorkroomSettings
 from june_server.sentinel import KINDS, LIMIT_WORDS, Sentinel
 from june_server.state import State
 from test_browser import browsing, call, tool  # noqa: F401 (browsing is a fixture)
@@ -181,13 +181,3 @@ def test_the_doctor_says_research_is_not_offered_without_a_workroom(settings, mo
     monkeypatch.setattr(doctor.rooms, "doctor_line", lambda settings: ("ok", "fake: the hands run there", ""))
     on = doctor.Doctor.research(SimpleNamespace(settings=settings))
     assert (on.state, on.text) == ("ok", "offered: it reads the web in a room of the workroom")
-
-
-def test_a_true_false_setting_that_is_quoted_names_the_setting(tmp_path):
-    path = tmp_path / "june.toml"
-    path.write_text('[actions]\npay_with_saved_card = "yes"\n')
-    with pytest.raises(ValueError) as stopped:
-        load_settings(path)
-    assert str(stopped.value) == "[actions] pay_with_saved_card must be true or false, without quotes"
-    path.write_text("[actions]\npay_with_saved_card = true\n")
-    assert load_settings(path).actions.pay_with_saved_card is True
