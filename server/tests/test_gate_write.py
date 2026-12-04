@@ -98,7 +98,7 @@ def test_a_gate_that_stopped_herself_stays_as_she_is_when_an_app_pauses(server):
     assert admin_lines(server, "pause") == []
 
 
-@pytest.mark.parametrize("name", ["June", "server"])
+@pytest.mark.parametrize("name", ["June", "server", "terminal", "sentinel"])
 def test_a_device_called_june_or_server_does_not_pass_for_the_gate_or_the_terminal(server, name):
     named = pair(server, name, Phone())
     assert pause(named, why="away").json()["by"] == f"{name} (device)"
