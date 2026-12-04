@@ -6,10 +6,10 @@ import Accessibility
 enum AppUnit {
     private static let prefixes: Set<String> = ["$", "€", "£", "¥"]
 
-    static func format(_ value: Double, unit: String?, compact: Bool = true) -> String {
+    static func format(_ value: Double, unit: String?, compact: Bool = true, locale: Locale = .autoupdatingCurrent) -> String {
         let number = compact
-            ? value.formatted(.number.locale(Locale(identifier: "en_US")).notation(.compactName).precision(.fractionLength(0...1)))
-            : value.formatted(.number.locale(Locale(identifier: "en_US")).precision(.fractionLength(0...2)))
+            ? value.formatted(.number.locale(locale).notation(.compactName).precision(.fractionLength(0...1)))
+            : value.formatted(.number.locale(locale).precision(.fractionLength(0...2)))
         guard let unit, !unit.isEmpty else { return number }
         if prefixes.contains(unit) { return unit + number }
         return unit == "%" ? number + unit : number + " " + unit

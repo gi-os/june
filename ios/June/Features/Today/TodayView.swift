@@ -69,7 +69,6 @@ struct TodayView: View {
         HStack(spacing: 10) {
             Text("june").serif(28, relativeTo: .title)
             Spacer()
-            Text("Awake").font(.caption.weight(.medium))
             PebbleView(pebble: .clay, width: 30, height: 26)
             if wide { settingsButton }
         }
@@ -98,6 +97,11 @@ struct TodayView: View {
                     .padding(.leading, -8)
             } else if let error = store.errorMessage {
                 Text(error).font(.subheadline.weight(.medium)).foregroundStyle(Color.cream)
+            }
+            if live.hasLoaded, live.cards.isEmpty, store.today != nil {
+                Text("Nothing new right now. Cards from June show up here.")
+                    .font(.subheadline).foregroundStyle(Color.cream)
+                    .shadow(color: Color(hex: 0x0A0E16, opacity: 0.5), radius: 3, y: 1)
             }
         }
         .padding(.top, 40)
@@ -314,12 +318,12 @@ struct StreamNote: View {
         .accessibilityIdentifier("streamNote")
     }
 
-    /// "Couldn't check this", or "Based on Mail and Calendar". A kept card says so, and a note from an app names the app.
+    /// "Could not check this", or "Based on Mail and Calendar". A kept card says so, and a note from an app names the app.
     static func text(_ stream: StreamInfo, sources: [SourceRef]) -> String {
         var parts: [String] = []
         if let app = stream.app { parts.append("From \(app.title)") }
         if !stream.isChecked {
-            parts.append("Couldn't check this")
+            parts.append("Could not check this")
         } else if !sources.isEmpty {
             let names = sources.prefix(3).map(\.title)
             let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]

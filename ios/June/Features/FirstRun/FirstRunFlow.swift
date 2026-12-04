@@ -81,7 +81,7 @@ final class FirstRunModel {
         guard case .pair = step else { return }
         guard let link = FirstRunHelp.link(from: pasted) else {
             pasteProblem = pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "Paste the link the computer showed." : "That isn't a June link. Use https, or a Tailscale address."
+                ? "Paste the link the computer showed." : "That is not a June link. Use https, or a Tailscale address."
             return
         }
         pasteProblem = nil
