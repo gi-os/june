@@ -356,6 +356,8 @@ def test_an_odd_mark_in_the_notes_never_matches_the_accounts_cards(tmp_path):
 def test_a_note_whose_look_keeps_failing_ends_after_a_day(tmp_path, monkeypatch):
     issuer = FakeIssuer(NUMBER)
     cards = Cards(tmp_path, issuer)
+    told: list[int] = []
+    cards.on_unconfirmed = lambda: told.append(1)
 
     async def go():
         issuer.lose_answer = True
@@ -369,6 +371,7 @@ def test_a_note_whose_look_keeps_failing_ends_after_a_day(tmp_path, monkeypatch)
         issuer.find = broken
         await cards.sweep()
         kept = len(cards._pending)
+        assert told == []  # nothing is said while it might still be looked for
         real = cards_module.clock.now
         monkeypatch.setattr(cards_module.clock, "now", lambda: real() + dt.timedelta(hours=25))
         await cards.sweep()
@@ -376,3 +379,27 @@ def test_a_note_whose_look_keeps_failing_ends_after_a_day(tmp_path, monkeypatch)
 
     assert asyncio.run(go()) == 1  # kept while it might still be looked for
     assert cards._pending == {}
+    assert told == [1]  # and when it ends without an answer, that is said, once
+
+
+def test_june_tells_you_when_she_gives_up_confirming_that_a_late_card_was_closed(browsing, monkeypatch):
+    client, june, fake = browsing
+    issuer = FakeIssuer(NUMBER)
+    june.cards.issuer = issuer
+
+    async def go():
+        issuer.lose_answer = True
+        with pytest.raises(CardError):
+            await issue(june.cards)
+
+        async def broken(mark, since):
+            raise CardError("Test issuer did not answer (ConnectError).")
+
+        issuer.find = broken
+        real = cards_module.clock.now
+        monkeypatch.setattr(cards_module.clock, "now", lambda: real() + dt.timedelta(hours=25))
+        await june.cards.sweep()
+
+    client.portal.call(go)
+    said = [m["text"] for m in client.get("/v1/chat/messages").json() if m["role"] == "june"]
+    assert said.count("June could not confirm that a one-time card was closed. Check it at your card service.") == 1
