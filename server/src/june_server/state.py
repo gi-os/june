@@ -101,6 +101,7 @@ from .brain import (
 from .browser import (
     PRIVATE_PAGE,
     BrowserBusy,
+    BrowserMissing,
     JuneBrowser,
     PlaywrightBackend,
     describe_page,
@@ -128,7 +129,6 @@ from .budgets import Budgets, metered
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
 from . import cards as one_time
 from .cards import CardError
-from .browser import BrowserMissing
 from .grants import Grants
 from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
