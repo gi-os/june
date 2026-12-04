@@ -21,7 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import segno
 
-from . import catalog, tomlwrite
+from . import catalog, home_tls, tomlwrite
 from .checks import Tools, claude_key_works, healthy
 from .devices import clean_name, close_window, data_folder, open_window
 from .home import (
@@ -528,7 +528,9 @@ class Wizard:
     def reach_home(self) -> None:
         self.say("The phone and this machine need to be on the same Wi-Fi.")
         host = self.view.host
-        self.save({"server": {"host": host if host not in LOOPBACK | WILDCARD else "0.0.0.0", "public_url": DELETE}})
+        self.save({"server": {"host": host if host not in LOOPBACK | WILDCARD else "0.0.0.0", "public_url": DELETE, "home_wifi": True}})
+        self.say("On your Wi-Fi June uses https with its own key, which the phone checks every time. Browsers aren't")
+        self.say("served there: use the app at home, or Tailscale for a browser.")
 
     def tailscale_program(self) -> str | None:
         found = self.t.which("tailscale")
@@ -574,7 +576,7 @@ class Wizard:
                 if ran.returncode != 0:
                     self.say("Could not turn that on. Tailscale may need HTTPS turned on for your tailnet.")
                     self.say(f"Run this yourself, then run june setup again: tailscale serve --bg {port}")
-        self.save({"server": {"host": "127.0.0.1", "public_url": address}})
+        self.save({"server": {"host": "127.0.0.1", "public_url": address, "home_wifi": DELETE}})
 
     def reach_cloudflare(self) -> None:
         # An older setup sent the phone through this tunnel too, at public_url: it becomes the Claude app's address.
@@ -754,8 +756,9 @@ class Wizard:
             for _ in range(WAIT_SECONDS):
                 code = self.read_code() or code
                 if code != shown:
-                    link = pairing_link(code, view.public_url, host, view.port) if host is not None else None
-                    self.show_link(link, first=shown is None, code=code)
+                    home = home_tls.current(folder) if view.home_wifi else None
+                    link = pairing_link(code, view.public_url, host, view.port, home=home) if host is not None or home is not None else None
+                    self.show_link(link, first=shown is None, code=code, typed=home_tls.typed_string(code, home.spki) if home else "")
                     shown = code
                 paired = {token: info for token, info in devices_in(folder).items() if token not in known}
                 if paired:
@@ -772,7 +775,7 @@ class Wizard:
         self.say("No phone paired yet. Pairing is closed. Run june pair to open it again.")
         return False
 
-    def show_link(self, link: str | None, first: bool, code: str = "") -> None:
+    def show_link(self, link: str | None, first: bool, code: str = "", typed: str = "") -> None:
         if link is None:
             self.say("Pairing is open for 10 minutes." if first else "The pairing code changed. Use this one:")
         else:
@@ -784,6 +787,8 @@ class Wizard:
             self.say(f"  {link}")
         if code:
             self.say(f"  Code: {code}")
+        if typed:
+            self.say(f"  Typing the code instead? The phone shows this first, and it must match: {typed}")
         self.say()
         if first:
             self.say("Waiting for the phone... (Ctrl+C to stop waiting)")

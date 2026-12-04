@@ -114,6 +114,11 @@ class View:
         return str(self.raw.get("server", {}).get("public_url", ""))
 
     @property
+    def home_wifi(self) -> bool:
+        """The server's own key on home Wi-Fi (``home_listener``): on only without a ``public_url``."""
+        return self.raw.get("server", {}).get("home_wifi") is True and not self.public_url
+
+    @property
     def connect_url(self) -> str:
         """The Claude app's address: a tunnel that carries only what the app needs."""
         return str(self.raw.get("server", {}).get("connect_url", ""))

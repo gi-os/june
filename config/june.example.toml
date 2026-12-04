@@ -18,6 +18,9 @@ data_dir = "data"          # wiki, archive, indexes
 # public_url = "https://<home-server>.<tailnet>.ts.net"
 # Optional GitHub noreply address for commits June makes in its workspace.
 # git_commit_email = "15931917+gi-os@users.noreply.github.com"
+# Home Wi-Fi without Tailscale: https with the server's own key on the network, which the phone pins
+# when it pairs, and plain http on 127.0.0.1 only. No browser on this listener. `june setup` sets it.
+# home_wifi = false
 
 [you]
 # What June calls you in chat. Left out, June doesn't guess.

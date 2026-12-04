@@ -22,12 +22,16 @@ log = logging.getLogger("june.approvals")
 router = APIRouter(tags=["Actions and drafts"])
 
 # Addresses Tailscale gives out. Traffic between them is encrypted.
+HOME = "june_home"  # ``home_listener.HOME``: the scope mark of the home Wi-Fi listener
 TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 
 
 def came_privately(request: Request) -> bool:
     """True if nobody on the network in between could have read or forged this request:
-    it used https, came from this machine, or came over Tailscale."""
+    it used https, came from this machine, or came over Tailscale. The home Wi-Fi listener (the server's own key, which
+    the phone pins) counts from which listener took it, never from a header."""
+    if request.scope.get(HOME):
+        return True
     if request.url.scheme in ("https", "wss"):
         return True
     try:

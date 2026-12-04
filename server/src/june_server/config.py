@@ -50,6 +50,9 @@ class ServerSettings:
     # off when the server can be reached from the internet (a tunnel, say).
     docs: bool = True
     git_commit_email: str = DEFAULT_GIT_COMMIT_EMAIL
+    # Home Wi-Fi without Tailscale (contract: Home Wi-Fi): serve https with the server's own key on the network,
+    # pinned by the phone, and plain http on 127.0.0.1 only. `june setup`'s "Home network only" turns it on.
+    home_wifi: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.git_commit_email, str) or not GITHUB_NOREPLY_EMAIL.fullmatch(self.git_commit_email):
