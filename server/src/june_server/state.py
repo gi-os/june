@@ -128,7 +128,6 @@ from .budgets import Budgets, metered
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
 from . import cards as one_time
 from .cards import CardError
-from .browser import page_totals, spending_reasons
 from .grants import Grants
 from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
@@ -2444,6 +2443,8 @@ class State:
         when June doesn't do it and says why. Raises ``HandOver`` when there is nothing she can show: no total, or a card the
         site holds and no switch for it."""
         from decimal import Decimal
+
+        from .browser import page_totals, spending_reasons
 
         goes_to = info.get("href") or origin_of(info.get("sends_to") or "")
         if refusal := too_far_to_show(goes_to):  # the card could not show where it goes, so there is nothing to ask about
