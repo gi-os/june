@@ -622,7 +622,7 @@ def test_a_long_title_is_checked_whole(phone):
 def test_a_grant_for_one_title_cant_clear_the_approval_another_title_in_the_batch_needs(phone):
     state = june(phone)
     state.gate.sentinel.add_rule("reminders.add", "Pay *", "ask")
-    state.grants.add(kind="reminders.add", target="Buy milk", mode="until", until=max(clock.now(), dt.datetime.now().astimezone()) + dt.timedelta(hours=2))
+    state.grants.add(made_by="terminal", kind="reminders.add", target="Buy milk", mode="until", until=max(clock.now(), dt.datetime.now().astimezone()) + dt.timedelta(hours=2))
     said, _, _, proposal = line_of(phone, state, "add_to_reminders", {}, items=[{"title": "Buy milk"}, {"title": "Pay Dana"}])
     assert proposal is not None and [d.value for d in proposal.details][1] == "Pay Dana" and tasks(phone) == []  # the whole batch waits
     line_of(phone, state, "add_to_reminders", {}, items=[{"title": "Buy milk"}])  # the grant still covers what it was for
