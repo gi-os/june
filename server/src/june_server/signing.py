@@ -37,8 +37,8 @@ from pathlib import Path
 
 from . import clock, intents
 from .errors import ApiError
-from .home import write_private
 from .models import Proposal, ProposalDetail, iso
+from .saving import NotSaved, Saver
 
 log = logging.getLogger("june.signing")
 
@@ -55,6 +55,7 @@ class Moving:
 
     def __init__(self, data_dir: Path, current: Iterable[str] = ()) -> None:
         self._path = data_dir / FILE
+        self.saver = Saver(data_dir)  # saving.py: the server gives every store the same one
         self._lock = threading.Lock()
         self._before: set[str] = set()
         self._signed_only = False
@@ -76,18 +77,20 @@ class Moving:
             log.warning("%s can't be read. Every approval must be signed until it is fixed.", self._path)
             self._signed_only = True
 
-    def _save(self, moved_at: str | None = None) -> bool:
-        """Write the file. False if it couldn't be written (what is in memory is right, the file is behind)."""
+    def _text(self, moved_at: str | None = None) -> str:
         saved: dict = {"signed_only": self._signed_only, "paired_before": sorted(self._before), "first_app": self._first_app}
         try:
             old = json.loads(self._path.read_text(encoding="utf-8"))
             saved["moved_at"] = old.get("moved_at") or moved_at
         except (OSError, ValueError, AttributeError):
             saved["moved_at"] = moved_at or iso(clock.now())
+        return json.dumps(saved, indent=2)
+
+    def _save(self, moved_at: str | None = None) -> bool:
+        """Write the file. False if it couldn't be written (what is in memory is right, the file is behind)."""
         try:
-            write_private(self._path, json.dumps(saved, indent=2))
-        except OSError as problem:
-            log.warning("Couldn't save %s: %s", self._path, problem.strerror)
+            self.saver.write(self._path, self._text(moved_at), takes=False)
+        except NotSaved:
             return False
         return True
 
@@ -114,9 +117,11 @@ class Moving:
             self._first_app = device_id
             if signs:
                 self._signed_only = True
-            if not self._save():
+            try:
+                self.saver.write(self._path, self._text(), takes=False)  # pairing gives power: written first (saving.py)
+            except NotSaved:
                 self._first_app, self._signed_only = was
-                raise ApiError(503, "unavailable", "June couldn't save the pairing. Try again.")
+                raise
             self._undo = (device_id, was)
 
     def passkey_made(self, device_id: str) -> None:
@@ -126,9 +131,7 @@ class Moving:
             if self._first_app != device_id or self._signed_only:
                 return
             self._signed_only = True
-            if not self._save():
-                self._signed_only = False
-                raise ApiError(503, "unavailable", "June couldn't save the passkey. Try again.")
+            self.saver.write(self._path, self._text(), takes=True)  # signed only on makes June do less: it stays on, and ``NotSaved`` says so
 
     def pairing_failed(self, device_id: str) -> None:
         """The device ``app_paired`` was told about wasn't saved after all: put back what was before it."""
@@ -153,9 +156,12 @@ class Moving:
         with self._lock:
             was = self._signed_only
             self._signed_only = bool(on)
-            if not self._save():
-                self._signed_only = was  # unchanged, rather than on now and off after a restart
-                raise ApiError(503, "unavailable", "June couldn't save the setting. Try again.")
+            try:
+                self.saver.write(self._path, self._text(), takes=bool(on))  # on makes June do less: it stays on if it can't be saved
+            except NotSaved:
+                if not on:
+                    self._signed_only = was  # off lets more through: unchanged, rather than off now and on after a restart
+                raise
 
 
 # --- checking an approval -------------------------------------------------------------------------

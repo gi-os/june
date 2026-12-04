@@ -19,6 +19,7 @@ from june_server.brain_watch import CARD_ID, BrainWatch, said
 from june_server.config import BrainSettings, CheckinSettings, GpuSettings, WorkerSettings
 from june_server.doctor import Doctor
 from test_chat import send
+from test_gate import FakeRun, tool_call
 from test_real_server import real_settings, start  # noqa: F401 (fixture)
 
 MAIN, FAST = "main-model", "fast-model"
@@ -454,6 +455,84 @@ def test_a_policy_file_that_stops_june_is_told_apart_from_the_model_box(june, bo
     june.client.portal.call(june.watch.look_at_policy)
     assert lines(june, "my policy file reads again") == ["my policy file reads again, so i can do things again"]
     assert brain_watch.POLICY_CARD not in [c["id"] for c in june.client.get("/v1/today").json()["cards"]]
+
+
+# --- June stops herself, and the owner is told why (#467) --------------------------------------------------------------
+
+
+class ScriptedBrain:
+    """A model that must not be asked: a task June stopped herself never gets to its first round."""
+
+    where, model = "local", "test-model"
+
+    def __init__(self, act: bool = True) -> None:
+        self.calls, self.act = 0, act
+
+    async def call(self, messages, tools=None, choice=None):
+        self.calls += 1
+        if not self.act:
+            return {"content": "all done"}
+        return {"content": "", "tool_calls": [tool_call("write_file", path="plan.md", content="step one")]}
+
+
+def desk_task(june, act: bool = True) -> tuple[FakeRun, ScriptedBrain]:
+    run, brain = FakeRun(), ScriptedBrain(act)
+    june.client.portal.call(june.state._work_on, run, brain, "Plan", "write a plan")
+    return run, brain
+
+
+def card_ids(june) -> list[str]:
+    return [c["id"] for c in june.client.get("/v1/today").json()["cards"]]
+
+
+def test_a_task_stopped_by_a_policy_file_she_cannot_read_says_so_and_the_card_comes_at_once(june, box):
+    (june.data / "sentinel.json").write_text(json.dumps({"verdicts": {"mail.send": "Allow"}}))  # "Allow" is not a verdict
+    run, brain = desk_task(june)
+    assert brain.calls == 0 and not (june.state.commands.workspace / "plan.md").exists()
+    assert ("step", {"summary": "June's policy file can't be read"}) in run.events
+    assert run.events[-2][1]["text"] == "June's policy file can't be read, so this stopped"  # not "June is paused"
+    assert run.events[-1] == ("status", {"status": "failed"})
+    assert brain_watch.POLICY_CARD in card_ids(june)  # now, not at the next look a minute away
+    assert len(lines(june, "i can talk, but i can't do anything right now")) == 1
+    desk_task(june)  # a second task stops the same way, and Today and the chat are not told again
+    assert len(lines(june, "i can talk, but i can't do anything right now")) == 1
+    assert card_ids(june).count(brain_watch.POLICY_CARD) == 1
+
+
+def test_a_task_stopped_by_a_pause_the_owner_asked_for_still_says_paused(june, box):
+    june.state.gate.sentinel.pause("away for the weekend", by="terminal")
+    run, brain = desk_task(june)
+    assert brain.calls == 0 and run.events[-2][1]["text"] == "June is paused, so this stopped"
+    assert not [event for event in run.events if event[0] == "step"]  # nothing of hers is wrong: no reason to give
+    assert brain_watch.POLICY_CARD not in card_ids(june) and brain_watch.LOG_CARD not in card_ids(june)
+
+
+def test_a_task_stopped_by_a_log_she_cannot_write_says_so_and_the_card_stays_until_it_is_fixed(june, box):
+    audit = june.data / "audit.jsonl"
+    june.state.gate.sentinel.check_now("file.write", "a.txt")  # the log has a line
+    audit.chmod(0o400)
+    try:
+        run, brain = desk_task(june)
+        assert brain.calls == 0 and not (june.state.commands.workspace / "plan.md").exists()
+        assert ("step", {"summary": "June can't write her log (Permission denied)"}) in run.events
+        assert run.events[-2][1]["text"] == "June can't write her log (Permission denied), so this stopped"
+        assert run.events[-1] == ("status", {"status": "failed"})
+        assert brain_watch.LOG_CARD in card_ids(june) and brain_watch.POLICY_CARD not in card_ids(june)
+        told = lines(june, "I can talk, but I can't act right now because I can't write my log")
+        assert len(told) == 1 and told[0].endswith("(Permission denied). I'll pick it up as soon as it's fixed.")
+        assert str(june.data) not in told[0]
+        desk_task(june)  # again, and at the next look too: Today and the chat are not told again
+        june.client.portal.call(june.watch.look_at_gate)
+        assert len(lines(june, "I can talk, but I can't act right now")) == 1 and card_ids(june).count(brain_watch.LOG_CARD) == 1
+        assert json.loads((june.data / "brain.json").read_text())["log_problem"] == "Permission denied"
+    finally:
+        audit.chmod(0o600)
+    june.client.portal.call(june.watch.look_at_gate)
+    assert lines(june, "I can write my log again") == ["I can write my log again, so I can act again."]
+    assert brain_watch.LOG_CARD not in card_ids(june)
+    assert json.loads((june.data / "brain.json").read_text())["log_problem"] is None
+    run, brain = desk_task(june, act=False)  # and a task goes on to its first round again
+    assert brain.calls == 1 and run.events[-1] == ("status", {"status": "done"})
 
 
 # --- slow after a switch of models ---------------------------------------------------------------------------------

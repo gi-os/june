@@ -54,6 +54,7 @@ from pathlib import Path
 from .errors import ApiError
 from .home import PAIRING_CODE_FILE, write_private
 from .models import iso
+from .saving import NotSaved, Saver
 from .signing import Moving
 
 log = logging.getLogger("june.pairing")
@@ -212,6 +213,7 @@ class Devices:
         self._now = now  # for pauses
         self._epoch = epoch  # for the window, which another process writes, and for last_seen
         self._lock = threading.RLock()  # one pairing at a time: a code works once
+        self.saver = Saver(data_dir)  # saving.py: the server gives every store the same one
         self._addresses: dict[str, _Address] = {}
         self._window_wrong = 0
         self._window_seen: str | None = None  # the window the overall count belongs to
@@ -294,12 +296,11 @@ class Devices:
             return  # keep what is known; the file is probably being replaced
         self._stamp = stamp
 
-    def _save(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        scratch = self._path.with_suffix(".tmp")
-        scratch.write_text(json.dumps(self._devices, indent=2))
-        os.chmod(scratch, 0o600)
-        scratch.replace(self._path)
+    def _save(self, takes: bool = True) -> None:
+        """Write the devices (saving.py), ``NotSaved`` (a 503) when they can't be. The default is that the change is in effect
+        already and only takes power away (a phone removed): it stays, and is tried again. Pairing and letting a device in give
+        power: ``takes=False``, and nothing is kept if they can't be written."""
+        self.saver.write(self._path, json.dumps(self._devices, indent=2), takes=takes)
         self._stamp = self._stat()
 
     # -- the window --
@@ -409,8 +410,8 @@ class Devices:
                 self.moving.app_paired(record["id"], signs=bool(record.get("keys")))
             self._devices[_digest(token)] = record
             try:
-                self._save()
-            except OSError:
+                self._save(takes=False)
+            except (OSError, NotSaved):  # a device that couldn't be written down is not paired
                 self._devices.pop(_digest(token), None)
                 if scope == "app":
                     self.moving.pairing_failed(record["id"])
@@ -488,8 +489,8 @@ class Devices:
                 if current is None:
                     return  # removed meanwhile, here or by `june devices revoke`: do not bring it back
                 current["last_seen"] = iso(self._moment())
-                self._save()
-        except OSError:
+                self._save(takes=False)  # nothing in it to keep and try again
+        except (OSError, NotSaved):
             log.warning("Could not save when a device was last seen.")  # best effort: never fail the request
 
     def key_of(self, token: str) -> str | None:
@@ -580,10 +581,17 @@ class Devices:
                 if record["id"] == device_id:
                     if proof(record) != (keys or None):
                         return False
+                    waiting = record.get("waiting_on")
                     record["let_in"] = True
                     record.pop("waiting_on", None)
-                    self._save()
-                    self._noted("device_let_in", record, by or "approval", actor, "can approve now")
+                    try:
+                        self._save(takes=False)  # lets it approve: written first, and not done if it can't be
+                    except (OSError, NotSaved):
+                        record["let_in"] = False
+                        if waiting:
+                            record["waiting_on"] = waiting
+                        raise
+                    self._noted("device_let_in", record, by or "approval", actor, "can approve now")  # a line only for what was saved
                     return True
         return False
 
