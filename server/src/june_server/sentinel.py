@@ -43,16 +43,19 @@ A command line comes with it: ``python -m june_server.sentinel status|tail|verif
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
 import hashlib
 import json
 import logging
 import os
 import re
+import secrets
 import sys
 import threading
 import time
 from collections import defaultdict, deque
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from fnmatch import fnmatchcase
@@ -62,6 +65,7 @@ from urllib.parse import urlsplit
 
 from . import clock
 from .redact import redact
+from .saving import SPACE, NotSaved, Saver
 
 try:  # one writer at a time across processes, where the system can lock a file
     import fcntl
@@ -73,8 +77,13 @@ log = logging.getLogger("june.sentinel")
 Verdict = Literal["allow", "ask", "deny"]
 ORDER: dict[str, int] = {"allow": 0, "ask": 1, "deny": 2}
 GENESIS = "0" * 64
+LOG_GONE = "the log file is gone: put it back, or restart June to start a new one"
 HOUR, DAY = 3600, 86400
 MOST_TARGET, MOST_DETAIL, MOST_RESULT = 300, 600, 300
+MOST_WAITING = 200  # lines that could not be written yet, kept to write when there is room (past this the oldest are dropped, and counted)
+HALF_LINES = "audit.half-lines"  # where a half line cut off the end of the log is kept
+STATE_FILE = "audit.state"  # beside the log: its last line's number and hash, and whether lines are owed (a second place to look)
+NOTE_KINDS = frozenset({"audit_repaired", "log_missing", "log_shorter", "log_changed", "log_gap"})  # lines whose news is for the owner
 
 
 @dataclass(frozen=True)
@@ -231,6 +240,8 @@ class Decision:
     trigger: str = "you"
     source: str = ""
     task: str = ""
+    # Whether the check was made after outside text (the gate's taint): a proposal made from it says so (``read_outside``).
+    tainted: bool = False
 
     @property
     def allowed(self) -> bool:
@@ -316,6 +327,27 @@ def clean_target(value: Any) -> str:
     return clean_text(text, MOST_TARGET)
 
 
+def _alive(pid: Any) -> bool:
+    """Whether a process with this id is running (the one that left a marker, or another that has taken its number)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # it is there, and is another user's
+    except OSError:
+        return False
+    return True
+
+
+def _no_room(problem: BaseException) -> bool:
+    """Whether a log write failed for lack of room on the disk (or in the account's share of it)."""
+    cause = problem.__cause__ if isinstance(problem, AuditError) else problem
+    return isinstance(cause, OSError) and cause.errno in SPACE
+
+
 def _why(problem: BaseException) -> str:
     """Why a file couldn't be used, in a few plain words ("Permission denied"), never with its path."""
     cause = problem.__cause__ if isinstance(problem, AuditError) and problem.__cause__ is not None else problem
@@ -355,6 +387,7 @@ class Sentinel:
         now: Callable[[], Any] = clock.now,
         monotonic: Callable[[], float] = time.monotonic,
         repair: bool = True,
+        write_bytes: Callable[[int, Any], int] = os.write,
     ) -> None:
         self.data_dir = Path(data_dir)
         self._repair = repair
@@ -380,8 +413,24 @@ class Sentinel:
         self._audit_error = ""
         self._audit_why = ""  # the same, in a few plain words for the owner
         self._log_trouble = ""  # why the last write to the log failed, until one works (``log_problem``)
-        self._pending_repair = False
+        self._half = 0  # bytes of a half line the log ends in, as last seen: cut off before anything is added (``_mend``)
+        self._owed: list[dict[str, Any]] = []  # lines that say what happened to the log (a cut, a loss) and are not written yet: each ``{"entry", "half"}``
+        self.state_path = self.data_dir / STATE_FILE
+        self._state: dict[str, Any] = {}  # the state beside the log as this process last read or wrote it (every change starts from the file, not from this)
+        self._compared = False  # whether this process has compared it with the log yet: once, before its first line, under the log's lock
+        self._owed_since = ""  # when the first line that is still owed was made
+        self._me = f"{os.getpid()}-{secrets.token_hex(3)}"  # this process's name in the state: what it left owed is its own, and only it changes it
+        self._marked = False  # whether this process has set its marker (some of its lines are kept)
+        self._in_flock = False  # whether this thread holds the log's lock (see ``_locked``)
+        self.notes: list[tuple[int, str, str]] = []  # what the log says happened to it, for the owner: (line number, kind, words)
+        self._write_bytes = write_bytes  # a test stands in for the disk with its own
+        self._waiting: deque[dict[str, Any]] = deque()  # lines that could not be written yet: written, in order, when there is room
+        self._lost = [0, "", ""]  # lines dropped from the waiting ones (too many), and the time of the first and of the last
+        self.repairs: list[tuple[int, int]] = []  # each half line cut off the log: the number of the line that says so, and its bytes
         self._mark: tuple[tuple[int, int] | None, dict | None] = (None, None)  # the pause file as last read
+        self.saver = Saver(self.data_dir)  # saving.py: the server gives every store the same one
+        self._held: dict | None = None  # a pause that is in effect but could not be written yet
+        self.on_change: Callable[[], None] | None = None  # told when what the gate shows may have changed (``changed``)
         self._load_policy(force=True)
         self._start_audit()
 
@@ -537,9 +586,10 @@ class Sentinel:
             info = self.pause_path.stat()
         except FileNotFoundError:
             self._mark = (None, None)
-            return self._policy.paused
+            return self._held or self._policy.paused  # a pause that couldn't be written yet is a pause
         except OSError as problem:  # cannot even look: stay paused
             return {"since": "", "by": "sentinel", "reason": f"The pause file cannot be checked ({problem.__class__.__name__})"}
+        self._held = None  # written now: the file says it, and a `june resume` that removes it is heard
         seen = (info.st_mtime_ns, info.st_size)
         if self._mark[0] != seen:
             try:
@@ -547,7 +597,7 @@ class Sentinel:
             except (OSError, ValueError):
                 raw = {}
             raw = raw if isinstance(raw, dict) else {}
-            self._mark = (seen, {key: str(raw.get(key) or "") for key in ("since", "by", "reason")})
+            self._mark = (seen, {key: str(raw.get(key) or "") for key in ("since", "by", "reason", "kind")})
         return self._mark[1]
 
     @property
@@ -556,33 +606,65 @@ class Sentinel:
             self._load_policy()
             return self._current_pause() is not None
 
-    def pause(self, reason: str = "", by: str = "owner") -> None:
+    def changed(self) -> None:
+        """Tell whoever watches the gate that what it shows may have changed: a pause, a resume, a cap. Never raises."""
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception:  # noqa: BLE001 - telling is a bonus: a pause or a resume has happened whether or not it is told
+                log.exception("Couldn't tell what watches the gate that it changed")
+
+    def pause(self, reason: str = "", by: str = "owner", *, kind: str = "", device: str = "") -> None:
         """June stops acting. Reading still works. Lasts until ``resume``, across restarts.
 
         Kept in its own file, so it works, and is still there after a repair, when the policy file
-        cannot be read."""
-        with self._lock:
-            mark = {"since": self._now().isoformat(), "by": clean_text(by, 60), "reason": clean_text(reason, 200)}
-            try:
-                self.data_dir.mkdir(parents=True, exist_ok=True)
-                scratch = self.pause_path.with_suffix(".tmp")
-                descriptor = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(descriptor, "w") as handle:
-                    handle.write(json.dumps(mark, indent=2, sort_keys=True) + "\n")
-                scratch.replace(self.pause_path)
-            except OSError as problem:
-                raise ValueError(f"Could not save the pause ({problem.__class__.__name__}). Check the data folder.") from None
-            self._append({"ev": "admin", "kind": "pause", "detail": clean_text(reason, MOST_DETAIL), "by": clean_text(by, 60)})
+        cannot be read. A pause takes power away, so it is in effect first and written second (saving.py): when it
+        can't be written yet it holds all the same, ``NotSaved`` says so (a restart would undo it), and the writing
+        is tried again until it works.
 
-    def resume(self, by: str = "owner") -> None:
-        with self._lock:
-            if self.policy_path.exists():  # a pause an older file holds; a file that cannot be read raises, and nothing changes
-                self._edit_policy(lambda c: c.pop("paused", None))
-            try:
-                self.pause_path.unlink(missing_ok=True)
-            except OSError as problem:
-                raise ValueError(f"Could not lift the pause ({problem.__class__.__name__}). Delete {self.pause_path.name} yourself.") from None
-            self._append({"ev": "admin", "kind": "resume", "by": clean_text(by, 60)})
+        ``kind`` is who paused, as its own word and not a name anyone can type: ``terminal`` (the command line, also the
+        default for ``by="terminal"``), ``device`` (with its id in ``device``, and its name in ``by``). The gate stopping
+        herself is not written here. What the app shows as ``by`` follows ``kind``, so a phone named "June" is a phone."""
+        try:
+            with self._lock:
+                kind = kind or ("terminal" if by == "terminal" else "")
+                mark = {"since": self._now().isoformat(), "by": clean_text(by, 60), "reason": clean_text(reason, 200)}
+                if kind:
+                    mark["kind"] = clean_text(kind, 20)
+                if device:
+                    mark["device"] = clean_text(device, 60)
+                self._held = mark
+                unsaved: NotSaved | None = None
+                try:
+                    self.saver.write(self.pause_path, json.dumps(mark, indent=2, sort_keys=True) + "\n", takes=True)
+                except NotSaved as problem:
+                    unsaved = problem
+                entry = {"ev": "admin", "kind": "pause", "detail": clean_text(reason, MOST_DETAIL), "by": clean_text(by, 60)}
+                if device:
+                    entry["device"] = clean_text(device, 60)
+                self._append(entry)
+        finally:
+            self.changed()  # with this lock let go: telling asks the devices for their list, and a device change holds theirs and asks this one
+        if unsaved is not None:
+            raise unsaved
+
+    def resume(self, by: str = "owner", *, device: str = "") -> None:
+        try:
+            with self._lock:
+                if self.policy_path.exists():  # a pause an older file holds; a file that cannot be read raises, and nothing changes
+                    self._edit_policy(lambda c: c.pop("paused", None))
+                try:
+                    self.pause_path.unlink(missing_ok=True)
+                except OSError as problem:
+                    raise ValueError(f"Could not lift the pause ({problem.__class__.__name__}). Delete {self.pause_path.name} yourself.") from None
+                self._held = None  # lifted: and a pause still waiting to be written is not wanted any more
+                self.saver.cancel(self.pause_path)
+                entry = {"ev": "admin", "kind": "resume", "by": clean_text(by, 60)}
+                if device:
+                    entry["device"] = clean_text(device, 60)
+                self._append(entry)
+        finally:
+            self.changed()  # with this lock let go (see ``pause``)
 
     def file_says(self, kind: str) -> Verdict | None:
         """What the policy file's profile and verdicts say for ``kind`` (not its rules), or None."""
@@ -715,6 +797,8 @@ class Sentinel:
             verdict, rule, switched_off = "deny", "setting", "Sending mail is switched off"
         if kind == "mcp.trusted" and self.autonomy is not None and self.autonomy.choice_for("mcp.call") == "deny":
             verdict, rule = "deny", "setting"  # Never for Use connected services stops a tool the config trusts too
+        if kind in ("command.safe", "command.workspace") and self.autonomy is not None and self.autonomy.choice_for("command.run") == "deny":
+            verdict, rule = "deny", "setting"  # Never for Run commands means no command at all: the read-only ones too
         if ORDER[verdict] < ORDER[spec.floor]:
             verdict, rule = spec.floor, "floor"
         reason = {"default": "", "unknown": "June does not know this kind of action", "setting": "Your settings say so", "policy": "Your settings say so", "rule": "A rule of yours says so", "floor": "This always needs your OK"}[rule]
@@ -879,7 +963,7 @@ class Sentinel:
         while window and window[0] <= now - per:
             window.popleft()
         if len(window) >= most:
-            return f"Too many {kind} actions ({most} in {_span_words(per)}). Try later."
+            return f"Too many {LIMIT_WORDS.get(kind, 'actions of that kind')} ({most} in {_span_words(per)}). Try later."
         window.append(now)
         return ""
 
@@ -939,7 +1023,7 @@ class Sentinel:
                     log.warning("audit write failed: %s", problem)
             return Decision(
                 verdict, reason, name, rule, seq, grant=granted if verdict == "allow" else "", trigger=trigger or "you",
-                source=source, task=task,
+                source=source, task=task, tainted=bool(tainted),
             )
 
     async def check(
@@ -988,7 +1072,7 @@ class Sentinel:
             if amount is not None and amount >= 0:  # counted even if the line below can't be written
                 self._spent.append((self._now().date().isoformat(), amount))
             try:
-                self._append(entry)
+                self._append(entry, keep=True)  # what already happened: kept, and written when there is room
             except AuditError as problem:
                 log.warning("audit write failed: %s", problem)
 
@@ -1036,16 +1120,59 @@ class Sentinel:
         self.record(kind, target, "ok", ref=decision.id, approval=approval, spent=cost if KINDS.get(decision.kind, UNKNOWN).spends else None)
         return Guarded(decision, ran=True, value=value, approval=approval)
 
-    def admin(self, kind: str, target: str = "", detail: str = "", by: str = "owner") -> None:
-        """An ``admin`` line in the log: a grant made or ended, say. Never raises."""
+    def admin(self, kind: str, target: str = "", detail: str = "", by: str = "owner", device: str = "") -> None:
+        """An ``admin`` line in the log: a grant made or ended, a device added or removed, say. ``device`` is the id of
+        the device that did it, when one did (``by`` is only the name it was given). Never raises."""
         entry: dict[str, Any] = {"ev": "admin", "kind": clean_text(kind, 40), "by": clean_text(by, 60)}
+        if device:
+            entry["device"] = clean_text(device, 60)
         if target:
             entry["target"] = clean_target(target)
         if detail:
             entry["detail"] = clean_text(detail, MOST_DETAIL)
         with self._lock:
             try:
-                self._append(entry)
+                self._append(entry, keep=True)  # what already happened: kept, and written when there is room
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
+
+    def approval(
+        self, kind: str, target: str, result: str, *, proposal: str, device: str = "", by: str = "", signed_with: str = "",
+    ) -> None:
+        """An ``approval`` line: you said yes or no to a proposal (``result`` is ``approved`` or ``denied``), on which
+        device (its id, and the name you gave it) and with which key (``tap``, ``auth`` or ``none``). Written when the
+        answer is taken, before what was approved starts. Never raises: the action that follows writes its own line first,
+        and does not run when the log can't be written."""
+        entry: dict[str, Any] = {"ev": "approval", "kind": kind_name(kind), "target": clean_target(target), "result": clean_text(result, 20)}
+        entry["approval"] = clean_text(proposal, 60)
+        if device:
+            entry["device"] = clean_text(device, 60)
+        if by:
+            entry["by"] = clean_text(by, 60)
+        if signed_with:
+            entry["signed_with"] = clean_text(signed_with, 20)
+        with self._lock:
+            try:
+                self._append(entry, keep=True)  # what already happened: kept, and written when there is room
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
+
+    def refused(self, kind: str, target: str, reason: str, *, rule: str, detail: str = "", source: str = "", trigger: str = "you") -> None:
+        """A ``check`` line for something turned away before the policy was asked (a request out of a room to a private
+        address): verdict ``deny``, with the ``rule`` and the ``reason``. It counts against no limit. Never raises."""
+        entry: dict[str, Any] = {
+            "ev": "check", "kind": kind_name(kind), "target": clean_target(target), "verdict": "deny", "rule": clean_text(rule, 20),
+            "reason": clean_text(reason, 200),
+        }
+        if detail:
+            entry["detail"] = clean_text(detail, MOST_DETAIL)
+        if source:
+            entry["source"] = clean_text(source, 60)
+        if trigger and trigger != "you":
+            entry["trigger"] = clean_text(trigger, 20)
+        with self._lock:
+            try:
+                self._append(entry, keep=True)  # what already happened: kept, and written when there is room
             except AuditError as problem:
                 log.warning("audit write failed: %s", problem)
 
@@ -1078,47 +1205,255 @@ class Sentinel:
         with self._lock:
             try:
                 self.data_dir.mkdir(parents=True, exist_ok=True)
-                self._head = self._read_head(repair=self._repair)
-                if self._pending_repair:
-                    self._append({"ev": "admin", "kind": "audit_repaired", "detail": "the log ended in half a line, which was removed"})
+                self._head, self._half = self._read_head()
+                if self._repair:  # a server that starts looks at what happened to the log, and says so now; a command that only looks leaves it
+                    self._see_tail()
+                    if self.audit_path.exists() or self._read_state():
+                        try:
+                            with self._locked() as fd:  # the comparing happens in ``_mend``, where the head is read again under the lock
+                                self._mend(fd)
+                        except AuditError as problem:
+                            if not _no_room(problem):
+                                raise
+                            # The line saying so can't be written yet (the disk is still full): it is owed, and goes before the next
+                            # line. The log is not "unable to open" for that: it would never be written, and nothing would say it.
+                            log.warning("what happened to the audit log is owed a line (%s)", _why(problem))
             except (OSError, AuditError) as problem:
                 self._audit_error = str(problem)
                 self._audit_why = _why(problem)
                 log.warning("cannot open the audit log: %s", problem)
             self._rebuild_spent()
 
-    def _read_head(self, repair: bool = False) -> tuple[int, str, int]:
-        """The sequence number, hash and size of the audit file as it is now."""
+    def _read_head(self) -> tuple[tuple[int, str, int], int]:
+        """The sequence number, hash and size of the audit file as it is now, and the bytes of a half line it ends in (0 when
+        it ends in a whole one). The hash is that of the last whole line."""
         try:
             size = self.audit_path.stat().st_size
         except FileNotFoundError:
-            return 0, GENESIS, 0
+            return (0, GENESIS, 0), 0
         if size == 0:
-            return 0, GENESIS, 0
+            return (0, GENESIS, 0), 0
         with open(self.audit_path, "rb") as handle:
             handle.seek(max(0, size - 65536))
             tail = handle.read()
-        if not tail.endswith(b"\n"):
-            # A write that did not finish (power loss, a full disk). Cut the half line and say so.
+        half = 0
+        if not tail.endswith(b"\n"):  # a write that did not finish (power loss, a full disk, a writer that was killed)
             cut = tail.rfind(b"\n") + 1
-            if repair:
-                keep = size - (len(tail) - cut)
-                with open(self.audit_path, "r+b") as handle:
-                    handle.truncate(keep)
-                log.warning("audit log ended in half a line; removed it")
-                size, tail = keep, tail[:cut]
-                self._pending_repair = True
-            else:
-                tail = tail[:cut]
+            half, tail = len(tail) - cut, tail[:cut]
         lines = [line for line in tail.split(b"\n") if line.strip()]
         if not lines:
-            return 0, GENESIS, size
+            return (0, GENESIS, size), half
         try:
             last = json.loads(lines[-1])
-            return int(last["seq"]), str(last["hash"]), size
+            return (int(last["seq"]), str(last["hash"]), size), half
         except (ValueError, KeyError, TypeError):
             # The last line is not one of ours. Chain onto its bytes so the break stays visible.
-            return 0, hashlib.sha256(lines[-1]).hexdigest(), size
+            return (0, hashlib.sha256(lines[-1]).hexdigest(), size), half
+
+    @contextlib.contextmanager
+    def _locked(self):
+        """The log file open for adding, with the lock that lets one writer at a time in, across processes (the server and a
+        command in a terminal)."""
+        try:
+            fd = os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        except OSError as problem:
+            raise AuditError(str(problem)) from problem
+        try:
+            if fcntl:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                self._in_flock = True
+                yield fd
+            finally:
+                self._in_flock = False
+                if fcntl:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError as problem:
+            raise AuditError(str(problem)) from problem
+        finally:
+            os.close(fd)
+
+    def _mend(self, fd: int) -> None:
+        """Holding the lock, before a line is added: make sure the log ends in a whole line. A half line (a power cut, a
+        writer that stopped) is cut off and kept in a file of its own, and the next line says so. A new line never starts in
+        the middle of an old one, whoever writes it."""
+        first = not self._compared
+        if first or os.fstat(fd).st_size != self._head[2] or self._half:  # the first look, another process wrote, the file changed, or it ends in half a line
+            before = self._head[2]
+            self._head, self._half = self._read_head()
+            if self._head[2] > before:
+                self._see(before, self._head[2])  # what another process wrote, in case the owner should hear of it
+        if first:
+            self._compare_state()  # with the head just read under the lock: a line another process writes meanwhile is not "a shorter log"
+        if self._half:
+            half, keep = self._half, self._head[2] - self._half
+            self._set_aside(keep, half)
+            os.ftruncate(fd, keep)
+            self._head, self._half = (self._head[0], self._head[1], keep), 0
+            self._owe({"ev": "admin", "kind": "audit_repaired", "detail": f"the log ended in half a line ({half} bytes); it was set aside, and the log goes on from the last whole line"}, half)
+        while self._owed:  # the line that says so comes first; if it can't be written yet it is owed, and goes before the next one
+            owed = self._owed[0]
+            seq = self._put(fd, owed["entry"])
+            self._owed.pop(0)
+            self.notes.append((seq, owed["entry"]["kind"], owed["entry"]["detail"]))
+            if owed["half"]:
+                self.repairs.append((seq, owed["half"]))
+            if owed["clears"]:  # said: the markers it reported are not left for another start to say again
+                self._update_state(lambda state, names=tuple(owed["clears"]): self._forget(state, names))
+            log.warning("the audit log: %s", owed["entry"]["detail"])
+
+    def _owe(self, entry: dict[str, Any], half: int = 0, clears: Iterable[str] = ()) -> None:
+        """A line that says what happened to the log: written before the next line, whoever writes it."""
+        self._owed.append({"entry": {**entry, "by": "June"}, "half": half, "clears": list(clears)})
+
+    def _read_state(self) -> dict[str, Any]:
+        try:
+            raw = json.loads(self.state_path.read_text())
+        except (OSError, ValueError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def _update_state(self, change: Callable[[dict[str, Any]], None]) -> bool:
+        """Change what is remembered beside the log: the last line's number and hash, and what each process left owed. The file is
+        read as it is now, changed, and written back (temp and replace) under the lock every process takes on the log, so what
+        another process wrote since is never wiped by an old copy. A tiny file in the same folder: it protects against what happens
+        by accident (a log that is deleted, cut short or swapped), not against someone who can rewrite the folder. Best effort:
+        False when it could not be written (a disk that is full leaves it as it was)."""
+        try:
+            if self._in_flock:
+                return self._rewrite_state(change)
+            with self._locked():
+                return self._rewrite_state(change)
+        except AuditError:
+            return False
+
+    def _rewrite_state(self, change: Callable[[dict[str, Any]], None]) -> bool:
+        state = self._read_state()
+        change(state)
+        scratch = self.state_path.with_suffix(".tmp")
+        try:
+            handle = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(handle, (json.dumps(state, sort_keys=True) + "\n").encode())
+            finally:
+                os.close(handle)
+            os.replace(scratch, self.state_path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                scratch.unlink()
+            return False
+        self._state = state
+        return True
+
+    def _set_marker(self, state: dict[str, Any], count: int | None = None) -> None:
+        """This process's marker: lines of its own are kept, and how many once it knows (when it stops)."""
+        state.setdefault("owed", {})[self._me] = {"pid": os.getpid(), "since": self._owed_since, "count": count}
+
+    @staticmethod
+    def _forget(state: dict[str, Any], names: Iterable[str]) -> None:
+        owed = state.get("owed")
+        if isinstance(owed, dict):
+            for name in names:
+                owed.pop(name, None)
+            if not owed:
+                state.pop("owed", None)
+
+    def _compare_state(self) -> None:
+        """Once per process, holding the log's lock, before its first line: what was remembered beside the log, against the log
+        now. A log that is missing, shorter than it was, or whose last line is not the one remembered owes a line that says so,
+        and so does a cut whose line died with a process. A process that repairs (the server's start) also owes one for what the
+        processes that are gone left owed; a command never reports or clears another process's marker. Writes nothing."""
+        self._compared = True
+        state = self._read_state()
+        seq, last = self._head[0], self._head[1]
+        had, then = state.get("seq"), state.get("hash")
+        if isinstance(had, int) and had > 0:
+            if had > seq and seq == 0:
+                self._owe({"ev": "admin", "kind": "log_missing", "detail": f"the log before this one is missing: it ended at line {had}"})
+            elif had > seq:
+                self._owe({"ev": "admin", "kind": "log_shorter", "detail": f"the log is shorter than it was: it ended at line {had}, and now ends at line {seq}"})
+            elif had == seq and then and then != last:
+                self._owe({"ev": "admin", "kind": "log_changed", "detail": f"the last line of the log, line {seq}, is not the one June last wrote"})
+        for length in self._unaccounted_cuts():
+            self._owe({"ev": "admin", "kind": "audit_repaired", "detail": f"the log ended in half a line ({length} bytes) before a stop; it was set aside then, and the line saying so is written now"}, length)
+        owed = state.get("owed")
+        if self._repair and isinstance(owed, dict):
+            # A marker under this process's own number is its predecessor's: a server in a container has the same number at every start,
+            # and nothing else can hold that number while this process runs. Any other number is gone when no process has it.
+            gone = {
+                name: info for name, info in owed.items()
+                if name != self._me and isinstance(info, dict) and (info.get("pid") == os.getpid() or not _alive(info.get("pid")))
+            }
+            if gone:
+                counts = [info.get("count") for info in gone.values()]
+                since = min((str(info["since"]) for info in gone.values() if info.get("since")), default="")
+                known = all(isinstance(count, int) for count in counts)
+                total = sum(counts) if known else 0  # type: ignore[arg-type]
+                many = f"{total} lines" if known and total > 1 else "a line" if known and total == 1 else "an unknown number of lines"
+                detail = clean_text(f"{many} could not be written when June last stopped" + (f", the first at {since}" if since else ""), MOST_DETAIL)
+                self._owe({"ev": "admin", "kind": "log_gap", "detail": detail}, clears=list(gone))
+
+    def _unaccounted_cuts(self) -> list[int]:
+        """Pieces kept in ``audit.half-lines`` that no ``audit_repaired`` line in the log accounts for: a cut whose line died with a
+        process that stopped before there was room to write it (a kill as well as a normal stop). The newest are the ones left over,
+        at most 20 (a log the owner cleared would otherwise count every old piece). Reads the log whole, but only when there are pieces."""
+        try:
+            pieces = [len(raw) for raw in self.audit_path.with_name(HALF_LINES).read_bytes().split(b"\n") if raw]
+        except OSError:
+            return []
+        if not pieces:
+            return []
+        try:
+            with open(self.audit_path, "rb") as handle:
+                said = sum(1 for raw in handle if b'"kind":"audit_repaired"' in raw)
+        except OSError:
+            said = 0
+        return pieces[-min(len(pieces) - said, 20):] if len(pieces) > said else []
+
+    def _see(self, start: int, end: int) -> None:
+        """Lines another process wrote between two places in the log: what the owner should hear of (a cut, a loss) is noted."""
+        try:
+            with open(self.audit_path, "rb") as handle:
+                start = max(start, end - 1_048_576)
+                handle.seek(start)
+                data = handle.read(end - start)
+        except OSError:
+            return
+        self._note_lines(data.split(b"\n"))
+
+    def _see_tail(self) -> None:
+        """The last lines of the log when a server starts: what the terminal wrote while the server was off. Told once whatever
+        the number of starts, because what the owner is told is keyed by the line's number."""
+        for entry in read_tail(self.audit_path, 200):
+            self._note(entry)
+
+    def _note_lines(self, lines) -> None:
+        for raw in lines:
+            try:
+                self._note(json.loads(raw))
+            except ValueError:
+                continue
+
+    def _note(self, entry: Any) -> None:
+        if isinstance(entry, dict) and entry.get("ev") == "admin" and entry.get("kind") in NOTE_KINDS and isinstance(entry.get("seq"), int):
+            found = (entry["seq"], str(entry["kind"]), str(entry.get("detail") or ""))
+            if found not in self.notes:
+                self.notes.append(found)
+
+    def _set_aside(self, start: int, count: int) -> None:
+        """Keep the half line that is about to be cut off the log, so the cut loses nothing. The disk may be full: then it is
+        lost, and the log's next line still says it was cut."""
+        try:
+            with open(self.audit_path, "rb") as handle:
+                handle.seek(start)
+                piece = handle.read(count)
+            side = os.open(self.audit_path.with_name(HALF_LINES), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                self._write_bytes(side, piece + b"\n")
+            finally:
+                os.close(side)
+        except OSError as problem:
+            log.warning("couldn't keep the half line of the audit log (%s)", _why(problem))
 
     def _rebuild_spent(self) -> None:
         """What was committed earlier today, read back from the log after a restart."""
@@ -1141,48 +1476,127 @@ class Sentinel:
             except (ValueError, AttributeError):
                 continue
 
-    def _append(self, entry: dict[str, Any]) -> int:
+    def _append(self, entry: dict[str, Any], *, keep: bool = False) -> int:
         """Add one line to the log, chained to the one before. Returns its sequence number. Remembers whether it
-        worked, for ``log_problem``."""
+        worked, for ``log_problem``. ``keep``: a line that says what already happened (a result, a grant, a device, an answer)
+        is kept when it can't be written, and written, in order, when there is room: its time is when it happened. A line
+        that comes before an action is never kept: the action doesn't run."""
+        entry = {**entry}
+        entry.setdefault("ts", self._now().isoformat())
         try:
+            self._flush_waiting()  # what could not be written before goes first, so the order is the order it happened in
             seq = self._write(entry)
         except AuditError as problem:
             self._log_trouble = _why(problem)
+            if keep:
+                self._wait(entry)
             raise
         self._log_trouble = ""
+        if not (self._waiting or self._owed or self._lost[0]):
+            self._owed_since = ""
+            if self._marked and self._update_state(lambda state: self._forget(state, (self._me,))):
+                self._marked = False  # nothing of this process's is owed any more
         return seq
+
+    def _wait(self, entry: dict[str, Any]) -> None:
+        """Keep a line that could not be written. Past ``MOST_WAITING`` the oldest is dropped and counted: the log then says
+        how many lines it lost and when, so it has a gap that says so, not one that is only there."""
+        if not self._marked:
+            self._owed_since = self._owed_since or str(entry.get("ts", ""))
+            self._marked = self._update_state(self._set_marker)  # if this process is killed, the next start knows some of its lines were owed
+        if len(self._waiting) >= MOST_WAITING:
+            gone = self._waiting.popleft()
+            self._lost[0] += 1
+            self._lost[1] = self._lost[1] or str(gone.get("ts", ""))
+            self._lost[2] = str(gone.get("ts", ""))
+        self._waiting.append(entry)
+
+    def _flush_waiting(self) -> None:
+        """Write what could not be written before, in order. Raises ``AuditError`` while it still can't be written."""
+        if self._lost[0]:
+            count, first, last = self._lost
+            self._write({"ev": "admin", "kind": "log_gap", "by": "June", "detail": clean_text(f"{count} line{'s' if count != 1 else ''} could not be written between {first} and {last}, and {'are' if count != 1 else 'is'} lost", MOST_DETAIL)})
+            self._lost = [0, "", ""]
+        while self._waiting:
+            self._write({**self._waiting[0], "late": True})  # "late": written after it happened (its ``ts`` is when it did)
+            self._waiting.popleft()
+
+    def leave(self) -> None:
+        """A process that ends, with lines still owed: leave the count beside the log, so the next start says how many were lost.
+        Best effort, and the reserve goes to it. A process that is killed can't: its marker says some were owed."""
+        with self._lock:
+            owed = len(self._waiting) + self._lost[0] + len(self._owed)
+            if owed:
+                self.saver.make_room()
+                self._update_state(lambda state: self._set_marker(state, owed))
+
+    def waiting_lines(self) -> int:
+        """How many lines are waiting to be written (a gap, or a cut half line, that is not yet in the log counts as one)."""
+        with self._lock:
+            return len(self._waiting) + (1 if self._lost[0] else 0) + len(self._owed)
+
+    def flush_waiting(self) -> int:
+        """Try to write the lines that are waiting. The server calls it on a timer, and once more when it stops. How many are
+        still waiting."""
+        with self._lock:
+            if self._waiting or self._lost[0] or self._owed:
+                try:
+                    self._append({"ev": "admin", "kind": "log_back", "detail": "the log can be written again", "by": "June"})
+                except AuditError:
+                    pass  # ``_append`` kept why
+            return len(self._waiting) + (1 if self._lost[0] else 0) + len(self._owed)
+
+    def _log_gone(self) -> bool:
+        """Whether the log had lines when this server last looked and the file is not there now: someone deleted or moved it.
+        Writing would start a new chain out of sight (``verify`` of the new file would say all is well), so June stops and
+        says so instead. A server that starts with no file has no lines to lose: that is a new log, not a gone one."""
+        return self._head[2] > 0 and not self.audit_path.exists()
 
     def _write(self, entry: dict[str, Any]) -> int:
         if self._audit_error:
             raise AuditError(self._audit_error)
-        entry = {**entry, "ts": self._now().isoformat()}
+        if self._log_gone():
+            raise AuditError("the log file is gone") from FileNotFoundError(errno.ENOENT, LOG_GONE)
+        with self._locked() as fd:
+            self._mend(fd)
+            return self._put(fd, entry)
+
+    def _put(self, fd: int, entry: dict[str, Any]) -> int:
+        """Holding the lock: one line, chained to the one before, written whole or not at all. A write that goes only part of
+        the way (a full disk) is cut back to where the line began, so the log never holds half a line, and the next writer, in
+        this process or in a terminal, starts on a clean one. A full disk gets the reserve (saving.py) and one more try."""
+        seq, previous, size = self._head
+        entry = {**entry}
+        entry.setdefault("ts", self._now().isoformat())
+        entry["seq"], entry["prev"] = seq + 1, previous
+        entry["hash"] = self._digest(previous, {key: value for key, value in entry.items() if key != "hash"})
+        line = (json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode()
         try:
-            fd = os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            self._put_whole(fd, line, size)
         except OSError as problem:
-            raise AuditError(str(problem)) from problem
+            if problem.errno not in SPACE or not self.saver.make_room():
+                raise
+            self._put_whole(fd, line, size)  # the megabyte kept for this is back on the disk
+        self._head = (seq + 1, entry["hash"], size + len(line))
+        self._update_state(lambda state: state.update(seq=seq + 1, hash=entry["hash"]))  # the last line, remembered beside the log (best effort)
+        return seq + 1
+
+    def _put_whole(self, fd: int, line: bytes, size: int) -> None:
+        """Write ``line``, all of it. If that can't be done, cut the file back to ``size`` (where the line would have begun)."""
+        rest = memoryview(line)
         try:
-            if fcntl:
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            try:
-                size = os.fstat(fd).st_size
-                if size != self._head[2]:  # another process wrote, or the file changed
-                    self._head = self._read_head(repair=False)
-                seq, previous, _ = self._head
-                entry["seq"], entry["prev"] = seq + 1, previous
-                entry["hash"] = self._digest(previous, {key: value for key, value in entry.items() if key != "hash"})
-                line = (json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode()
-                written = os.write(fd, line)
-                if written != len(line):
+            while rest:
+                written = self._write_bytes(fd, rest)
+                if not written:
                     raise OSError("short write")
-                self._head = (seq + 1, entry["hash"], size + len(line))
-                return seq + 1
-            finally:
-                if fcntl:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError as problem:
-            raise AuditError(str(problem)) from problem
-        finally:
-            os.close(fd)
+                rest = rest[written:]
+        except OSError:
+            try:
+                if os.fstat(fd).st_size > size:
+                    os.ftruncate(fd, size)
+            except OSError as problem:  # the next writer cuts it (``_mend``), or can't write, and says why
+                log.warning("couldn't cut a half line off the audit log (%s)", _why(problem))
+            raise
 
     def verify(self) -> Verification:
         """Read the whole log and check every link. Says where it first goes wrong."""
@@ -1206,6 +1620,9 @@ class Sentinel:
         with self._lock:
             if self._audit_error:
                 return self._log_why()
+            if self._log_gone():  # looking must not bring it back empty and quiet
+                self._log_trouble = LOG_GONE
+                return self._log_trouble
             try:
                 os.close(os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
             except OSError as problem:
@@ -1228,6 +1645,30 @@ class Sentinel:
             why = self.log_problem()
             return f"June can't write her log ({why})" if why else ""
 
+    def read_back(self, before: int | None = None) -> Iterator[dict[str, Any]]:
+        """The lines of the log, newest first, those with a ``seq`` below ``before``. Reads the file backwards in blocks, so
+        a long log is not read whole. A line that isn't one of ours is passed over. Changes nothing. Nothing when there is no
+        log yet; ``OSError`` when it can't be read."""
+        try:
+            handle = open(self.audit_path, "rb")
+        except FileNotFoundError:
+            return
+        with handle:
+            position, carried = handle.seek(0, os.SEEK_END), b""
+            while position > 0:
+                step = min(65536, position)
+                position -= step
+                handle.seek(position)
+                lines = (handle.read(step) + carried).split(b"\n")  # the older block, then the start of the line it ends in
+                carried = lines[0] if position > 0 else b""  # this block's first line may be cut: it goes with the next, older one
+                for raw in reversed(lines[1:] if position > 0 else lines):
+                    try:
+                        entry = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(entry, dict) and isinstance(entry.get("seq"), int) and (before is None or entry["seq"] < before):
+                        yield entry
+
     def summary(self) -> dict[str, Any]:
         """For a status screen: paused or not, today's spending, and the log's last line."""
         with self._lock:
@@ -1238,6 +1679,8 @@ class Sentinel:
                 "paused": paused is not None,
                 "paused_since": (paused or {}).get("since") or None,
                 "paused_reason": (paused or {}).get("reason") or None,
+                "paused_by": (paused or {}).get("by") or None,
+                "paused_kind": (paused or {}).get("kind") or None,  # terminal, gate or device: its own word, not a name anyone types
                 "profile": self._policy.profile,
                 "spent_today": str(self.spent_today()),
                 "daily_spending_cap": str(cap) if cap is not None else None,
@@ -1245,6 +1688,7 @@ class Sentinel:
                 "just_do_it_cap": str(just_do_it) if (just_do_it := self.caps_if()["just_do_it"]) is not None else None,
                 "audit_entries": self._head[0],
                 "audit_last_hash": self._head[1],
+                "save_problem": self.saver.problem or None,  # a change that couldn't be written, or no room left (saving.py)
                 "policy_problem": self._policy.broken or None,
                 "log_problem": self._log_why() or None,  # as far as is known: ``log_problem()`` looks
             }
@@ -1268,6 +1712,23 @@ def read_tail(path: Path, count: int = 50) -> list[dict[str, Any]]:
         except ValueError:
             continue
     return out[-count:]
+
+
+# What a kind's limit counts, in the words June may pass on to the owner (never the kind's own name: browser.checkout).
+LIMIT_WORDS = {
+    "command.run": "commands", "command.workspace": "commands that change the workspace", "file.write": "file writes",
+    "skill.write": "skill changes", "memory.write": "notes in memory", "pinned.write": "changes to your profile",
+    "job.create": "new jobs", "job.change": "job changes", "job.cancel": "job cancellations", "draft.write": "drafts",
+    "reminders.add": "reminders added", "reminders.done": "reminders ticked off", "reminder.write": "reminders",
+    "push.send": "notifications", "model.background": "background model calls", "net.fetch": "web requests",
+    "browser.navigate": "pages opened", "browser.click": "clicks", "browser.search": "searches", "browser.type": "texts typed",
+    "browser.submit": "forms sent", "browser.download": "downloads", "browser.signin": "sign-ins", "browser.checkout": "purchases",
+    "purchase": "purchases", "payment": "payments", "research.run": "research runs", "mail.send": "emails sent",
+    "message.send": "messages sent", "calendar.write": "calendar changes", "mail.file": "mails filed", "mail.draft": "mail drafts",
+    "app.write": "app changes", "app.remove": "app removals", "app.suggest": "app suggestions", "mcp.call": "tool calls",
+    "mcp.trusted": "tool calls", "mcp.signin": "connector sign-ins", "secret.read": "secrets read", "app.change": "changes by apps",
+    "app.spend": "app purchases", "app.install": "app installs", "app.link": "app links",
+}  # fmt: skip
 
 
 def _span_words(seconds: int) -> str:
@@ -1360,7 +1821,11 @@ def _run(args, sentinel: Sentinel) -> int:
     if args.command == "status":
         print(json.dumps(sentinel.summary(), indent=2))
     elif args.command == "pause":
-        sentinel.pause(" ".join(args.reason), by="terminal")
+        try:
+            sentinel.pause(" ".join(args.reason), by="terminal")
+        except NotSaved as problem:  # this is not the server: nothing is paused until the file is written
+            print(f"June is NOT paused. The pause could not be saved ({problem.why}). Free some space or fix the data folder, then run it again.", file=sys.stderr)
+            return 2
         print("June is paused. Reading still works. `resume` undoes it.")
     elif args.command == "resume":
         sentinel.resume(by="terminal")

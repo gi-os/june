@@ -26,6 +26,7 @@ wasn't, unchanged, in the owner's words or in what she read) is left out, so a l
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import json
 import logging
@@ -65,10 +66,14 @@ def text_hash(*parts: str) -> str:
 # --- wiki facts ---------------------------------------------------------------------------------
 
 
-def fact_outside(fact) -> bool:
-    """Whether a wiki fact is outside text: anything but the owner's own words."""
+def fact_outside(fact, alone=None) -> bool:
+    """Whether a wiki fact is outside text: anything but the owner's own words, except their own data that only they can
+    have written, when ``alone(fact)`` says so (their photos and visits, a reminder in a list of theirs alone: see
+    ``Importer.written_alone``)."""
     origin = getattr(fact, "origin", None)
     if origin is not None:
+        if origin == "your_data" and alone is not None and alone(fact):
+            return False
         return origin != OWN_ORIGIN
     if getattr(fact, "set_by", "june") == "you":
         return False
@@ -78,10 +83,66 @@ def fact_outside(fact) -> bool:
     return getattr(source, "kind", "") not in OWN_SOURCE_KINDS
 
 
-def pages_outside(pages: Iterable) -> bool:
+def pages_outside(pages: Iterable, alone=None) -> bool:
     """Whether any of these wiki pages holds outside text. A page's summary is written from all its facts, so one
-    outside fact anywhere on the page counts, shown or not."""
-    return any(fact_outside(fact) for page in pages for fact in getattr(page, "facts", ()))
+    outside fact anywhere on the page counts, shown or not. ``alone`` as for ``fact_outside``."""
+    return any(fact_outside(fact, alone) for page in pages for fact in getattr(page, "facts", ()))
+
+
+# --- notes from outside that come up by themselves (issue 534) -------------------------------------------
+
+# The turn a tool call belongs to, for the cards it raises: set around each tool call (``State._use_tool``) and read where
+# a card is made (``Proposals.add``), which looks at the notes from outside that came up in it (``State._note_recalled``).
+RECALLED: contextvars.ContextVar[dict | None] = contextvars.ContextVar("june_recalled", default=None)
+# Outside text that is only notes June recalled, or found in her own notes: the turn read nothing else.
+ONLY_RECALLED = frozenset({"memory", "lookup"})
+# What the card names as where a note came from, by the kind of its source.
+NOTE_KINDS = {
+    "mail": "mail", "message": "messages", "calendar": "calendar", "web": "web", "chat": "claude", "task": "reminders",
+    "note": "notes", "photo": "photos", "meeting": "meetings", "file": "files", "app": "apps",
+}  # fmt: skip
+
+_NUMBER = re.compile(r"\d(?:[ -]?\d){3,}")  # four digits or more, maybe in groups
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_NAME = re.compile(r"\b[A-Z][\w'’-]+(?: [A-Z][\w'’-]+)+")  # two or more words with capitals: "Sam Rivera"
+
+
+def note_kind(fact) -> str:
+    source = getattr(fact, "source", None)
+    return NOTE_KINDS.get(getattr(source, "kind", ""), "notes")
+
+
+def note_of(turn: dict | None) -> str | None:
+    """For a card raised in ``turn``: the kind of the first note from outside that came up by itself, when that is all
+    the outside text the turn had in front of it (nothing read in it, no earlier reply); else None."""
+    if not turn or not turn.get("notes"):
+        return None
+    if any(turn.get(flag) for flag in ("browsed", "fetched", "read")):
+        return None  # the older flags for a page, a fetch or a read (``gate.TAINT_FLAGS``): outside text read in the turn
+    sources = set(turn.get("sources") or ())
+    if not sources and isinstance(turn.get("tainted"), str):
+        sources = {turn["tainted"]}
+    return turn["notes"][0][0] if sources and sources <= ONLY_RECALLED else None
+
+
+def _values(text: str) -> set[str]:
+    """The values in some words that a card could act on: numbers (by their digits), addresses, links and full names."""
+    text = text or ""
+    found = {re.sub(r"[ -]", "", number) for number in _NUMBER.findall(text)}
+    found |= {address.lower() for address in _EMAIL.findall(text)}
+    found |= {url.lower().rstrip("/") for url in urls(text)}
+    return found | set(_NAME.findall(text))
+
+
+def from_note(value: str, notes, said: str) -> str | None:
+    """Where a value on a card came from, when it is in a note from outside that came up and not in what the owner
+    wrote: the kind of that note's source. None when there is no such value."""
+    wanted = _values(value) - _values(said)
+    if wanted:
+        for kind, text in notes:
+            if wanted & _values(text):
+                return kind
+    return None
 
 
 # --- links ----------------------------------------------------------------------------------------
@@ -392,3 +453,85 @@ def _a_run_of(text: str, said: str, typed: list[str]) -> bool:
                 return True
         start = said.find(run, start + 1)
     return False
+
+
+# Where a sentence of theirs may end: a line break, or marks with space after them (``_sentences`` decides which).
+# Text pasted from a mail or a note is often wrapped at a fixed width, so a single line break may fall mid-sentence.
+_MAYBE_AN_END = re.compile(r"[ \t]*\n\s*|([.!?\u2026]+)[ \t]+")
+MOST_SENTENCES = 200  # a message longer than this in sentences is looked at only this far
+
+
+def _sentences(words: str) -> list[str]:
+    """Their message cut into sentences: at a blank line, after a question or exclamation mark with space after it, and
+    after a full stop with space after it when the next word starts with a capital letter or a digit. A single line
+    break ends a sentence only after one of those marks or a colon ("Remember this:" and a new line); anywhere else it
+    is a space, since wrapped text breaks lines mid-sentence ("I do not want you to" / "share my address with Sam").
+    Three dots or "…" never end a sentence ("Give Sam the code... never"), and neither does a full stop before a word
+    in lower case ("I never said e.g. share it"): in doubt it is one sentence, so less counts as theirs."""
+    text = (words or "").strip()
+    parts, start = [], 0
+    for found in _MAYBE_AN_END.finditer(text):
+        marks = found.group(1)
+        if marks is None:
+            following = text[found.end() : found.end() + 1]
+            if found.group().count("\n") < 2 and not _ends_a_line(text[: found.start()], following):
+                continue  # a line wrapped mid-sentence: the break is a space
+            cut = found.start()
+        else:
+            following = text[found.end() : found.end() + 1]
+            if "\u2026" in marks or ".." in marks:
+                continue
+            if marks.endswith(".") and not (following.isupper() or following.isdigit()):
+                continue
+            cut = found.start(1) + len(marks)  # the marks stay with the sentence they end
+        parts.append(text[start:cut])
+        start = found.end()
+    parts.append(text[start:])
+    return [part.strip() for part in parts if part.strip()][:MOST_SENTENCES]
+
+
+def _ends_a_line(before: str, following: str) -> bool:
+    """Whether a single line break after ``before`` ends a sentence: after "!", "?" or a colon, and after a full stop by
+    the same rule as within a line (a capital letter or a digit next, never three dots or "…")."""
+    before = before.rstrip()
+    if before.endswith((":", "!", "?")):
+        return True
+    if before.endswith("..") or before.endswith("\u2026") or not before.endswith("."):
+        return False
+    return following.isupper() or following.isdigit()
+
+
+def _as_noted(text: str) -> str:
+    """Words as a note-taker writes them down: one space between words, the first letter in lower case and no full stop
+    at the end, so a sentence and its note compare equal."""
+    text = " ".join(text.split())
+    if text.endswith(".") and not text.endswith(".."):
+        text = text[:-1]
+    return text[:1].lower() + text[1:]
+
+
+def in_owners_sentences(fact: str, words: str) -> bool:
+    """Whether a fact is one or more whole sentences of what the owner wrote, in order and as they wrote them: it starts
+    at the start of their message or after a sentence end (a blank line, or a line break after one), and stops at a sentence end or the end of
+    their message (``_sentences`` says where those are). Only the spaces between words, a capital first letter and a
+    full stop at the end may differ.
+
+    Stricter than ``in_owners_words`` on purpose. This makes a fact theirs for good, and a part of a sentence can turn its
+    meaning round: "never share my address with Sam" holds the run "share my address with Sam"."""
+    if not any(ch.isalnum() for ch in fact):
+        return False
+    sentences = _sentences(words)
+    wanted = _as_noted(fact)
+    return any(
+        _as_noted(" ".join(sentences[start:end])) == wanted for start in range(len(sentences)) for end in range(start + 1, len(sentences) + 1)
+    )
+
+
+def in_owners_words(fact: str, words: str) -> bool:
+    """Whether a fact June notes is a run of what the owner wrote (``said_by_owner``), or would be but for the two things a
+    note-taker changes without changing a word: a capital first letter, and a full stop at the end. Anything else (another
+    word, one more clause, another order) is not their words."""
+    if not any(ch.isalnum() for ch in fact):
+        return False
+    plain = fact if fact.endswith("..") else fact.removesuffix(".")
+    return any(said_by_owner(text, words) for text in (fact, plain, plain[:1].lower() + plain[1:]) if text)

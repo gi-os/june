@@ -16,7 +16,7 @@ import pytest
 
 import contract
 from fake_anthropic import KEY, fake_claude, tool_call  # noqa: F401 (fixture)
-from helpers import empty, fails, live, ok, until
+from helpers import approve_waiting, empty, fails, live, ok, set_privacy, until
 from june_server import clock
 from june_server.brain import TOOLS, ModelError, shielded
 from june_server.claude import ClaudeBrain, fits, replay_blocks, request_options, to_claude, to_claude_tools
@@ -300,9 +300,12 @@ def test_privacy_on_a_claude_server(on_claude):
     refused = fails(on_claude.patch("/v1/settings/privacy", json={"cloud": "never", "never_send": ["mail"]}), 409, "conflict")
     assert refused["error"]["message"] == "June runs on Claude on this server"
     after = on_claude.get("/v1/settings/privacy").json()
-    assert after["cloud"] == "allowed" and after["never_send"] == ["mail", "messages", "health", "money", "location"]  # nothing of that patch applied
-    changed = ok(on_claude.patch("/v1/settings/privacy", json={"never_send": ["mail", "money"]}), contract.PRIVACY)
-    assert changed["never_send"] == ["mail", "money"]
+    assert after["cloud"] == "allowed" and after["never_send"] == ["mail", "messages", "meetings", "health", "money", "location"]  # nothing of that patch applied
+    changed = ok(on_claude.patch("/v1/settings/privacy", json={"never_send": ["mail", "meetings", "money"]}), contract.PRIVACY)
+    assert changed["never_send"] == ["mail", "messages", "meetings", "health", "money", "location"]  # taking sources out lets more through: it waits for the key
+    assert changed["proposal"]["tier"] == "auth"
+    approve_waiting(on_claude, changed["proposal"])
+    assert on_claude.get("/v1/settings/privacy").json()["never_send"] == ["mail", "meetings", "money"]
     assert ok(on_claude.patch("/v1/settings/privacy", json={"cloud": "ask"}), contract.PRIVACY)["cloud"] == "allowed"
 
 
@@ -370,7 +373,7 @@ def test_a_call_on_claude_uses_the_fast_model(on_claude, fake_claude):
 def test_a_check_in_on_claude_uses_the_fast_model(on_claude, fake_claude, when):
     fake_claude.replies.append("heads up: the dentist is at 3.")
     send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages"]})  # the calendar may go
+    set_privacy(on_claude, {"never_send": ["messages"]})  # the calendar may go
     assert look(on_claude) == "posted"
     call = fake_claude.calls[-1]
     assert call.body["model"] == "claude-haiku-5-5"
@@ -386,7 +389,7 @@ def test_a_check_in_on_claude_uses_the_fast_model(on_claude, fake_claude, when):
 def test_never_send_stays_out_of_what_claude_reads(on_claude, fake_claude):
     add_page(on_claude, "Maya", [("Maya likes green tea", None), (PRIVATE, "message")])
     add_page(on_claude, "Dan", [(EMAIL_ONLY, "mail")])
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "mail"]})
+    set_privacy(on_claude, {"never_send": ["messages", "mail", "meetings"]})
     fake_claude.replies += [tool_call("search_memory", query="Maya"), "she likes green tea. the rest I can't see"]
     events = send(on_claude, text="what do you know about Maya and Dan")
     # What June recalled for the prompt is what the app is told she used.
@@ -395,7 +398,7 @@ def test_never_send_stays_out_of_what_claude_reads(on_claude, fake_claude):
     prompt = json.dumps(first.body)
     assert "Maya likes green tea" in prompt
     assert "Lisbon" not in prompt and "lease" not in prompt and "### Dan" not in prompt
-    assert "## What you can't see" in first.body["system"] and "mail, messages" in first.body["system"]
+    assert "## What you can't see" in first.body["system"] and "mail, meetings, messages" in first.body["system"]
     # The lookup Claude asked for leaves them out too.
     result = second.body["messages"][-1]["content"][0]["content"]
     assert "green tea" in result and "Lisbon" not in result and "lease" not in result
@@ -432,17 +435,18 @@ def _message(client, role, text, message_id, where=None):
 def test_a_check_in_leaves_out_what_stays_home(on_claude, fake_claude, when):
     fake_claude.replies.append("NOTHING")
     send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["calendar", "reminders"]})
+    set_privacy(on_claude, {"never_send": ["calendar", "reminders", "meetings"]})
     assert look(on_claude) == "nothing"
     asked = fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
     assert "Dentist" not in asked and "calendar" not in asked.split("Kept at home")[0]
-    assert "Kept at home, so you can't see it: calendar, recordings, reminders." in asked  # said once, never "nothing on"
+    # said once, never "nothing on"; what stays personal is always kept home too (#457)
+    assert "Kept at home, so you can't see it: calendar, meetings, personal, recordings, reminders." in asked
 
 
 def test_the_line_for_a_day_leaves_out_what_stays_home(on_claude, fake_claude):
     send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
     send_items(on_claude, "photos", {"id": "p1", "kind": "photo", "at": local(10), "data": {"lat": 40.7, "lon": -74.0}, "place": "Prospect Park"})
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["calendar"]})
+    set_privacy(on_claude, {"never_send": ["calendar"]})
     fake_claude.replies.append("A walk in the park.")
     on_claude.get("/v1/days/2026-12-01")
     asked = fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
@@ -463,7 +467,7 @@ def test_what_a_wiki_page_may_show(real_settings):
     whole = page("Whole", fact("a", None), fact("b", "chat"))
     part = page("Part", fact("a", None), fact("b", "message"))
     gone = page("Gone", fact("a", "mail"), fact("b", "meeting"))
-    kept = shielded([whole, part, gone], {"messages", "mail", "recordings"})
+    kept = shielded([whole, part, gone], {"messages", "mail", "meetings", "recordings"})
     assert [p.title for p in kept] == ["Whole", "Part"]
     assert kept[0] is whole  # nothing lost, nothing changed
     assert [f.text for f in kept[1].facts] == ["a"] and kept[1].summary == ""  # a summary may be made of what was dropped
@@ -577,7 +581,7 @@ def test_with_a_model_at_home_and_no_key_nothing_changes(real_settings, fake_mod
         assert ok(client.get("/v1/status"), contract.STATUS)["brain"] == {"where": "local", "model": "test-model"}
         assert ok(client.get("/v1/settings/privacy"), contract.PRIVACY)["cloud"] == "ask"
         assert send(client, text="hey", agent="claude") == [("error", {"code": "unavailable", "message": "The cloud agent isn't set up yet."})]
-        assert client.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200  # fine at home
+        set_privacy(client, {"cloud": "never"})  # fine at home
         events = send(client, text="hey")  # no agent: the model at home, as before
         assert (events[-1][1]["where"], events[-1][1]["model"]) == ("local", "test-model")
     finally:
@@ -682,14 +686,14 @@ def test_contacts_and_visits_stay_home_when_they_are_blocked(on_claude, fake_cla
     send_items(on_claude, "contacts", {"id": "c1", "kind": "contact", "title": "Robin Vale", "data": {"birthday": "12-03", "organization": "Acme Tools"}})
     send_items(on_claude, "location", {"id": "v1", "kind": "visit", "at": local(8, 30), "place": "Corner Cafe, Brooklyn", "data": {"lat": 1, "lon": 1}})
     add_page(on_claude, "Notes about Corner Cafe", [("Corner Cafe has good bread", None)], kind="place")
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["contacts", "location"]})
+    set_privacy(on_claude, {"never_send": ["contacts", "location"]})
     fake_claude.replies += ["ok", "ok"]
     send(on_claude, text="what do you know about Robin Vale and the Corner Cafe")
     prompt = json.dumps(fake_claude.calls[-1].body)
     assert "Acme Tools" not in prompt and "Birthday 12-03" not in prompt  # a page that was only a contact
     assert "Visited" not in prompt and "good bread" in prompt  # the visit is left out, the rest of the page isn't
     # Allowed again, and they're there.
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages"]})
+    set_privacy(on_claude, {"never_send": ["messages"]})
     send(on_claude, text="what do you know about Robin Vale and the Corner Cafe")
     prompt = json.dumps(fake_claude.calls[-1].body)
     assert "Acme Tools" in prompt and "Visited" in prompt
@@ -747,12 +751,12 @@ def test_check_ins_start_even_when_the_key_is_fixed_later(real_settings, fake_cl
 
 
 def test_with_the_cloud_turned_off_the_desk_offers_no_claude(both, fake_claude):
-    assert both.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200
+    set_privacy(both, {"cloud": "never"})
     agents = {a["id"]: a["ready"] for a in both.get("/v1/agents").json()}
     assert agents == {"local": True, "local_fast": True, "claude": False, "claude_hard": False, "research": False}
     refused = both.post("/v1/tasks", json={"title": "x", "agent_id": "claude", "prompt": "x"})
     assert refused.status_code == 409 and fake_claude.calls == []
-    both.patch("/v1/settings/privacy", json={"cloud": "ask"})
+    set_privacy(both, {"cloud": "ask"})
     assert {a["id"]: a["ready"] for a in both.get("/v1/agents").json()}["claude"] is True
 
 
@@ -760,15 +764,15 @@ def test_what_you_chose_to_keep_home_survives_a_restart(real_settings, fake_clau
     for settings in (dataclasses.replace(real_settings, brain=BrainSettings(provider="claude")), real_settings):
         first = start(settings)
         try:
-            first.patch("/v1/settings/privacy", json={"never_send": ["mail", "calendar", "money"]})
+            set_privacy(first, {"never_send": ["mail", "calendar", "meetings", "money"]})
             if settings.brain.provider == "local":
-                first.patch("/v1/settings/privacy", json={"cloud": "allowed"})
+                set_privacy(first, {"cloud": "allowed"})
         finally:
             first.__exit__(None, None, None)
         again = start(settings)
         try:
             kept = again.get("/v1/settings/privacy").json()
-            assert kept["never_send"] == ["mail", "calendar", "money"] and kept["cloud"] == "allowed"
+            assert kept["never_send"] == ["mail", "calendar", "meetings", "money"] and kept["cloud"] == "allowed"
         finally:
             again.__exit__(None, None, None)
     # A server that runs on Claude stays "allowed", whatever an older file said.
@@ -776,14 +780,14 @@ def test_what_you_chose_to_keep_home_survives_a_restart(real_settings, fake_clau
     path.write_text(json.dumps({"cloud": "never", "never_send": ["mail"], "remembered": []}))
     third = start(dataclasses.replace(real_settings, brain=BrainSettings(provider="claude")))
     try:
-        assert third.get("/v1/settings/privacy").json() == {"cloud": "allowed", "never_send": ["mail"], "remembered": []}
+        assert third.get("/v1/settings/privacy").json() == {"cloud": "allowed", "never_send": ["mail", "meetings"], "remembered": []}  # saved before meetings joined: added
     finally:
         third.__exit__(None, None, None)
 
 
 def test_a_picture_stays_home_when_photos_are(on_claude, fake_claude):
     uploaded = upload(on_claude, picture("PNG", size=(40, 30)), "image/png").json()
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["photos"]})
+    set_privacy(on_claude, {"never_send": ["photos"]})
     fake_claude.replies.append("I can't see it")
     send(on_claude, text="what is this", images=[uploaded["id"]])
     body = fake_claude.calls[-1].body
@@ -860,7 +864,7 @@ def test_a_stream_that_stops_in_the_middle_of_a_tool_call_never_runs_it(on_claud
 
 def test_a_picture_with_no_words_that_stays_home_still_gets_an_answer(on_claude, fake_claude):
     uploaded = upload(on_claude, picture("PNG", size=(40, 30)), "image/png").json()
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["photos"]})
+    set_privacy(on_claude, {"never_send": ["photos"]})
     fake_claude.replies.append("I can't see it. It stays home.")
     events = send(on_claude, text="", images=[uploaded["id"]])
     assert events[-1][0] == "done"
@@ -894,7 +898,7 @@ def test_a_contact_brought_in_before_pages_were_marked_stays_home_too(on_claude,
         mine.store.set_summary(page.id, "Birthday 1990-04-12. Works at Acme Corp.", by=by)
     mine.index.rebuild(mine.store.pages(), mine.store.head())
     assert june(on_claude).importer._made.get("_contacts", []) == []  # no mark, as before the upgrade
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["contacts"]})
+    set_privacy(on_claude, {"never_send": ["contacts"]})
     fake_claude.replies += ["ok", "ok"]
     send(on_claude, text="what do you know about Dan Whitfield")
     assert "Acme Corp" not in json.dumps(fake_claude.calls[-1].body)
@@ -908,14 +912,14 @@ def test_a_saved_never_survives_a_stint_on_claude(real_settings, fake_claude, fr
     path.write_text(json.dumps({"cloud": "never", "never_send": ["mail"], "remembered": []}))
     claude = start(dataclasses.replace(real_settings, brain=BrainSettings(provider="claude")))
     try:
-        claude.patch("/v1/settings/privacy", json={"never_send": ["mail", "calendar"]})
+        set_privacy(claude, {"never_send": ["mail", "calendar", "meetings"]})
         assert claude.get("/v1/settings/privacy").json()["cloud"] == "allowed"  # on Claude it always is
     finally:
         claude.__exit__(None, None, None)
     assert json.loads(path.read_text())["cloud"] == "never"  # but the saved one is still the one from home
     home = start(real_settings)
     try:
-        assert home.get("/v1/settings/privacy").json() == {"cloud": "never", "never_send": ["mail", "calendar"], "remembered": []}
+        assert home.get("/v1/settings/privacy").json() == {"cloud": "never", "never_send": ["mail", "calendar", "meetings"], "remembered": []}
     finally:
         home.__exit__(None, None, None)
 
@@ -931,7 +935,7 @@ def waiting_task(client, fake_claude):
 
 def test_a_desk_task_waiting_for_an_ok_stops_when_the_cloud_is_turned_off(both, fake_claude):
     task, approve = waiting_task(both, fake_claude)
-    assert both.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200
+    set_privacy(both, {"cloud": "never"})
     approve()
     until(lambda: task_status(both, task["id"]) == "failed")
     assert len(fake_claude.calls) == 1  # nothing more went to Claude
@@ -942,15 +946,15 @@ def test_a_desk_task_waiting_for_an_ok_stops_when_the_cloud_is_turned_off(both, 
 
 def test_a_desk_task_waiting_for_an_ok_stops_when_more_is_kept_home_but_not_when_less_is(on_claude, fake_claude):
     task, approve = waiting_task(on_claude, fake_claude)
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "calendar"]})
+    set_privacy(on_claude, {"never_send": ["messages", "health", "money", "location", "calendar"]})
     approve()
     until(lambda: task_status(on_claude, task["id"]) == "failed")
     assert len(fake_claude.calls) == 1
     assert not (june(on_claude).commands.workspace / "made.txt").exists()
     # Less kept home is no reason to stop: it goes on as it was.
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages"]})
+    set_privacy(on_claude, {"never_send": ["messages"]})
     again, approve_again = waiting_task(on_claude, fake_claude)
-    on_claude.patch("/v1/settings/privacy", json={"never_send": []})
+    set_privacy(on_claude, {"never_send": []})
     approve_again()
     until(lambda: task_status(on_claude, again["id"]) == "done")
 
@@ -996,7 +1000,7 @@ def test_a_key_that_goes_away_between_lookups_never_lets_private_day_entries_out
 
     send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
     send_items(on_claude, "photos", {"id": "p1", "kind": "photo", "at": local(10), "data": {"lat": 40.7, "lon": -74.0}, "place": "Prospect Park"})
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["calendar"]})
+    set_privacy(on_claude, {"never_send": ["calendar"]})
     state = june(on_claude)
     lookups = iter([state.light_brain])  # one lookup, then the key file is gone
     monkeypatch.setattr(State, "light_brain", property(lambda self: next(lookups, None)))
@@ -1011,10 +1015,10 @@ def test_a_key_that_goes_away_between_lookups_never_lets_private_day_entries_out
 
 def test_the_line_for_a_day_is_written_again_when_what_may_leave_home_changes(on_claude, fake_claude):
     send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
-    on_claude.patch("/v1/settings/privacy", json={"never_send": ["calendar"]})
+    set_privacy(on_claude, {"never_send": ["calendar"]})
     on_claude.get("/v1/days/2026-12-01")
     assert fake_claude.calls == []  # nothing it may see: no call (and a line that wasn't kept is saved)
-    on_claude.patch("/v1/settings/privacy", json={"never_send": []})
+    set_privacy(on_claude, {"never_send": []})
     fake_claude.replies.append("A dentist visit.")
     on_claude.get("/v1/days/2026-12-01")
     until(lambda: fake_claude.calls)
@@ -1182,7 +1186,7 @@ def test_the_background_worker_leaves_out_facts_noted_at_home_on_a_claude_brain(
 
 def test_the_workers_day_lines_use_the_fast_model_on_a_claude_server(on_claude, fake_claude, monkeypatch):
     state = june(on_claude)
-    on_claude.patch("/v1/settings/privacy", json={"never_send": []})  # the day's sources may leave, so the worker may ask
+    set_privacy(on_claude, {"never_send": []})  # the day's sources may leave, so the worker may ask
     monkeypatch.setattr(state.worker, "blocked", lambda: None)
     fake_claude.replies.append("A quiet one.")
     answer = on_claude.portal.call(state.worker._call, [{"role": "user", "content": "Write a line."}])
@@ -1198,7 +1202,7 @@ def test_a_day_line_the_fast_model_cant_write_doesnt_hold_the_other_background_j
     import datetime as dt
 
     state = june(on_claude)
-    on_claude.patch("/v1/settings/privacy", json={"never_send": []})  # the day's sources may leave, so the worker asks
+    set_privacy(on_claude, {"never_send": []})  # the day's sources may leave, so the worker asks
     send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
     monkeypatch.setattr(state.worker, "blocked", lambda: None)
     fake_claude.replies.append({"status": 403})  # the key can't use the fast model

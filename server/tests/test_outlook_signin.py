@@ -24,7 +24,7 @@ from june_server.errors import ApiError
 from june_server.models import PrivacyPatch
 from june_server.outlook import ID, Outlook, SignedOut, Unavailable
 from june_server.outlook.microsoft import SCOPES, ForeignHost, only_hosts
-from june_server.outlook.service import SIGN_IN_AGAIN, WAITING_FOR_OK, WORK_OFF
+from june_server.outlook.service import SIGN_IN_AGAIN, TOO_LONG, WAITING_FOR_OK, WORK_OFF
 from test_connectors import decide, waiting_ok
 from test_real_server import frozen, real_settings, start  # noqa: F401 (fixtures)
 
@@ -166,10 +166,10 @@ def test_signing_in_keeps_the_account_home_and_waits_for_the_ok(home, ms):
     shown = {d["id"]: d["value"] for d in proposal["details"]}
     assert proposal["tier"] == "auth" and (proposal["intent"]["kind"], proposal["intent"]["target"]) == ("mcp.connect", ID)
     assert shown["changes"] == "June can only read here"
-    # This release reads nothing yet: the card and the row say so, and don't promise mail, calendar or contacts.
+    # This release reads mail only: the card and the row say so, and say calendar and contacts come later.
     for words in (proposal["summary"], shown["does"], source(home)["does"]):
-        assert "later update" in words and not any(promise in words for promise in ("read your work mail", "calendar and contacts"))
-    assert proposal["summary"] == "Outlook is signed in. June could keep your work account signed in. Reading it comes in a later update."
+        assert "read your work mail" in words.lower() and "come later" in words
+    assert proposal["summary"] == "Outlook is signed in. June could read your work mail. Calendar and contacts come later."
     decide(home, proposal)
     until(lambda: source(home)["status"] == "on")
 
@@ -207,6 +207,22 @@ def test_a_state_older_than_ten_minutes_is_refused(home, ms, monkeypatch):
     assert come_back(home, back).status_code == 409
     assert not vault_file(home).exists()
 
+
+
+def test_a_sign_in_nobody_finishes_ends_on_its_own(home, ms, monkeypatch):
+    """Issue 594: Connect, and nothing ever comes back. After the state's ten minutes Setup says so, with no callback."""
+    outlook = home.app.state.june.outlook
+    back = ms.sign_in(begin(home))
+    started = outlook._pending.at
+    monkeypatch.setattr(outlook, "_now", lambda: started + 599)
+    assert source(home)["status"] == "connecting"
+    monkeypatch.setattr(outlook, "_now", lambda: started + 601)
+    assert (source(home)["status"], source(home)["detail"]) == ("error", TOO_LONG)
+    assert (outlook.as_account().status, outlook.as_account().detail) == ("error", TOO_LONG)
+    assert come_back(home, back).status_code == 409  # a late callback still hears "too old", and saves nothing
+    assert not vault_file(home).exists() and source(home)["detail"] == TOO_LONG
+    begin(home)  # Connect again starts over
+    assert (source(home)["status"], source(home).get("detail")) == ("connecting", None)
 
 def test_microsoft_asking_for_an_admin_leaves_nothing_behind(home, ms):
     ms.consent = "admin_required"
@@ -534,6 +550,15 @@ def test_a_long_answer_is_cut(account, ms):
 def test_only_reads_on_the_read_paths_are_made(account, ms, target):
     with pytest.raises(ValueError):
         asyncio.run(account.get(target))
+    assert ms.graph == []
+
+
+def test_an_address_httpx_wont_build_is_refused_not_a_crash(account, ms, monkeypatch):
+    from june_server.outlook import service
+
+    monkeypatch.setattr(service, "graph_path", lambda target: target)  # as if a bad target got past the check
+    with pytest.raises(ValueError):
+        asyncio.run(account.get("/v1.0/me?x=\n"))
     assert ms.graph == []
 
 

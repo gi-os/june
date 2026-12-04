@@ -37,9 +37,9 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import clock
-from .memory.pagefile import Source
-from .memory.pagefile import PageFormatError
-from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, Removed, WikiError
+from .memory.pagefile import Fact, PageFormatError, Source, check_fact
+from .memory.personal import PLAIN_EVENT, PLAIN_REMINDER, left_out, plain_title
+from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, Removed, StaysPersonal, WikiError
 from .memory.wiki import WikiMemory
 from .models import IngestItem, iso
 from .redact import _normalize as _folded
@@ -69,7 +69,7 @@ def take_out_secrets(text: str) -> str:
     The redactor reads text folded to look-alikes (full-width letters, invisible marks) so a disguised secret is
     found, and hands that folded text back. Text with no secret in it is returned as it was written: names are
     keys of the wiki ("Ａｎｎｅ" and "Anne" are two pages), and a sync must find the page it made."""
-    from .inbox.redact import redact_all
+    from .redact_text import redact_all
 
     masked = redact_all(text)
     return text if masked == _folded(text) else masked
@@ -99,14 +99,16 @@ def dropped_facts() -> int:
     return _dropped
 
 
-def clean_fact(text: str | None, most: int = 300) -> str:
-    """A fact the wiki will take, or "" when there is none: it was empty, or still holds a secret after masking."""
+def clean_fact(text: str | None, most: int = 300, *, count: bool = True) -> str:
+    """A fact the wiki will take, or "" when there is none: it was empty, or still holds a secret after masking.
+    ``count=False`` only looks: a fact that still holds a secret is neither counted nor logged."""
     global _dropped
     text = clean(text, most)
     if text and contains_secret(text):
-        with _dropped_lock:
-            _dropped += 1
-        log.warning("Dropped a fact that still held a secret (%d so far)", _dropped)
+        if count:
+            with _dropped_lock:
+                _dropped += 1
+            log.warning("Dropped a fact that still held a secret (%d so far)", _dropped)
         return ""
     return text + "." if _LOOKS_LIKE_A_LABEL.search(" " + text) else text
 
@@ -142,6 +144,19 @@ PLACES_MODE = "_places_mode"
 _PER_DAY = re.compile(r"^group:(photos|location)@.*@\d{4}-\d{2}-\d{2}$")  # the notes of a fact for a place and a day
 
 
+def _alone(key: str, reminders: dict[str, dict]) -> bool:
+    """Whether what an entry of the books made came from where only the owner writes: their photos and visits
+    (``group:photos@…``, ``photos:…``, and what the worker read from them, ``~photos:…``), or a reminder in a list
+    the phone says is theirs alone."""
+    if key.startswith("group:"):
+        return key[len("group:") :].split("@", 1)[0] in PLACED
+    source, _, item_id = key.removeprefix(DERIVED).partition(":")
+    if source in PLACED:
+        return True
+    data = (reminders.get(item_id) or {}).get("data") if source == "reminders" else None
+    return isinstance(data, dict) and data.get("shared") is False
+
+
 def _local(raw) -> dt.datetime | None:
     """An item's time from the JSON it's kept as, in the server's timezone."""
     if not raw:
@@ -163,6 +178,17 @@ class Importer:
         self._made_path = data_dir / "mine" / "made.json"
         # item key -> [[page_id, fact_id], ...]: the facts each item made
         self._made: dict[str, list[list[str]]] = self._load(self._made_path, {})
+        # While an import batch runs, the facts it makes wait here and are written together, once for each page
+        # (``_write_queued``): (item key, page id, what ``WikiStore.add_facts`` takes). ``None`` outside a batch.
+        self._queue: list[tuple[str, str, dict]] | None = None
+        self._queued: set[str] = set()  # the item keys that have a fact waiting
+        self._sources: list[tuple[str, str, str, str]] = []  # the sources those facts name, for the index
+        # source -> (how its file looked, what was read from it): see ``view``
+        self._views: dict[str, tuple[tuple[int, int, int] | None, dict[str, dict]]] = {}
+        self._saved: dict[str, int] = {}  # source -> how many times this process has saved its file
+        # The photos and visits whose place was left out as personal, counted once each. In memory only: a file of them
+        # would be a list of exactly those visits. After a restart one may be counted again; the number is best effort.
+        self._left_out: set[str] = set()
         # Called with (source, ids of the items kept) after each batch, for the background worker's queue.
         self.on_taken: Callable[[str, list[str]], None] | None = None
         # Called with (source, ids of items deleted on the phone), or (source, None) when the whole source is forgotten.
@@ -197,15 +223,55 @@ class Importer:
         except (OSError, ValueError):
             return empty
 
-    @staticmethod
-    def _save(path: Path, value) -> None:
+    def _save(self, path: Path, value) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         scratch = path.with_suffix(".tmp")
         scratch.write_text(json.dumps(value, indent=1, default=str))
         scratch.replace(path)
+        if path.parent == self.folder:
+            self._saved[path.stem] = self._saved.get(path.stem, 0) + 1  # what was read before is out of date
 
     def items(self, source: str) -> dict[str, dict]:
+        """The source's items, read from its file each time: a copy the caller may change (and save back)."""
         return self._load(self.folder / f"{source}.json", {})
+
+    def written_alone(self) -> set[str]:
+        """The facts only the owner can have written (issue 534), by id: made only from their own photos and visits, or
+        from reminders in lists the phone says are not shared (``data.shared`` false). An invite, a shared list or one
+        the phone can't vouch for, a contact card, a note and a mail can all hold someone else's words, and so can
+        anything these books don't know of."""
+        with self._lock:
+            reminders = self.view("reminders")  # read only: parsed once until the file changes
+            alone: dict[str, bool] = {}
+            for key, made in self._made.items():
+                if key.startswith("_") or not isinstance(made, list):
+                    continue
+                own = _alone(key, reminders)
+                for entry in made:
+                    if isinstance(entry, list) and len(entry) == 2:
+                        alone[entry[1]] = alone.get(entry[1], True) and own
+            return {fact_id for fact_id, own in alone.items() if own}
+
+    def stamp(self, source: str) -> tuple[int, int, int] | None:
+        """How the source's file looks now: its size, its time and how many times this process has saved it. Anything
+        kept from a reading of the file is out of date when this has changed. None when there is no file."""
+        try:
+            info = (self.folder / f"{source}.json").stat()
+        except OSError:
+            return None
+        return info.st_size, info.st_mtime_ns, self._saved.get(source, 0)
+
+    def view(self, source: str) -> dict[str, dict]:
+        """The source's items, for reading only. The file is parsed once and kept until it changes, so a screen that
+        reads it several times (Today, a day, the Map) parses it once. What it returns is shared: never change it. Code
+        that changes items reads them with ``items``."""
+        stamp = self.stamp(source)
+        kept = self._views.get(source)
+        if kept is not None and kept[0] == stamp:
+            return kept[1]
+        found = self._load(self.folder / f"{source}.json", {})
+        self._views[source] = (stamp, found)
+        return found
 
     def mark_done(self, source: str, item_id: str) -> dict | None:
         """An item (a reminder) is done: June says so now, and the phone sends it the same way when it has done it
@@ -261,28 +327,62 @@ class Importer:
             store = self.wiki.store
             before = store.head()
             with store.batch(f"Import {len(items)} {source} item{'s' if len(items) != 1 else ''} from the phone", sources=[source]):
-                for item in items:
-                    # What the worker read from an item stays while the item is as it was (the phone sends
-                    # everything again now and then); it goes with a change or a delete.
-                    changed = item.deleted or before_update.get(item.id) != kept.get(item.id)
-                    self._forget(source, item.id, derived=changed)
-                    if not item.deleted:
-                        try:
-                            self._bring_in(source, item)
-                        except (PageFormatError, WikiError) as problem:
-                            # One odd item doesn't hold up the rest. If an older version of it was
-                            # in the wiki, that version goes back, so nothing is lost.
-                            log.warning("Skipped %s item %s: %s", source, item.id, problem)
-                            self._put_back(source, item.id, before_update.get(item.id), kept)
+                self._queue, self._queued, self._sources = [], set(), []
+                try:
+                    self._take_each(source, items, kept, before_update)
+                    self._write_queued()
+                finally:
+                    self._queue = None
                 if source in PLACED:
                     self._places(source, kept)
             self._save(self.folder / f"{source}.json", kept)
             self._save(self._made_path, self._made)
             if store.head() != before:
-                self.wiki.index.rebuild(store.pages(), store.head())
+                self.wiki.index.rebuild(store.peek_pages(), store.head())
             changed = len(store.changed_since(before)) if store.head() != before else 0
         self._taken(source, [item.id for item in items if not item.deleted], [item.id for item in items if item.deleted])
         return changed
+
+    def _take_each(self, source: str, items: list[IngestItem], kept: dict, before_update: dict) -> None:
+        """Bring each item in. A fact an item makes waits (``_fact``) and is written afterwards with the others."""
+        for item in items:
+            # What the worker read from an item stays while the item is as it was (the phone sends
+            # everything again now and then); it goes with a change or a delete.
+            changed = item.deleted or before_update.get(item.id) != kept.get(item.id)
+            self._forget(source, item.id, derived=changed)
+            if not item.deleted:
+                try:
+                    self._bring_in(source, item)
+                except StaysPersonal:  # counted where it was refused, and named nowhere: not even in the log
+                    self._put_back(source, item.id, before_update.get(item.id), kept)
+                except (PageFormatError, WikiError) as problem:
+                    # One odd item doesn't hold up the rest. If an older version of it was
+                    # in the wiki, that version goes back, so nothing is lost.
+                    log.warning("Skipped %s item %s: %s", source, item.id, problem)
+                    self._put_back(source, item.id, before_update.get(item.id), kept)
+
+    def _write_queued(self) -> None:
+        """Write the facts that waited: each page once, with all its facts in the order they came, and the sources they
+        name in one go. An item then remembers the facts it made."""
+        queue, self._queue, self._queued = self._queue or [], [], set()
+        sources, self._sources = self._sources, []
+        self.wiki.index.remember_sources(sources)
+        by_page: dict[str, list[int]] = {}
+        for number, (_, page_id, _) in enumerate(queue):
+            by_page.setdefault(page_id, []).append(number)
+        made: dict[int, Fact | None] = {}
+        for page_id, numbers in by_page.items():
+            made.update(zip(numbers, self.wiki.store.add_facts(page_id, [queue[number][2] for number in numbers])))
+        for number, (key, page_id, _) in enumerate(queue):
+            fact = made[number]
+            if fact is not None:  # None: you took these words out in the review list, so they stay out
+                self._made.setdefault(key, []).append([page_id, fact.id])
+
+    def _drop_queued(self, key: str) -> None:
+        """The facts an item has waiting are not wanted: it came again, or it is being put back."""
+        if self._queue is not None and key in self._queued:
+            self._queue[:] = [entry for entry in self._queue if entry[0] != key]
+            self._queued.discard(key)
 
     def _taken(self, source: str, ids: list[str], deleted: list[str]) -> None:
         """Tell the background worker what came in. It is a bonus: it never fails an import."""
@@ -301,6 +401,8 @@ class Importer:
         kept[item_id] = previous
         try:
             self._bring_in(source, IngestItem.model_validate(previous))
+        except StaysPersonal:
+            pass  # counted where it was refused, and named nowhere: not even in the log
         except (PageFormatError, WikiError, ValueError) as problem:
             log.warning("Couldn't put back %s item %s: %s", source, item_id, problem)
 
@@ -313,6 +415,17 @@ class Importer:
             before = any(key.startswith("group:") for key in self._made) or bool(self._made.get("_counts"))
             mode = self._made[PLACES_MODE] = {"one_page": not before}
         return bool(mode.get("one_page"))
+
+    def _place_named(self, source: str, item_id: str, item: dict) -> str:
+        """The place a photo or visit is filed at. No model reads its name first, so a name that says what a visit is for
+        gets the wider floor, as an event's place does (``memory/personal.py``): left out, with no page, counted once
+        for each item while June runs, and named nowhere, not even in a file."""
+        named = clean(item.get("place"), 80)
+        place = plain_title(named, "")
+        if named and not place and f"{source}:{item_id}" not in self._left_out:
+            self._left_out.add(f"{source}:{item_id}")
+            left_out()
+        return place
 
     def _places(self, source: str, kept: dict[str, dict]) -> None:
         if self.one_page_per_place():
@@ -327,14 +440,16 @@ class Importer:
         store = self.wiki.store
         pages: dict[str, object] = {}
         totals: dict[str, list] = {}  # page id -> [place name, how many, newest day]
-        for item in kept.values():
-            place = clean(item.get("place"), 80)
+        for item_id, item in kept.items():
+            place = self._place_named(source, item_id, item)
             moment = _local(item.get("at"))
             if not place or moment is None:
                 continue
             if place not in pages:
                 try:
                     pages[place] = self._page("place", place)
+                except StaysPersonal:
+                    pages[place] = None  # counted where it was refused, and named nowhere: not even in the log
                 except (PageFormatError, WikiError) as problem:
                     log.warning("Skipped photos or visits at %r: %s", place, problem)
                     pages[place] = None
@@ -368,8 +483,8 @@ class Importer:
     def _places_by_day(self, source: str, kept: dict[str, dict]) -> None:
         """One fact per place and day, for the photos or visits there. Only groups whose count changed are rewritten."""
         counts: dict[str, tuple[str, dt.date, int]] = {}
-        for item in kept.values():
-            place = clean(item.get("place"), 80)
+        for item_id, item in kept.items():
+            place = self._place_named(source, item_id, item)
             moment = _local(item.get("at"))
             if not place or moment is None:
                 continue
@@ -386,6 +501,8 @@ class Importer:
             self._forget_group(key)
             try:
                 page = self._page("place", place)
+            except StaysPersonal:
+                continue  # counted where it was refused, and named nowhere: not even in the log
             except (PageFormatError, WikiError) as problem:
                 log.warning("Skipped photos or visits at %r: %s", place, problem)
                 continue
@@ -510,6 +627,8 @@ class Importer:
                             written += 1
                         except Removed:
                             continue  # you took these words out in the review list
+                        except StaysPersonal:
+                            continue  # counted where it was refused, and named nowhere
                         except (PageFormatError, WikiError) as problem:
                             log.warning("Skipped a %s fact: %s", source, problem)
             self._save(self._made_path, self._made)
@@ -535,6 +654,7 @@ class Importer:
 
     def _forget_source(self, source: str) -> int:
         with self._lock:
+            self._left_out = {key for key in self._left_out if not key.startswith(f"{source}:")}
             kept = self.items(source)
             if not kept and not any(key.startswith((f"{source}:", f"{DERIVED}{source}:", f"group:{source}@")) for key in self._made):
                 return 0
@@ -571,6 +691,7 @@ class Importer:
         store = self.wiki.store
         keys = ([f"{source}:{item_id}"] if own else []) + ([f"{DERIVED}{source}:{item_id}"] if derived else [])
         for key in keys:
+            self._drop_queued(key)  # a fact of the same item that was still waiting to be written
             entries = self._made.pop(key, [])
             if taken is not None and entries:
                 taken["notes"][key] = entries
@@ -620,19 +741,30 @@ class Importer:
         title, summary = clean(title, 80), clean(summary, 300).lstrip("#").strip()
         if not title:
             raise PageFormatError("no name to make a page from")
-        page = store.find(title)
-        if page is None:
-            page = store.create(kind, title, summary=summary, origin=SUMMARY_ORIGIN)
-        return page
+        page_id = store.id_of(title)
+        if page_id is None:
+            return store.create(kind, title, summary=summary, origin=SUMMARY_ORIGIN)
+        return store.peek(page_id)  # for reading: a copy of a page of thousands of facts is most of what an import costs
 
     def _fact(self, key: str, page_id: str, text: str, day: dt.date | None, source: Source, at, origin: str) -> None:
+        if self._queue is not None:  # in an import batch: kept until the end, then written with the page's others
+            if at:
+                self._sources.append((source.id, source.kind, source.title, iso(at)))
+            kept_source = Source(kind=source.kind, id=source.id, title=clean(source.title, 80) or source.kind.title())
+            words = _fact_text(text)
+            # What the page will hold is checked now, so a fact that can't be written fails alone, with its item
+            # (``_take_each`` puts that item back), not later with the page and everything else on it.
+            check_fact(Fact(id="fact_check", date=day or dt.date.today(), text=words, set_by="june", source=kept_source, origin=origin))
+            self._queue.append((key, page_id, {"text": words, "date": day, "source": kept_source, "origin": origin}))
+            self._queued.add(key)
+            return
         if at:
             self.wiki.index.remember_source(source.id, source.kind, source.title, iso(at))
         source = Source(kind=source.kind, id=source.id, title=clean(source.title, 80) or source.kind.title())
         try:
             fact = self.wiki.store.add_fact(page_id, _fact_text(text), date=day, source=source, origin=origin)
-        except Removed:
-            return  # you took these words out in the review list: sent again, they stay out
+        except (Removed, StaysPersonal):
+            return  # you took these words out in the review list, or they stay personal: sent again, they stay out
         self._made.setdefault(key, []).append([page_id, fact.id])
 
     def _bring_in(self, source: str, item: IngestItem) -> None:
@@ -667,15 +799,23 @@ class Importer:
     def _event(self, key: str, title: str, item: IngestItem) -> None:
         if not title:
             return
+        # No model reads an event first: a title that says what a visit is for is filed as a plain word, and a place
+        # that says it is left out (``memory/personal.py``).
+        title = plain_title(title, PLAIN_EVENT)
         source = Source(kind="calendar", id=_source_id("calendar", item.id), title=title)
         day = _day(item)
-        people = [clean(p, 80) for p in item.people or [] if _LOOKS_LIKE_A_NAME.match(clean(p, 80))]
-        where = clean((item.place or "").splitlines()[0] if item.place else "", 80)
-        homes = []
-        for name in people:
-            homes.append(self._page("person", name).id)
-        if where:
-            homes.append(self._page("place", where).id)
+        named = [clean(p, 80) for p in item.people or [] if _LOOKS_LIKE_A_NAME.match(clean(p, 80))]
+        place = plain_title(clean((item.place or "").splitlines()[0] if item.place else "", 80), "")
+        homes, people, where = [], [], ""
+        for name, kind in [*((name, "person") for name in named), *([(place, "place")] if place else [])]:
+            try:
+                homes.append(self._page(kind, name).id)
+            except StaysPersonal:
+                continue  # a name June may not write down is left out of the fact as well
+            if kind == "person":
+                people.append(name)
+            else:
+                where = name
         if not homes:
             homes.append(self._page("project", CALENDAR_PAGE, "Events from your calendar.").id)
         with_whom = f" with {', '.join(people)}" if people else ""
@@ -686,6 +826,7 @@ class Importer:
     def _reminder(self, key: str, title: str, item: IngestItem) -> None:
         if not title:
             return
+        title = plain_title(title, PLAIN_REMINDER)  # no model reads it first: see ``_event``
         done = bool((item.data or {}).get("done"))
         source = Source(kind="task", id=_source_id("reminders", item.id), title=title)
         page = self._page("project", REMINDERS_PAGE, "Your reminders, done or not.")

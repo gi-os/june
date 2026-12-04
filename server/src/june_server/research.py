@@ -68,6 +68,7 @@ SHRUNK = 600
 WRITE_UP_SECONDS = 120.0  # the last model call, after a run stopped reading
 NOTHING = "NOTHING FOUND"
 NOT_DONE = "Not done: this run stopped reading."
+PAUSED = "June was paused, so this stopped and gave back what it had read."
 
 
 class Stopped(Exception):
@@ -414,6 +415,7 @@ class _Run:
     tokens: int = 0
     loads: int = 0  # pages and searches
     stopped: str = ""
+    paused: bool = False  # June was paused: the run stopped reading and gave back the pages it had
     still: Callable[[], str] | None = None  # "" while the run may go on; else why not (a cloud model's settings got stricter)
 
     def left(self) -> float:
@@ -491,6 +493,13 @@ class Research:
 
         return self.tasks.create_real((title or asked.said or "Research")[:120], AGENT, model, work)
 
+    def _refused(self, asked: Asked, fail) -> None:
+        """The one place a question that must not leave (a secret in it, or only the owner's own things) stops. It is
+        logged with the kinds only, never its words. This is where a task that can ask the owner would show the question
+        as it would go out and wait for an answer, instead of failing; today it fails and nothing leaves."""
+        self.gate.sentinel.record(KIND, AGENT, f"refused: {', '.join(asked.left_out) or 'no question'}")
+        fail(asked.why)
+
     async def _work(self, run, asked: Asked, brain, trigger: str, source: str, said: str, ask, still=None) -> None:
         turn: dict = {"run": run, "task": run.task.id, "agent": AGENT, "trigger": trigger or "you", "source": source, "owner_said": said}
 
@@ -499,8 +508,7 @@ class Research:
             run.emit("status", {"status": "failed"})
 
         if asked.refused:
-            self.gate.sentinel.record(KIND, AGENT, f"refused: {', '.join(asked.left_out) or 'no question'}")
-            return fail(asked.why)
+            return self._refused(asked, fail)
         if brain is None:
             return fail("There's no model to do research with right now.")
         run.emit("step", {"summary": f"Looking up: {asked.question[:200]}"})
@@ -550,6 +558,17 @@ class Research:
                 log.warning("research room %s didn't close", label, exc_info=True)
 
     async def _think(self, state: _Run) -> Report:
+        """The run: read, and write up. A pause stops it where it is, like a budget does, and hands back the pages it had read
+        (no model call, since June is paused). With none read yet, there is nothing to hand back and the run just stops."""
+        try:
+            return await self._read(state)
+        except JunePaused:
+            if not state.pages:
+                raise
+            state.paused, state.stopped = True, PAUSED
+            return self._report(state, None)
+
+    async def _read(self, state: _Run) -> Report:
         messages: list[dict] = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": state.asked.question}]
         draft = None
         for _ in range(state.budget.pages * 2 + 10):
@@ -558,6 +577,8 @@ class Research:
             state.check()
             if state.out_of_time():
                 break
+            for note in state.run.read_steers():  # the owner's own words (contract 0.11): read before the next round, they approve nothing
+                messages.append({"role": "user", "content": note})
             cost = prompt_tokens(messages)
             if state.tokens + cost > state.budget.tokens * 0.85:  # the rest is kept for the write-up
                 state.stopped = "Stopped at the token limit, and wrote up what it had."
@@ -654,6 +675,8 @@ class Research:
                 "Search only with words from the question or from pages you read." if not ours else f"That search wasn't sent: {decision.reason}."
             )
         page = await self._load(state, decision, url, query)
+        if not page.read and self.gate.paused:
+            raise JunePaused  # the pause cut it short
         state.run.emit("step", {"summary": f"Searched for '{query[:100]}'"})
         if not page.read:
             return page.problem or f"The search answered {page.status}."
@@ -685,6 +708,8 @@ class Research:
             return f"That page wasn't opened: {decision.reason or 'it needs their OK'}."
         page = await self._load(state, decision, address, address)
         if not page.read:
+            if self.gate.paused:
+                raise JunePaused  # the pause cut it short: that is not the page's doing
             state.run.emit("step", {"summary": f"Couldn't read {host}"})
             return page.problem or f"The page answered {page.status}."
         state.pages.append((page, clock.now().isoformat()))
@@ -739,7 +764,12 @@ class Research:
         text = re.sub(r"\[(\d{1,3})\]", lambda match: f"[{renumber[int(match.group(1))]}]" if int(match.group(1)) in renumber else "", text)
         if not order:  # nothing cited: the pages it read are what it has
             order = list(range(1, len(state.pages) + 1))
-            heading = "I ran out of room before writing this up. These are the pages I read:" if draft is None else "Pages read:"
+            heading = "Pages read:"
+            if draft is None:
+                heading = (
+                    "June was paused before this was written up. These are the pages I read:" if state.paused
+                    else "I ran out of room before writing this up. These are the pages I read:"
+                )
             text = (text + "\n\n" if text else "") + heading + "\n" + "\n".join(
                 f"[{new}] {state.pages[old - 1][0].title or host_of(state.pages[old - 1][0].url)}" for new, old in enumerate(order, 1)
             )

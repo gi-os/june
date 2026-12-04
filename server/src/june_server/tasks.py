@@ -43,6 +43,7 @@ class TaskRun:
         # Makes each approval a proposal (contract 0.10): adds its proposal_id before the event goes out.
         self.on_approval: Callable[[TaskRun, dict], None] | None = None
         self.tick = asyncio.Event()
+        self.halted = ""  # why the task must stop at its next step, said from outside its own loop (an order nothing had held)
         self.steers: list[Steer] = []  # the owner's notes the agent hasn't read yet
 
     def emit(self, name: str, data: dict, when: dt.datetime | None = None) -> None:
@@ -56,6 +57,9 @@ class TaskRun:
         self.task.updated_at = when or clock.now()
         if name == "status":
             self.task.status = data["status"]
+            # What a waiting task waits for, and until when; any other status clears it.
+            self.task.waiting_for = data.get("waiting_for")
+            self.task.until = dt.datetime.fromisoformat(data["until"]) if data.get("until") else None
             if self.on_status:
                 try:
                     self.on_status(self.task)
@@ -158,6 +162,7 @@ class TaskStore:
         self._running: dict[str, asyncio.Task] = {}  # the real tasks, by id, so one can be stopped
         self._count = 0
         self._to_start: list[TaskRun] = []
+        self.ended_by_restart: list[str] = []  # tasks a restart cut off, for the state to say so
         self.on_approval: Callable[[TaskRun, dict], None] | None = None  # see TaskRun.on_approval
         self.closing = False  # set when the server is asked to stop
         self.on_status: Callable[[Task], None] | None = None  # given to each task made from now on
@@ -191,8 +196,9 @@ class TaskStore:
             run.steers = run._waiting_steers()
             if run.task.status not in TERMINAL:
                 # Whatever it was doing stopped with the server; say so rather than hang.
-                run.emit("message", _message(run, "this stopped when june restarted. start it again if you still need it", []))
+                run.emit("message", _message(run, "This stopped when June restarted. Start it again if you still need it.", []))
                 run.emit("status", {"status": "failed"})
+                self.ended_by_restart.append(run.task.id)
 
     # --- reading ---
 
@@ -294,11 +300,26 @@ class TaskStore:
         run.emit("status", {"status": "failed"})
         return True
 
+    def stop_task(self, task_id: str, why: str = "You stopped this.") -> TaskRun:
+        """The owner stops a task before its next step. It ends as failed, with a last step that says so. A task that has
+        already ended is returned as it is."""
+        run = self.get(task_id)
+        if run.task.status in TERMINAL:
+            return run
+        job = self._running.get(task_id)
+        if job is not None and not job.done():
+            job.cancel()
+        run.emit("step", {"summary": why})
+        run.emit("status", {"status": "failed"})
+        return run
+
     def create(self, title: str, agent_id: str, model: str) -> Task:
         """A new task. The scripted agent starts on it right away."""
         run = self._new(title, agent_id, model)
         run.emit("status", {"status": "working"})
-        self._spawn(self._work(run))
+        job = self._spawn(self._work(run))
+        self._running[run.task.id] = job
+        job.add_done_callback(lambda _, task_id=run.task.id: self._running.pop(task_id, None))
         return run.task
 
     def seed(self, model: str) -> None:
@@ -338,7 +359,9 @@ class TaskStore:
     def start(self) -> None:
         """Begin work on seeded tasks. Needs a running event loop."""
         for run in self._to_start:
-            self._spawn(self._work(run, slow=True))
+            job = self._spawn(self._work(run, slow=True))
+            self._running[run.task.id] = job
+            job.add_done_callback(lambda _, task_id=run.task.id: self._running.pop(task_id, None))
         self._to_start.clear()
 
     async def stop(self) -> None:

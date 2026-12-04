@@ -12,10 +12,18 @@
 host = "127.0.0.1"
 port = 8787
 data_dir = "data"          # wiki, archive, indexes
+# June's personality file. Left out, June looks for SOUL.md in the folder the server starts in, and above it.
+# soul_file = "SOUL.md"
 # The https address the phone uses, without /v1, e.g. from `tailscale serve`.
 # Set it and the server prints a pairing link to open on the phone. While it is
 # set, /docs, /redoc and /openapi.json are off.
 # public_url = "https://<home-server>.<tailnet>.ts.net"
+# The https address the Claude app uses for June's MCP server, through a tunnel that carries only /mcp,
+# /oauth/ and /.well-known/ (never the phone's /v1). Left out, public_url is used.
+# connect_url = "https://<tunnel-name>.example.com"
+# The interactive API docs at /docs and the schema at /openapi.json. Turn them off when the server can be
+# reached from the internet.
+docs = true
 # Optional GitHub noreply address for commits June makes in its workspace.
 # git_commit_email = "15931917+gi-os@users.noreply.github.com"
 
@@ -26,18 +34,19 @@ data_dir = "data"          # wiki, archive, indexes
 [machines.gpu]
 # OpenAI-compatible endpoint of the model server on the GPU box. llama.cpp's llama-server (open source) is
 # the default and listens on port 9931. Lemonade (open source) is on 13305. LM Studio (closed source,
-# still supported) is on 1234. Setup and models: server/docs/models.md.
-base_url = "http://GPU-BOX-TAILSCALE-NAME:9931/v1"
-# Model names as the server lists them (llama-server: the --alias it was started with). gpt-oss-20b has an
-# open license (Apache-2.0) and is what the command in server/docs/models.md serves. A llama-server runs
-# one model, so both keys name it. A server that lists two models can have a bigger main model, such as
-# "gpt-oss-120b", and a smaller fast one.
-main_model = "gpt-oss-20b"
-fast_model = "gpt-oss-20b"
+# still supported) is on 1234. Setup and models: server/docs/models.md. Left out, June has no model at home
+# ("Not set up"): fill the address in, don't copy the example as it is.
+# base_url = "http://GPU-BOX-TAILSCALE-NAME:9931/v1"
+# Model names as the server lists them (llama-server: the --alias it was started with). These are what June
+# uses when the keys are left out. A llama-server runs one model, so both keys name it: the command in
+# server/docs/models.md serves gpt-oss-20b, which has an open license (Apache-2.0). A server that lists two
+# models can keep a bigger main model and a smaller fast one.
+# main_model = "gpt-oss-120b"
+# fast_model = "qwen3-30b-a3b"
 
 [machines.mac]
-# Mac that reads Messages, Notes and Mail for the import
-ssh_host = "MAC-TAILSCALE-NAME"
+# Mac that reads Messages, Notes and Mail for the import. Left out, June has no Mac ("Not set up").
+# ssh_host = "MAC-TAILSCALE-NAME"
 
 [brain]
 # Who answers: "local" is the model on the GPU box above. "claude" is Claude through the API, for a
@@ -75,10 +84,12 @@ search_url = "https://html.duckduckgo.com/html/?q={query}"
 [inbox]
 # Optional. How June reads mail and Messages (see docs/mail-and-messages.md). Defaults shown.
 # chat_db = "~/Library/Messages/chat.db"
+# address_book = "~/Library/Application Support/AddressBook"   # where Contacts keeps its own, on a Mac
 # recent_days = 90          # read first
 # history_years = 5         # then older, in the background
 # poll_seconds = 300        # how often to look for new mail and messages
 # wait_hours = 20           # a reply is "waiting" after about a day
+# learn_batch = 8           # threads the model reads before the wiki is written once
 
 [push]
 # Push notifications through Apple, when the app is closed (see server/docs/notifications.md). Create an
@@ -87,6 +98,12 @@ search_url = "https://html.duckduckgo.com/html/?q={query}"
 # key_id = "ABC123DEFG"            # the key's 10-character id
 # team_id = "TEAM123456"           # your team's 10-character id
 # bundle_id = "com.example.june"   # the app's bundle id
+
+[browser]
+# How long a Desk task waits for you when June needs you in her browser (a person check, a one-time code), in hours,
+# from a quarter of an hour to 24. If it would end inside your quiet hours, it waits until an hour after they end. One
+# reminder goes out an hour before it gives up.
+wait_for_you_hours = 12
 
 [actions]
 # The most that approved proposals may spend in one day, as a decimal string
@@ -131,7 +148,7 @@ close_after_minutes = 60                 # an unused card is closed after this l
 # id = "svc_notes"
 # name = "Notes"
 # url = "https://notes.example.com/mcp"
-# space = "work"
+# space = "home"             # "work" keeps it in the Work space (needs work_accounts = true)
 # headers_file = ""          # relative paths are under data_dir
 # list_tool = "list_meetings"   # called with two ISO dates
 # list_args = ["start", "end"]
@@ -149,6 +166,7 @@ close_after_minutes = 60                 # an unused card is closed after this l
 # [outlook]
 # client_id = ""
 # tenant = ""
+# history_days = 90          # days of work mail June reads. Nothing from it goes into June's memory or Today
 
 [checkins]
 # June looks at your day by herself and speaks up only when something is worth it:
@@ -163,13 +181,17 @@ min_gap_minutes = 120      # at least this long between two check-ins
 
 # June can use tools from other tool servers (MCP). See docs/mcp-client.md.
 # A program she starts, or a server she reaches over https (headers_file is a private file of "Name: value" lines).
-# approve = "all" (the default): every call waits for your OK. "none": none does.
+# approve is "all" (the default): every call waits for your OK. "none": none does.
 # run_at_once lists read-only tools that never wait.
+#
+# [mcp]
+# most_tools = 40            # tools offered to the model, across every server
 #
 # [[mcp.servers]]
 # name = "files"
 # command = "files-tool-server"
 # args = ["--read-only", "notes"]
+# approve = "all"
 # run_at_once = ["read_file", "list_files"]
 #
 # [[mcp.servers]]
@@ -192,6 +214,8 @@ min_gap_minutes = 120      # at least this long between two check-ins
 # url = "https://mcp.example.com/mcp"
 # domains = ["example.com"]  # mail from these means you use it
 # words = ["Example"]        # names you would say in chat
+# match_case = false         # true for a name that is also a plain word ("Linear")
+# asks = ["my todo list"]    # patterns (regular expressions) for what you might ask for without naming it
 # approve = "writes"        # "all": every call asks, reads too
 # read_scopes = "read"       # what a read only sign-in asks for (a service with none can't give June a read only key)
 # write_scopes = "write"     # asked for as well when changes are allowed
@@ -222,3 +246,8 @@ transcribe_model = "whisper-1"
 use = "auto"
 backend = ""               # "container", "lima" or "podman"; empty means the first one installed
 tools_on_server = []       # tool servers (MCP over stdio) whose program still starts on the server
+
+# Keeping secrets and Messages apart from the rest of June (server/docs/zones.md). Off unless these are set.
+# [zones]
+# keys_socket = "/var/june/keys/keys.sock"   # Keys holds the secrets; June asks it
+# claude_key = "anthropic"                    # the name Keys holds the Claude key under ("" keeps it in June)

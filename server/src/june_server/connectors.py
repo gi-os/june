@@ -269,6 +269,8 @@ class Connector(McpSignIn):
         return self.mode == "ask" and not self.allow_changes and bool(self.settings.write_scopes.strip()) and self.tokens is not None and self.tokens.signed_in()
 
     def account_status(self) -> str:
+        if self.wider and self.status == "error":
+            return "needs_sign_in"
         if self.status == "on":
             return "needs_sign_in" if self.needs_write_sign_in() else "on"
         return {"connecting": "connecting", "error": "error"}.get(self.status, "needs_sign_in")
@@ -307,8 +309,21 @@ class Connector(McpSignIn):
     async def _asked_to_sign_in(self, _url: str) -> None:
         """The service wants you to sign in again, and nobody is there to: say so in Setup and stop using it."""
         self.expired = True
-        self.status, self.detail = "error", "Sign in again"
+        if not self.wider:  # a refresh granting more than was asked for has said why already
+            self.status, self.detail = "error", "Sign in again"
         raise RuntimeError("signed out")
+
+    def wider_key(self, extra: list[str], refresh: bool) -> None:
+        """A changed sign-in (issue 610), as Outlook treats other scopes than it asked for. At a sign-in the key is refused
+        and nothing is kept. At a refresh the account's tokens and the owner's OK go: what it was approved for is not what
+        the service now hands out, so it signs in again and the owner is asked again."""
+        log.warning("%s: the service granted %d scope(s) more than June asked for: %s", self.id, len(extra), "refresh turned down" if refresh else "sign-in refused")
+        if refresh and self.tokens is not None:
+            self.tokens.drop_tokens(approval=True)
+            self.expired = True
+            self.generation += 1  # an OK or a grant for the sign-in before acts on nothing now
+            self.sign_in_changed(self.id, self.account_id)
+        super().wider_key(extra, refresh)
 
     async def begin_sign_in(self) -> ConnectResult:
         if not self._upgrading:

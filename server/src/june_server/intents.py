@@ -49,6 +49,12 @@ AUTH = MONEY | frozenset({
     "mail.send", "message.send", "browser.signin", "secret.read", "command.run",
     "mcp.connect", "skill.install", "device.add", "policy.change", "app.install", "app.link",
 })
+# What stays at home and can be undone: keep a note, add or finish a reminder, file something in June's workspace, plan a
+# job. A closed list (#534): a card raised only because a note from outside came up keeps a tap for these when the card
+# asks with a tap on its own, and asks for anything not on it (send, post, pay, sign in, run a command, a connector call
+# that writes, a new device or skill, a looser setting) with Face ID, as after outside text read in the turn. A card that
+# asks with Face ID on its own still does: a note never lowers it.
+STAYS_HOME = frozenset({"memory.write", "reminders.add", "reminders.done", "file.write", "job.create"})
 # Approved only once, never as a grant.
 ONCE_ONLY = frozenset({"device.add", "policy.change", "mcp.connect", "skill.install", "pinned.write", "job.change", "app.install", "app.link"})
 # Only change your own settings and devices, so they can be approved, and run, while June is paused.
@@ -156,10 +162,20 @@ def verify(key: str, signature: str, message: bytes) -> bool:
 # --- tiers and grants -----------------------------------------------------------------------------
 
 
-def tier_for(kind: str, amount: str | None = None, at_least: str | None = None) -> str:
-    """Which key must sign: ``auth`` for the kinds in AUTH, every command kind (``command.*``) and anything that
-    spends; ``tap`` otherwise. ``at_least`` can raise it to ``auth``, never lower it."""
-    if kind in AUTH or kind.startswith("command.") or amount or at_least == "auth":
+def tier_for(
+    kind: str, amount: str | None = None, at_least: str | None = None, *, read_outside: bool = False, outside_note: bool = False,
+) -> str:
+    """Which key must sign: ``auth`` for the kinds in AUTH, every command kind (``command.*``), anything that
+    spends, and anything raised after the task read outside text (``read_outside``), so the owner looks with Face ID
+    whatever the app does; ``tap`` otherwise. A card raised only because a note from outside came up by itself
+    (``outside_note``, #534) keeps a tap only for what stays at home and can be undone (``STAYS_HOME``), and asks with
+    Face ID for anything else. ``at_least`` can raise it to ``auth``, never lower it.
+
+    The one place a proposal's tier is picked (``make``): each mark a proposal can carry is a keyword here, and none
+    lowers what the others give."""
+    if kind in AUTH or kind.startswith("command.") or amount or at_least == "auth" or read_outside:
+        return "auth"
+    if outside_note and kind not in STAYS_HOME:
         return "auth"
     return "tap"
 
@@ -278,7 +294,7 @@ def from_proposal(proposal: Proposal) -> Parts:
 def make(proposal: Proposal, made: Parts, content: str) -> Intent:
     """A new intent for this revision of ``proposal``, with a new nonce."""
     amount = proposal.cost.amount if proposal.cost else None
-    tier = tier_for(made.kind, amount, made.at_least)
+    tier = tier_for(made.kind, amount, made.at_least, read_outside=bool(proposal.read_outside), outside_note=bool(proposal.outside_note))
     return Intent(
         v=VERSION,
         proposal_id=proposal.id,

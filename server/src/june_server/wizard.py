@@ -35,7 +35,7 @@ from .home import (
     resolve_config,
     write_private,
 )
-from .pair_page import LOOPBACK, WILDCARD, base_address, pairing_link
+from .pair_page import LOOPBACK, PLAIN_HTTP_NOTE, WILDCARD, base_address, pairing_link, plain_http_only
 from .probe import Seen, look_at
 from .service import for_this_machine, job_for
 from .tomlwrite import DELETE
@@ -258,18 +258,15 @@ class Wizard:
         self.ensure_soul()
 
     def ensure_soul(self) -> None:
-        """June's personality file: found where the server will look, or downloaded."""
+        """June's personality file, found where the server will look. It comes with the release: the installer
+        copies it from the release's checkout into June's folder (deploy/install.sh), and the compose file mounts it.
+        Setup never downloads it."""
         configured = str(self.view.raw.get("server", {}).get("soul_file", ""))
         if find_soul(configured, start=self.view.base) is not None:
             return
-        target = self.view.base / "SOUL.md"
-        try:
-            write_private(target, self.t.fetch_soul(), 0o644)
-        except (OSError, ValueError):
-            self.say("Could not download June's personality file (SOUL.md). June works without it.")
-            self.say("Run june doctor later to see how to add it.")
-            return
-        self.say(f"Saved June's personality file to {target}.")
+        self.say("June's personality file (SOUL.md) is not here, so June works without it.")
+        self.say(f"It comes with each release. Run the install line again, or copy SOUL.md from the repository into {self.view.base}.")
+        self.say("Run june doctor to check.")
 
     # 2. Name
 
@@ -503,8 +500,10 @@ class Wizard:
         self.title(4, "How the phone reaches June")
         self.say("The phone talks to June over the network. How should it get here?")
         options = [
-            "Home network only. Works on your Wi-Fi at home. Nothing to install.",
-            "Tailscale. Works anywhere. Private and encrypted. Free for personal use.",
+            "Home network only. Nothing to install. Your phone can't pair or approve, and only this machine can use June.\n"
+            "     On plain http anyone on the same Wi-Fi can read what the phone and June say to each other, the phone's token included. "
+            "Use it only on a Wi-Fi you trust.",
+            "Tailscale. Works anywhere, and your phone can pair and approve. Private and encrypted. Free for personal use.",
             "Tailscale or home Wi-Fi for the phone, and a Cloudflare tunnel for the Claude app. Needs a domain.",
         ]
         public = self.view.public_url
@@ -526,7 +525,8 @@ class Wizard:
         return (urlsplit(address).hostname or "").endswith(".ts.net")
 
     def reach_home(self) -> None:
-        self.say("The phone and this machine need to be on the same Wi-Fi.")
+        self.say(PLAIN_HTTP_NOTE)
+        self.say("To use a phone, run june setup again and pick Tailscale.")
         host = self.view.host
         self.save({"server": {"host": host if host not in LOOPBACK | WILDCARD else "0.0.0.0", "public_url": DELETE}})
 
@@ -733,18 +733,15 @@ class Wizard:
             self.say("Start it with june start (or june serve), then run june pair.")
             return False
         host: str | None = view.host
-        if not view.public_url:
-            if host in LOOPBACK:
-                self.say("June only listens on this machine, so there is no link for a phone.")
-                self.say("Run june setup and pick another way to reach it. Here is the code for a client on this machine:")
-                host = None
-            elif host in WILDCARD:
-                if self.t.container:
-                    self.say("In Docker, compose publishes June on this machine only. For a phone on your network, publish the")
-                    self.say("port on your network address in compose.yaml (see the comments there), or use Tailscale or a tunnel.")
-                    host = self.t.ask("This machine's name or address on your network: ").strip() or None
-                else:
-                    host = self.t.lan_address() or self.t.ask("This machine's name or address on your network: ").strip() or None
+        if plain_http_only(view.public_url, host, self.t.container):
+            # The server refuses a pairing that comes over plain http (routes/pairing.py), so no link would work.
+            self.say(PLAIN_HTTP_NOTE)
+            self.say("To pair a phone, run june setup and pick Tailscale. Here is the code for a client on this machine:")
+            host = None
+        elif not view.public_url and host in LOOPBACK:
+            self.say("June only listens on this machine, so there is no link for a phone.")
+            self.say("Run june setup and pick another way to reach it. Here is the code for a client on this machine:")
+            host = None
         self.say(f"Data folder: {folder}")
         known = set(devices_in(folder))
         window = open_window(folder, WAIT_SECONDS)

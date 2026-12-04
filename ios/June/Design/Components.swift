@@ -199,3 +199,66 @@ extension View {
         modifier(HalfSheetDetents())
     }
 }
+
+/// A line of short parts joined by " · ". It never breaks inside a part, and never leaves a dot at the end or the start of a
+/// line: when the parts do not fit on one line, each gets its own line and the dots go. Give it the font and the color.
+struct SegmentedLine: View {
+    let parts: [String]
+
+    init(_ parts: [String]) { self.parts = parts }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(parts.joined(separator: " · "))
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(parts.enumerated()), id: \.offset) { Text($0.element) }
+            }
+        }
+        // The same words whichever layout is drawn, so the line can be followed when the text size changes.
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(parts.joined(separator: " · "))
+    }
+}
+
+extension View {
+    /// The ground of a sheet's list or form: paper, as on every other page, whatever the system draws behind a list (its grey,
+    /// or the glass of the sheet).
+    func sheetGround() -> some View {
+        scrollContentBackground(.hidden).background(Color.paper.ignoresSafeArea())
+    }
+}
+
+/// A form on the sheets' paper ground with its rows as white cards, like Today's (the system draws them a little darker than the
+/// paper in a half-height sheet).
+struct SheetForm<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        Form { Group { content }.listRowBackground(Color.card) }.sheetGround()
+    }
+}
+
+/// The same for a list.
+struct SheetList<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        List { Group { content }.listRowBackground(Color.card) }.sheetGround()
+    }
+}
+
+/// What a screen shows when its data could not be loaded: the words, and Try again. The same on every screen, so an empty
+/// screen always means empty.
+struct LoadFailedLine: View {
+    let text: String
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(text).font(.footnote).foregroundStyle(Color.ink3)
+            Button("Try again", action: retry).font(.footnote).frame(minHeight: 44)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("loadFailed")
+    }
+}

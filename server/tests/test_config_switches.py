@@ -184,6 +184,14 @@ def test_a_quoted_number_is_refused_in_the_config_file(tmp_path, cls, field):
         config.load_settings(path)
 
 
+@pytest.mark.parametrize("cls,field", fields_of("float"))
+@pytest.mark.parametrize("wrong", ["5", True, float("nan"), float("inf"), [], "five"])
+def test_a_number_that_is_not_a_finite_number_is_refused(cls, field, wrong):
+    with pytest.raises(ConfigError) as refused:
+        build(cls, **{field.name: wrong})
+    assert f"{cls.__config_label__} {field.name} accepts only a number" in str(refused.value)
+
+
 @pytest.mark.parametrize("cls,field", fields_of("str") + fields_of("Path"))
 @pytest.mark.parametrize("wrong", [5, True, ["a"]])
 def test_text_that_is_not_text_is_refused(cls, field, wrong):
@@ -209,6 +217,9 @@ def test_a_list_that_is_not_a_list_of_text_is_refused(cls, field, wrong):
         ("[mcp]\nmost_tools = 0\n", "[mcp] most_tools accepts a whole number of 1 or more"),
         ("[budgets]\nchat_daily_tokens = -5\n", "[budgets] chat_daily_tokens accepts a whole number of 0 or more"),
         ("[worker]\ncloud_daily_tokens = true\n", "[worker] cloud_daily_tokens accepts only a whole number"),
+        ('[browser]\nwait_for_you_hours = "12"\n', "[browser] wait_for_you_hours accepts only a number"),
+        ("[browser]\nwait_for_you_hours = nan\n", "[browser] wait_for_you_hours accepts only a number"),
+        ("[browser]\nwait_for_you_hours = 0\n", "[browser] wait_for_you_hours accepts a number more than 0"),
         ("[inbox]\nrecent_days = \"90\"\n", "[inbox] recent_days accepts only a whole number"),
         ("[inbox]\nchat_db = 5\n", "[inbox] chat_db accepts only text"),
         ("[zones]\nkeys_socket = 5\n", "[zones] keys_socket accepts only text"),
