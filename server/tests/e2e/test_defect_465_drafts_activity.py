@@ -7,6 +7,9 @@ model is told it waits for the owner, who is never asked.
 
 (The third gap in the issue, an Undo that leaves a copy the owner edited and says nothing, waits for the fix to say how it
 will say it.)
+
+The first test passes on main now (each save is in What June Did, with an Undo that takes the copy out); the second, the held
+save with no card, is still marked.
 """
 
 from __future__ import annotations
@@ -22,7 +25,6 @@ def copies(mail) -> list:
     return [m for m in mail.box.messages if m.folder == "Drafts"]
 
 
-@known_defect(465, "a save to the Drafts folder is not in What June Did, so nothing takes the copy out again")
 def test_each_save_to_the_drafts_folder_is_in_what_june_did_and_its_undo_takes_the_copy_out(june, phone, mail, model):
     clear_drafts(mail)
     draft = drafted(phone, model)
