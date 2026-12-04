@@ -3926,6 +3926,13 @@ class State:
             return self._local
         return self.cloud_brain() if self.privacy.settings.cloud == "allowed" else None
 
+    def stop_task(self, task_id: str) -> Task:
+        """The owner stops a Desk task (``POST /tasks/{id}/stop``): an OK it waits for is let go, and it ends as failed."""
+        if self.tasks.get(task_id).task.status not in ("done", "failed"):
+            for proposal in self.proposals.waiting_for_task(task_id):  # a command's OK, or a browser step's
+                self.proposals.expire(proposal.id)
+        return self.tasks.stop_task(task_id).task
+
     def why_not_ready(self, agent: Agent) -> str:
         """Why this agent can't take a task now, in words (``POST /tasks`` says it when it answers 409)."""
         if agent.id == RESEARCH:
