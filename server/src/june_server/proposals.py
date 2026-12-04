@@ -102,6 +102,8 @@ class Proposals:
         self._nonces: dict[str, None] = {}  # nonces of signatures already accepted, oldest first
         self._on_deny: dict[str, Callable[[], None]] = {}
         self._on_changed: dict[str, Callable[[], None]] = {}
+        self.ended_by_restart: list[str] = []  # ids a restart just ended (waiting -> expired, approved -> failed), for the state to say so
+        self._acked: set[str] = set()  # restart notes the owner has closed on Today
         if path is not None:
             self._load()
 
@@ -139,6 +141,8 @@ class Proposals:
                 self._approvals[proposal.id] = entry["approval"]
             if each is not None:
                 self._each[proposal.id] = each
+        acked = saved.get("acked", [])
+        self._acked = {item for item in acked if isinstance(item, str)} if isinstance(acked, list) else set()
         nonces = saved.get("nonces", [])
         self._nonces = {nonce: None for nonce in nonces if isinstance(nonce, str)} if isinstance(nonces, list) else {}
         for day in days:
@@ -164,6 +168,7 @@ class Proposals:
                 proposal.result = NOT_FINISHED
             else:
                 continue
+            self.ended_by_restart.append(proposal.id)
             found = True
         return found
 
@@ -191,6 +196,7 @@ class Proposals:
             ],
             "approved": [[day.isoformat(), str(amount)] for day, amount in self._approved],
             "nonces": list(self._nonces),
+            "acked": sorted(self._acked & set(self._items)),
         }
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -283,6 +289,16 @@ class Proposals:
     def waiting_for_task(self, task_id: str) -> list[Proposal]:
         """The proposals still waiting that this Desk task asked for or waits on."""
         return [p for p in self.all("waiting") if task_id in (self.task_of(p.id), self._linked.get(p.id))]
+
+    def unfinished_by_restart(self) -> list[Proposal]:
+        """Approved, then cut off by a restart, and not yet closed on Today: what may or may not have happened."""
+        return [p for p in self.all("failed") if p.result == NOT_FINISHED and p.id not in self._acked]
+
+    def acknowledge(self, proposal_id: str) -> None:
+        """The owner has read the restart note: its card on Today goes."""
+        with self._lock:
+            self._acked.add(proposal_id)
+        self._save()
 
     def approval(self, proposal_id: str) -> dict | None:
         """The approval as saved: the device, the key, the signature and the grant."""
