@@ -3,6 +3,7 @@ that had not started. Every way of removing one, and every streaming route."""
 
 import asyncio
 import datetime as dt
+import json
 import threading
 
 import pytest
@@ -12,8 +13,8 @@ from starlette.websockets import WebSocketDisconnect
 
 from conftest import PAIR_CODE
 from helpers import until
-from june_server import clock, streams
-from june_server.devices import Devices
+from june_server import clock, saving, streams
+from june_server.devices import Devices, RemovalNotSaved
 from june_server.models import Card
 from june_server.proposals import REMOVED
 from june_server.web import access as web
@@ -307,7 +308,7 @@ def full_disk(monkeypatch, devices=None):
         raise OSError(errno.ENOSPC, "No space left on device")
 
     if devices is None:
-        monkeypatch.setattr(Devices, "_save", refuse)
+        monkeypatch.setattr(saving, "put", refuse)  # every saver's plain write, in this process
         return
     monkeypatch.setattr(devices.saver, "_writer", refuse)
     monkeypatch.setattr(devices.saver, "_free", lambda folder: 0)
@@ -367,6 +368,72 @@ def test_on_a_full_disk_a_removed_phone_is_not_paired_again_by_the_next_device_c
     assert device_id not in after_restart and other_id in after_restart
 
 
+@pytest.mark.parametrize("change", ["a second removal", "a pairing", "a last-seen write"])
+@pytest.mark.parametrize("how", ["by_id", "forgetting"])
+def test_a_removal_the_disk_could_not_take_stays_through_every_later_change(client, how, change, monkeypatch):
+    """Full disk, no reserve. The first phone is removed (a 503 says the removal is not written), then something else changes
+    the devices file, then the space returns and the saver writes what waited, then the server restarts. At every step the
+    phone is gone: its token is refused, its stream and its grant have ended, and no copy the saver holds or writes lists it."""
+    devices = client.app.state.devices
+    token, device_id = pair(client, "Doomed phone")
+    other_token, other_id = pair(client, "Other phone")
+    third_token, third_id = pair(client, "Third phone")
+    opened = read_stream(client, "GET", "/v1/today/stream", token)
+    until(lambda: opened.got)
+    grant = make_grant(client, device_id)
+    refused = lambda: client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401  # noqa: E731
+    path = devices._path
+    with monkeypatch.context() as disk:
+        full_disk(disk, devices)
+        if how == "by_id":  # a 503 from the route: the removal is in memory but not written
+            assert client.delete(f"/v1/devices/{device_id}").status_code == 503
+        else:
+            assert client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"}).status_code == 503
+        assert refused() and opened.ended.wait(5)
+        assert not client.app.state.june.grants.get(grant.id).active
+        if change == "a second removal":
+            assert client.delete(f"/v1/devices/{third_id}").status_code == 503
+            assert client.get("/v1/status", headers={"Authorization": f"Bearer {third_token}"}).status_code == 401
+        elif change == "a pairing":
+            made = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Fourth phone"}, headers=NO_TOKEN)
+            assert made.status_code == 503
+        else:
+            disk.setattr("june_server.devices.LAST_SEEN_EVERY", 0)
+            assert client.get("/v1/status", headers={"Authorization": f"Bearer {other_token}"}).status_code == 200
+        assert refused()
+        devices._reload(force=True)
+        devices.listing()
+        assert refused() and device_id not in {d["id"] for d in client.get("/v1/devices").json()}
+        waiting = devices.saver.pending.get(path)
+        assert waiting is None or device_id not in waiting[0]  # what waits to be written never lists it
+    # The space is back: the next write works and writes what is in memory, and the saver's waiting copy goes with it.
+    pair(client, "Fifth phone")
+    assert refused() and not devices.saver.pending.get(path)
+    on_disk = json.loads(path.read_text())
+    assert len(on_disk) == len(devices._devices) and all(record["id"] != device_id for record in on_disk.values())
+    restarted = {d["id"] for d in Devices(client.app.state.settings.server.data_dir).listing()}
+    assert device_id not in restarted and other_id in restarted
+
+
+def test_a_removal_from_the_terminal_that_the_disk_could_not_take_leaves_the_phone_paired_until_it_can(client, monkeypatch):
+    """The terminal is another process: when it cannot write, nothing was removed, and it says so. The server still has the
+    phone, and removes it when the terminal runs again with room."""
+    token, device_id = pair(client, "Doomed phone")
+    opened = read_stream(client, "GET", "/v1/today/stream", token)
+    until(lambda: opened.got)
+    terminal = Devices(client.app.state.settings.server.data_dir)
+    with monkeypatch.context() as disk:
+        full_disk(disk, terminal)
+        with pytest.raises(RemovalNotSaved):
+            terminal.revoke_id(device_id)
+        assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 200  # still paired, here too
+        assert not opened.ended.is_set()
+    again = Devices(client.app.state.settings.server.data_dir)  # a new run of the command, with room
+    assert again.revoke_id(device_id) is not None
+    assert opened.ended.wait(5)
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
 def test_the_command_line_says_so_and_leaves_the_phone_paired(tmp_path, monkeypatch):
     from test_devices_command import command, setup_folder
 
@@ -374,7 +441,8 @@ def test_the_command_line_says_so_and_leaves_the_phone_paired(tmp_path, monkeypa
     phone = next(item for item in registry.listing() if item["device_name"] == "Sam's iPhone")
     full_disk(monkeypatch)
     code, out = command(config, "revoke", phone["id"])
-    assert code == 1 and "could not be saved" in out and "still paired" in out
+    assert code == 1 and "could not be saved" in out and "nothing was removed" in out and "still paired" in out
+    assert "Traceback" not in out and "Removed" not in out
     monkeypatch.undo()
     assert phone["id"] in {item["id"] for item in Devices(tmp_path / "data").listing()}
 

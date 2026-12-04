@@ -69,7 +69,7 @@ def devices_command(argv: list[str], tools: Tools) -> int:
         try:
             removed = devices.revoke_id(args.device)
         except RemovalNotSaved:  # a full disk: nothing was written, so it is still paired
-            say(f"Could not remove {args.device}: the change could not be saved. It is still paired. Free some space and run this again.")
+            say(f"Could not remove {args.device}: the change could not be saved, so nothing was removed and it is still paired. Free some space and run this again.")
             return 1
         if removed is None:
             say(f"There is no paired device {args.device}. See june devices.")
