@@ -94,7 +94,7 @@ private final class MockWikiStore: @unchecked Sendable {
             links: [.init(id: "pg_gpu_box", title: "GPU box"), .init(id: "pg_home_server", title: "Home server")],
             updatedAt: at("2026-11-24", 9, 5), images: [lilies])
 
-        return Dictionary(uniqueKeysWithValues: [macMini, z13, server, setup].map { ($0.id, $0) })
+        return Dictionary(uniqueKeysWithValues: ([macMini, z13, server, setup] + MockJuneAPI.samplePlacePages).map { ($0.id, $0) })
     }
 }
 

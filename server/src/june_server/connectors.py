@@ -52,6 +52,11 @@ ACCOUNT_ID = re.compile(r"[a-z0-9]{1,12}")
 MOST_ACCOUNTS = 5  # besides the first
 STATE_LIFETIME = 600.0  # seconds a sign-in's state is good for, when it comes back to the app link
 SHARED_CLIENT_ID = "https://raw.githubusercontent.com/gi-os/june/main/docs/oauth/client.json"  # the project's shared client ID metadata document
+# Whether that address serves the document with a JSON content type, as a service that checks it needs. GitHub's raw address
+# answers ``text/plain`` and that can't be changed there, so a service that checks would refuse every sign-in that names it:
+# while this is false the shared document is not used and June registers, as in 0.9. Move the file to an address that serves
+# JSON (GitHub Pages for ``docs/``, say), change ``SHARED_CLIENT_ID`` and the file's own ``client_id`` to it, and set this true.
+SHARED_CLIENT_SERVED_AS_JSON = False
 SHARED_REDIRECT = "june://oauth/callback"  # where a sign-in with it comes back to: the app, which hands it to POST /oauth/callback
 
 # --- which tools change something --------------------------------------------------------
@@ -709,10 +714,10 @@ class Connectors:
 
     async def _name_june(self, connector: Connector, base: str) -> None:
         """How June names herself to this service, and where the sign-in comes back. A service that takes a client ID
-        metadata document gets June's address (``[connectors] client_metadata_url``, or the project's shared document,
-        whose sign-ins come back to the app link); any other keeps the 0.9 registration."""
+        metadata document gets June's address (``[connectors] client_metadata_url``, or the project's shared document once
+        it is served with a JSON content type, whose sign-ins come back to the app link); any other keeps the 0.9 registration."""
         own = self.settings.client_metadata_url
-        document = own or SHARED_CLIENT_ID
+        document = own or (SHARED_CLIENT_ID if SHARED_CLIENT_SERVED_AS_JSON else "")
         if self.settings.metadata_documents and document and await connector.service_takes_documents():
             connector.metadata_url = document
             connector.callback_url = f"{base}/connectors/callback" if own else SHARED_REDIRECT
