@@ -224,6 +224,8 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         await ready()
         store = state.memory.store
         found = store.find(name)
+        if found is not None and "personal" in withheld() and stays_personal(found.title, *found.aliases):
+            found = None  # a page named in words that stay personal is not there for Claude, not even by name (#457)
         see = viewer()
         page = see(found) if found is not None else None
         if page is None and found is not None and not cloud_off():
