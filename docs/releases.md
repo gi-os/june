@@ -99,7 +99,7 @@ Why a tag is never moved or deleted:
 - Deleting a tag doesn't remove the code from any machine that installed it.
 - A moved tag means two machines hold different code under one name. The signature, the parts list and the release notes then describe something that isn't what some of them run, and nobody can tell which.
 
-A server that can't wait for the fix: stop its updater, then go back to the last good tag by hand as described under "To update by hand" in `server/docs/deploy.md`.
+A server that can't wait for the fix: stop its updater, then go back to the last good tag by hand as described under "To update by hand" in `server/docs/deploy.md`. A server that has already run 0.7.0 or later and goes back to 0.6.0 or earlier must also put its kept policy file back first, or it runs without its profile, caps and verdicts: see "Going back to a version before Autonomy" there.
 
 ## The parts list
 

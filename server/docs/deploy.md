@@ -169,6 +169,20 @@ launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server
 
 To start the updater again, run `launchctl bootstrap` for its plist as above, after `git switch main` in the checkout.
 
+**Going back to a version before Autonomy (0.6.0 or earlier, after 0.7.0 or later has started once).** The first start on 0.7.0 moved the profile, verdicts and caps out of `sentinel.json` into `autonomy.json` and rewrote `sentinel.json` without them, keeping the old file next to it as `sentinel.json.before-autonomy` in the data folder. 0.6.0 doesn't read `autonomy.json`, so if you go back without the next steps it runs on the default profile with no caps, and nothing tells you. By hand, in this order (`<data folder>` is the `data_dir` in your config):
+
+1. Stop the updater (the `launchctl bootout` above) and stop June: `launchctl bootout gui/$(id -u)/io.github.gi-os.june-server`.
+2. Put the kept file back as the policy file, keeping it private:
+
+```bash
+cp -p "<data folder>/sentinel.json.before-autonomy" "<data folder>/sentinel.json"
+```
+
+3. Check out the old tag and sync, as above (`git checkout --detach v0.6.0`, then `cd server && uv sync --locked`).
+4. Start June again: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.gi-os.june-server.plist`.
+
+Anything you changed under Autonomy since 0.7.0 first started (a group's choice, a cap, the Just do it limit) is **not** carried back: the restored file is what the server had before the update. Check what 0.6.0 will enforce in `sentinel.json` before you rely on it. Leave `autonomy.json` where it is; a later update forward reads it again, and a restored entry counts then only if it is stricter ([`docs/autonomy.md`](../../docs/autonomy.md)). If there is no `sentinel.json.before-autonomy`, 0.7.0 never moved anything on that server and there is nothing to put back. `june doctor` shows a "Rollback" line on a server that has the file.
+
 **If a release fails its tests** on the home server, the updater stays on the version that ran, says so in the log with the last lines of the failed run, and doesn't try that tag again. Fix it and publish a higher tag. The tests run in a folder of the updater's own, so the copy June runs from doesn't change while they run. That folder is `release` inside `JUNE_UPDATE_WORK` (default `~/.june/update-work`), with a marker file in it: the updater removes only a folder that has the marker, never anything else you keep in `JUNE_UPDATE_WORK`, and refuses to start at all if `JUNE_UPDATE_WORK` is your home folder, `/` or the repository.
 
 **Before it restarts**, the updater runs the new release's own config check (`june-server config-check`) against the config June really starts with: it reads the folder, the `--config` and the `JUNE_*` variables from June's own launchd file (`~/Library/LaunchAgents/io.github.gi-os.june-server.plist`, or `JUNE_SERVER_PLIST`), so it checks the file the service uses, not another one. A release that refuses that config (a setting it no longer accepts) is not installed: the log says why in one line, June keeps running on the old version, and the next check tries again once the config is fixed. (The check exits 78 for a refusal; any other failure is logged as "couldn't run the check", never as your config being wrong, and doesn't stop the update.)
