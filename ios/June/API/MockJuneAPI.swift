@@ -102,6 +102,10 @@ private final class MockWikiStore: @unchecked Sendable {
 struct MockJuneAPI: JuneAPI {
     static let todayKey = "2026-11-30"
     var history: [Message]? = nil
+    /// The server is off: Today, a day, the chat history, the map and the nights fail as a stopped server does. Tests
+    /// set it; `-JuneServerOff YES` turns it on for screenshots and UI tests.
+    var offline = LaunchFlags.bool("JuneServerOff")
+    private func checkOnline() async throws { if offline { throw URLError(.cannotConnectToHost) } }
     var draftState: MockState = .shared
     /// Connecting a connector opens a sign-in page and waits for it, as a real server does. Off in sample mode, where a
     /// connector is connected at once; tests of the sign-in turn it on.
@@ -181,6 +185,7 @@ struct MockJuneAPI: JuneAPI {
 
     func today() async throws -> TodayResponse {
         await pause()
+        try await checkOnline()
         return TodayResponse(
             date: Self.todayKey,
             greeting: Greeting.text(),
@@ -196,6 +201,7 @@ struct MockJuneAPI: JuneAPI {
 
     func day(_ date: String) async throws -> DayPage {
         await pause()
+        try await checkOnline()
         guard date == Self.todayKey else {
             return DayPage(date: date, weekday: DayKey.weekdayWide(date), moon: .waning,
                            entries: [.init(time: "07:45", text: "Morning brief, 3 cards", source: nil, ink: .clay),
@@ -237,6 +243,7 @@ struct MockJuneAPI: JuneAPI {
 
     func chatMessages(before: String?, limit: Int, thread: String?) async throws -> [Message] {
         await pause()
+        try await checkOnline()
         if let thread, thread != "main" {
             let all = MockThreadsState.shared.history(thread)
             let end = before.flatMap { id in all.firstIndex { $0.id == id } } ?? all.endIndex
@@ -462,6 +469,7 @@ struct MockJuneAPI: JuneAPI {
     // MARK: Map
 
     func map() async throws -> MapResponse {
+        try await checkOnline()
         await pause()
         let homeLab = Board(
             id: "board_home", title: "home lab", pebble: .sage, count: 3,
@@ -488,6 +496,7 @@ struct MockJuneAPI: JuneAPI {
 
     func nights(limit: Int) async throws -> [Night] {
         await pause()
+        try await checkOnline()
         return [
             Night(date: "2026-11-26", pebble: .sage, note: "I learned your Friday routine and stopped pinging you after 6 pm.",
                   changes: [.init(id: "chg_a1", kind: .habit, text: "No pings after 6 pm on Fridays.", undoLabel: "Undo")], score: nil),

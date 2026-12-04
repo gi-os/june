@@ -27,6 +27,7 @@ over the bytes the server rebuilds from its own intent.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import secrets
@@ -48,6 +49,10 @@ ALWAYS_SIGNED = frozenset({"device.add", "policy.change"})
 
 
 BEFORE = "before"  # first_app on a server that already had devices when it moved
+
+# What a device that waits to be let in is told (and what its owner reads). A request nobody answers ends the device.
+WAITING = "Waiting for approval on your other phone."
+NOT_APPROVED = "This device wasn't approved. Pair again."
 
 
 class Moving:
@@ -207,7 +212,7 @@ def check(
         if always_signed:
             raise ApiError(403, "signature_required", "Letting an app in needs Face ID. Update June on your phone to approve it.")
         if not device.get("let_in", True):
-            raise ApiError(403, "signature_required", "This device can't approve yet. Let it in from a device you already use.")
+            raise ApiError(403, "signature_required", WAITING)
         if must_sign(device, devices, intent.kind):
             raise ApiError(403, "signature_required", _why_signed(device, devices, intent.kind))
         if grant != "once" or body.grant_until is not None or body.grant_cap is not None:
@@ -216,7 +221,7 @@ def check(
     if device is None or not device.get("keys"):
         raise ApiError(403, "bad_signature", "This device has no keys to check a signature with. Update June on your phone.")
     if not device.get("let_in"):
-        raise ApiError(403, "signature_required", "This device can't approve yet. Let it in from a device you already use.")
+        raise ApiError(403, "signature_required", WAITING)
     if body.signed_with not in ("tap", "auth"):
         raise ApiError(403, "bad_signature", "Say which key signed: tap or auth.")
     if intent.tier == "auth" and body.signed_with != "auth":
@@ -272,6 +277,40 @@ def let_in_content(record: dict) -> str:
     return "".join(f"{line}\n" for line in lines)
 
 
+def _when(record: dict) -> str:
+    """When a device was paired, for the owner to read: "today at 14:30" (a day further back: "Thu Dec 3 at 09:00")."""
+    from .schedule import when_words  # late: schedule imports the whole server
+
+    try:
+        moment = dt.datetime.fromisoformat(str(record.get("paired_at")))
+    except ValueError:
+        return "just now"
+    return when_words(moment, clock.now())
+
+
+def ran_out(proposals, record: dict, now: dt.datetime | None = None) -> str:
+    """Whether the request of a device that waits to be let in has run out with no answer, and why: ``"time"`` (it was
+    not answered in its day) or ``"restart"`` (June restarted before it was, which ends every waiting request), else ``""``.
+
+    The request that counts is the one the device waits on now: asking again with new keys replaces it. A device with
+    no request on record (it was never asked about, or the request is gone) has its day from when it began to wait."""
+    from .proposals import LIFETIME, NOT_DECIDED  # late: proposals imports this module
+
+    if record.get("scope") != "app" or record.get("let_in", True):
+        return ""  # a read or tool token is not let in by anyone, and never waits for it
+    asked = record.get("waiting_on")
+    if asked and proposals.has(asked):
+        found = proposals.get(asked)  # a waiting one past its time becomes expired here
+        if found.status == "expired":
+            return "restart" if found.result == NOT_DECIDED else "time"
+        return ""
+    try:
+        since = dt.datetime.fromisoformat(str(record.get("waiting_since") or record.get("paired_at")))
+    except ValueError:
+        return ""
+    return "time" if (now or clock.now()) - since > LIFETIME else ""
+
+
 def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
     """A ``device.add`` proposal (tier ``auth``) on the devices that sign. Approving lets the new device approve;
     denying unpairs it."""
@@ -288,7 +327,7 @@ def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
         id=f"prop_dev_{record['id'].removeprefix('dev_')}_{secrets.token_hex(3)}",
         kind="other",
         title=f"Let {name} approve",
-        summary=f"{name} was just paired and wants to approve things for you.{check}",
+        summary=f"{name} was paired {_when(record)} and is waiting for your OK. Approve lets it approve things for you. Deny removes it.{check}",
         details=[ProposalDetail(id="device", label="Device", value=name, editable=False)]
         + ([ProposalDetail(id="key", label="Key", value=short, editable=False)] if short else []),
         revision=1,
