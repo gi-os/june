@@ -26,7 +26,7 @@ final class RightPageUITests: XCTestCase {
         for name in ["Today", "Days", "Chat", "Map", "Learned", "Desk"] {
             let tab = app.buttons[name].firstMatch
             guard tab.exists, !tab.frame.isEmpty else { continue }
-            XCTAssertFalse(tab.frame.intersects(bar.frame), "The \(name) tab is over the bar of \(title)", file: file, line: line)
+            XCTAssertFalse(tab.frame.intersects(bar.frame), "The \(name) tab \(tab.frame) is over the bar of \(title) \(bar.frame); window \(app.windows.firstMatch.frame); title \(bar.staticTexts[title].firstMatch.frame)", file: file, line: line)
         }
     }
 
