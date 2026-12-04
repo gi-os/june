@@ -9,7 +9,11 @@ The rules June follows are enforced here, not left to the caller:
 - a fact you set, or a summary you wrote, is never changed by June;
 - a fact is replaced, not edited: the old words move to the page's history;
 - ids are never reused, and titles are unique whatever their case;
-- every new fact and summary says where it came from (``origin``, see ``pagefile.py``).
+- every new fact and summary says where it came from (``origin``, see ``pagefile.py``);
+- June never writes anything that stays personal (``personal.py``): new words she brings (a fact, a summary, a page's
+  name) that trip the floor are refused before anything changes (``StaysPersonal``). Every page file is written here, by
+  ``_write``, and the methods that bring new words are ``add_fact``, ``replace_fact``, ``set_summary``, ``create``,
+  ``rename`` and ``put``: each asks ``_check_words`` first.
 
 Another process may change the wiki too (``june memory review``). Each read and each change first looks
 at the commit the wiki is at, and reads the pages again if it moved.
@@ -30,7 +34,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import categories, pagefile
+from . import categories, pagefile, personal
 from .pagefile import FOLDERS, ORIGINS, Fact, Image, Page, PageFormatError, Past, Source
 
 try:  # one writer across processes too, where the system can lock a file
@@ -68,6 +72,11 @@ class ChangedSince(WikiError):
 
 class UndoConflict(WikiError):
     """The change cannot be undone cleanly because later changes built on it."""
+
+
+class StaysPersonal(WikiError):
+    """June was about to write down something that stays personal (``personal.py``). Nothing was written, and the message
+    names nothing of it."""
 
 
 class Removed(WikiError):
@@ -434,6 +443,14 @@ class WikiStore:
         if owner is not None and owner != page_id:
             raise TitleTaken(f"{name!r} is already the name of {self._pages[owner].title!r}")
 
+    @staticmethod
+    def _check_words(by: str, *texts: str | None) -> None:
+        """Refuse new words from June that stay personal (``personal.py``), before anything changes: a refusal inside a
+        change would roll the whole change back. What you write yourself stays as you wrote it."""
+        if by != "you" and personal.stays_personal(*texts):
+            personal.left_out()
+            raise StaysPersonal(personal.REFUSED)
+
     def _new_id(self, prefix: str, taken) -> str:
         while True:
             fresh = f"{prefix}_{secrets.token_hex(4)}"
@@ -449,6 +466,7 @@ class WikiStore:
         origin: str | None = None, **commit,
     ) -> Page:
         """A new page. ``origin`` is where its summary came from (see ``origin_for``)."""
+        self._check_words(by, title, summary, *aliases)
         with self.batch(f"Add {title}", by=by, **commit):
             for name in (title, *aliases):
                 self._free(name)
@@ -472,6 +490,8 @@ class WikiStore:
         For bringing pages in from somewhere else (the importer, sample data).
         Everyday changes go through the methods below, which keep the rules.
         """
+        summary = page.summary if page.summary_by != "you" else ""
+        self._check_words(by, page.title, *page.aliases, summary, *(fact.text for fact in page.facts if fact.set_by != "you"))
         with self.batch(f"Write {page.title}", by=by, **commit):
             for name in (page.title, *page.aliases):
                 self._free(name, page.id)
@@ -510,6 +530,7 @@ class WikiStore:
         """A new fact. ``origin`` says where it came from: see ``origin_for`` for what it is when left out.
         ``categories`` says what it is about (``categories.py``); left out, the rules decide for anything that isn't
         yours."""
+        self._check_words(by, text)
         # Read the page and change it as one step. Read before the lock and another writer's batch
         # can commit in between, and this write puts the older copy of the page back.
         with self._lock:
@@ -566,6 +587,7 @@ class WikiStore:
         **commit,
     ) -> Fact:
         """A newer version of a fact. The old words move to the page's history."""
+        self._check_words(by, text)
         page = self.get(page_id)
         old = self._fact(page, fact_id, by)
         if by == "june" and source is None:
@@ -621,6 +643,7 @@ class WikiStore:
     def set_summary(self, page_id: str, summary: str, *, by: str = "june", origin: str | None = None, **commit) -> Page:
         """``origin`` is where the words came from: for a summary June writes from the page's facts, the
         least trusted of them (``least_trusted``). Left out, a summary June writes counts as outside."""
+        self._check_words(by, summary)
         page = self.get(page_id)
         if by == "june" and page.summary_by == "you":
             raise OwnersWord(f"{page.title}: you wrote this summary, so June leaves it alone")
@@ -744,6 +767,7 @@ class WikiStore:
     def rename(self, page_id: str, title: str, *, by: str = "june", **commit) -> Page:
         """Give a page a new title. The old one stays as an alias, the file moves,
         and every page that linked to the old title links to the new one."""
+        self._check_words(by, title)
         page = self.get(page_id)
         old = page.title
         if title == old:

@@ -454,21 +454,21 @@ def test_a_name_or_time_the_items_dont_have_is_refused(june, lm):
 
 
 def test_links_need_an_item_that_names_both_pages(june, lm):
-    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Clinic")])
-    june.importer.take("reminders", [reminder(1, "Ask Robin Vale about Corner Clinic"), reminder(2, "Pay rent")])
-    link = json.dumps({"facts": [], "links": [{"from": "Robin Vale", "to": "Corner Clinic"}]})
+    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Studio")])
+    june.importer.take("reminders", [reminder(1, "Ask Robin Vale about Corner Studio"), reminder(2, "Pay rent")])
+    link = json.dumps({"facts": [], "links": [{"from": "Robin Vale", "to": "Corner Studio"}]})
     lm.answer = lambda body: link if "New items from" in prompt_text(body) else "ok"
     assert step(june) == "import"
     store = june.mine.store
-    assert "Corner Clinic" in store.find("Robin Vale").linked_titles()
-    assert "Robin Vale" in store.find("Corner Clinic").linked_titles()  # both ways
+    assert "Corner Studio" in store.find("Robin Vale").linked_titles()
+    assert "Robin Vale" in store.find("Corner Studio").linked_titles()  # both ways
     # Pay rent doesn't name either, so the same link from it is refused.
     june.importer.take("reminders", [reminder(2, "Pay rent now")])
     june.worker.queue("reminders", ["r2"])
     store.link(store.find("Robin Vale").id, "Mara")  # something else on the page, so it changes
-    before = store.get(store.find("Corner Clinic").id).links
+    before = store.get(store.find("Corner Studio").id).links
     assert step(june) == "import"
-    assert store.get(store.find("Corner Clinic").id).links == before
+    assert store.get(store.find("Corner Studio").id).links == before
 
 
 def test_an_unusable_answer_is_tried_once_more_then_dropped(june, lm, caplog):

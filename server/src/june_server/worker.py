@@ -64,9 +64,10 @@ from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
 from .life import _event_line, _hhmm
 from .memory.categories import about
+from .memory.personal import RULE, left_out, stays_personal
 from .memory.pagefile import Page, Source as PageSource
 from .memory.review import held
-from .memory.store import ChangedSince, NoSuchPage, OwnersWord, UndoConflict, WikiError, least_trusted
+from .memory.store import ChangedSince, NoSuchPage, OwnersWord, StaysPersonal, UndoConflict, WikiError, least_trusted
 from .models import Change, Question
 
 log = logging.getLogger("june.worker")
@@ -1223,6 +1224,9 @@ class Worker:
             about, fact = clean(entry.get("about"), 80), clean_fact(entry.get("fact"), 200)
             if not about or len(fact) < 6 or looks_broken(fact) or not grounded(fact, group.text, names):
                 continue
+            if stays_personal(about, fact):
+                left_out()  # nothing of it is kept: no page for it, no fact, no line in Learned
+                continue
             page = store.find(about)
             if page is None:
                 kind = entry.get("kind")
@@ -1230,6 +1234,8 @@ class Worker:
                     continue
                 try:
                     page = store.create(kind, about, change=pages_change, job="worker")
+                except StaysPersonal:
+                    continue
                 except WikiError as problem:
                     log.info("No page for %s: %s", about, problem)
                     continue
@@ -1242,6 +1248,8 @@ class Worker:
                     source, group.ids[0], page.id, fact, group.day, src, group.at,
                     also=group.ids[1:MOST_MEMBERS], expect=group.expect, origin=learned_origin(group), change=change, job="worker",
                 )
+            except StaysPersonal:
+                continue  # counted where it was refused, and named nowhere
             except WikiError as problem:
                 log.info("Skipped a fact on %s: %s", page.title, problem)
                 continue
@@ -1401,7 +1409,7 @@ class Worker:
                 continue
             facts = self._facts_text(page)
             messages = [
-                {"role": "system", "content": "You keep a person's notes. You write the one-line summary at the top of a page. " + self._you() + " " + WRITE_YOU},
+                {"role": "system", "content": "You keep a person's notes. You write the one-line summary at the top of a page. " + self._you() + " " + WRITE_YOU + " " + RULE},
                 {
                     "role": "user",
                     "content": f"Write the summary of the page called {page.title} ({page.kind}). One sentence under 25 words, in plain words. "
@@ -1418,6 +1426,8 @@ class Worker:
                 await asyncio.to_thread(
                     self.state.mine.store.set_summary, page.id, line, origin=origin, change=self._change_id("summaries"), job="worker"
                 )
+            except StaysPersonal:
+                return "left a summary out: it stays personal"  # no page named: this line is logged
             except WikiError as problem:
                 return f"no summary for {page.title}: {problem}"
             await asyncio.to_thread(self._reindex)
@@ -1486,6 +1496,8 @@ class Worker:
                 importer.copy_fact(fact.id, new.id, fact.text, fact.date, fact.source, origin=fact.origin, change=change, job="worker")
                 store.link(new.id, page.title, change=change, job="worker")
                 store.link(page.id, new.title, change=change, job="worker")
+            except StaysPersonal:
+                continue
             except WikiError as problem:
                 log.info("No page for %s: %s", name, problem)
                 continue
@@ -1621,7 +1633,7 @@ class Worker:
             {
                 "role": "system",
                 "content": "You help June get ready for someone's day. Your notes are for June to use later, not for them to read. "
-                "Use only what's below. Never make up a time, a name or a detail. " + self._you(),
+                "Use only what's below. Never make up a time, a name or a detail. " + self._you() + " " + RULE,
             },
             {
                 "role": "user",
@@ -1641,6 +1653,9 @@ class Worker:
                 continue
             text, kind = clean(note.get("text"), 200), note.get("kind")
             made_up = any(clock_time not in body for clock_time in re.findall(r"\d{1,2}:\d{2}", text))
+            if stays_personal(text):
+                left_out()
+                continue
             if kind in ("tomorrow", "prepare", "loop") and len(text) >= 8 and not looks_broken(text) and not made_up:
                 kept.append({"kind": kind, "text": text})
         with self._kept_lock:
@@ -1732,6 +1747,9 @@ EXTRACT_GUIDE = (
 - If there is nothing worth keeping, answer {"facts": [], "links": []}.
 - """
     + WRITE_YOU
+    + """
+- """
+    + RULE
     + """
 
 Answer with JSON only, in this shape:

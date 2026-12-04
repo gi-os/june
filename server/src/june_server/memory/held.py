@@ -18,6 +18,8 @@ import json
 import os
 from pathlib import Path
 
+from .personal import left_out, stays_personal
+
 
 def held_path(mine: Path) -> Path:
     return mine / "held.json"
@@ -81,9 +83,13 @@ class HeldFacts:
 
     def hold(self, key: str, facts: list[tuple]) -> int:
         """Replace what a thread had waiting with these facts: ``(page title, page kind, text, day, Source, at)``.
-        An empty list clears it. Returns how many are waiting for the thread now."""
+        An empty list clears it. Returns how many are waiting for the thread now. Nothing that stays personal waits here
+        (``personal.py``): it is counted and left out."""
         items = []
         for title, kind, text, day, source, at in facts:
+            if stays_personal(title, text):
+                left_out()
+                continue
             ident = self.fact_id(key, title, text)
             if any(item["id"] == ident for item in items):
                 continue

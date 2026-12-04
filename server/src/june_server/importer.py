@@ -39,7 +39,8 @@ from pathlib import Path
 from . import clock
 from .memory.pagefile import Source
 from .memory.pagefile import PageFormatError
-from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, Removed, WikiError
+from .memory.personal import PLAIN_EVENT, PLAIN_REMINDER, plain_title
+from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, Removed, StaysPersonal, WikiError
 from .memory.wiki import WikiMemory
 from .models import IngestItem, iso
 from .redact import _normalize as _folded
@@ -269,6 +270,8 @@ class Importer:
                     if not item.deleted:
                         try:
                             self._bring_in(source, item)
+                        except StaysPersonal:  # counted where it was refused, and named nowhere: not even in the log
+                            self._put_back(source, item.id, before_update.get(item.id), kept)
                         except (PageFormatError, WikiError) as problem:
                             # One odd item doesn't hold up the rest. If an older version of it was
                             # in the wiki, that version goes back, so nothing is lost.
@@ -510,6 +513,8 @@ class Importer:
                             written += 1
                         except Removed:
                             continue  # you took these words out in the review list
+                        except StaysPersonal:
+                            continue  # counted where it was refused, and named nowhere
                         except (PageFormatError, WikiError) as problem:
                             log.warning("Skipped a %s fact: %s", source, problem)
             self._save(self._made_path, self._made)
@@ -631,8 +636,8 @@ class Importer:
         source = Source(kind=source.kind, id=source.id, title=clean(source.title, 80) or source.kind.title())
         try:
             fact = self.wiki.store.add_fact(page_id, _fact_text(text), date=day, source=source, origin=origin)
-        except Removed:
-            return  # you took these words out in the review list: sent again, they stay out
+        except (Removed, StaysPersonal):
+            return  # you took these words out in the review list, or they stay personal: sent again, they stay out
         self._made.setdefault(key, []).append([page_id, fact.id])
 
     def _bring_in(self, source: str, item: IngestItem) -> None:
@@ -667,15 +672,23 @@ class Importer:
     def _event(self, key: str, title: str, item: IngestItem) -> None:
         if not title:
             return
+        # No model reads an event first: a title that says what a visit is for is filed as a plain word, and a place
+        # that says it is left out (``memory/personal.py``).
+        title = plain_title(title, PLAIN_EVENT)
         source = Source(kind="calendar", id=_source_id("calendar", item.id), title=title)
         day = _day(item)
-        people = [clean(p, 80) for p in item.people or [] if _LOOKS_LIKE_A_NAME.match(clean(p, 80))]
-        where = clean((item.place or "").splitlines()[0] if item.place else "", 80)
-        homes = []
-        for name in people:
-            homes.append(self._page("person", name).id)
-        if where:
-            homes.append(self._page("place", where).id)
+        named = [clean(p, 80) for p in item.people or [] if _LOOKS_LIKE_A_NAME.match(clean(p, 80))]
+        place = plain_title(clean((item.place or "").splitlines()[0] if item.place else "", 80), "")
+        homes, people, where = [], [], ""
+        for name, kind in [*((name, "person") for name in named), *([(place, "place")] if place else [])]:
+            try:
+                homes.append(self._page(kind, name).id)
+            except StaysPersonal:
+                continue  # a name June may not write down is left out of the fact as well
+            if kind == "person":
+                people.append(name)
+            else:
+                where = name
         if not homes:
             homes.append(self._page("project", CALENDAR_PAGE, "Events from your calendar.").id)
         with_whom = f" with {', '.join(people)}" if people else ""
@@ -686,6 +699,7 @@ class Importer:
     def _reminder(self, key: str, title: str, item: IngestItem) -> None:
         if not title:
             return
+        title = plain_title(title, PLAIN_REMINDER)  # no model reads it first: see ``_event``
         done = bool((item.data or {}).get("done"))
         source = Source(kind="task", id=_source_id("reminders", item.id), title=title)
         page = self._page("project", REMINDERS_PAGE, "Your reminders, done or not.")
