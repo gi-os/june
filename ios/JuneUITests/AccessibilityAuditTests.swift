@@ -53,9 +53,6 @@ final class AccessibilityAuditTests: XCTestCase {
         // Each night is one button (pebble plus date). The checker reads the pebble as the text; the date itself
         // is ink on an opaque paper label (about 15:1).
         ("Learned", "Nov 26"), ("Learned", "Nov 27"), ("Learned", "Nov 28"), ("Learned", "Nov 29"), ("Learned", "Tonight"),
-        // On a phone the line about the changes and "How you write" go from side by side to one under the other when the audit
-        // makes the text larger. They are the same views in a new place, which the audit cannot follow; both scale with the text.
-        ("Learned", "Four changes"), ("Learned", "How you write"),
         // The system's own "Done" button in a sheet's navigation bar reports partial Dynamic Type support.
         ("Proposal", "Done"), ("Wiki page", "Done"), ("Reminders", "Done"), ("Apps list", "Done"), ("Budget app", "Done"), ("What June Did", "Done"), ("Notifications", "Done"), ("More to Connect", "Done"),
         // On wide layouts the Apps list sits on the right page and the audit also reads the Map's header on the left page,
@@ -93,6 +90,14 @@ final class AccessibilityAuditTests: XCTestCase {
         // larger and compares the screen before and after, so its two lines no longer line up (the same text styles pass
         // everywhere else, and the card's own layout is checked at the largest size by a screenshot).
         ("Place card", "Market hall"), ("Place card", "11 items · seen yesterday"),
+    ]
+
+    /// Known false alarms of the Dynamic Type check only (contrast, hit area and clipping stay checked), by screen and a piece of
+    /// the element's label. On a phone Learned's line about the changes and "How you write" go from side by side to one under the
+    /// other when the audit makes the text larger: the same views in a new place, which the audit reads as text that did not grow.
+    /// Both grow with the text (`LearnedUITests` checks the row at the largest size).
+    private let ignoredDynamicType: [(screen: String, label: String)] = [
+        ("Learned", "Four changes"), ("Learned", "How you write"),
     ]
 
     /// MapKit's own views on the two map screens, by their whole label: the attribution link ("Legal", too small to hit) and
@@ -275,6 +280,7 @@ final class AccessibilityAuditTests: XCTestCase {
                         if elementMinX >= app.windows.firstMatch.frame.midX { return true }
                     }
                     if self.ignored.contains(where: { $0.screen == screen && label.contains($0.label) }) { return true }
+                    if issue.auditType == .dynamicType, self.ignoredDynamicType.contains(where: { $0.screen == screen && label.contains($0.label) }) { return true }
                     if self.mapKitsOwn.contains(where: { $0.screen == screen && $0.label == label }) { return true }
                     if partial, !onScreen.contains(label) { return true }
                     // Two elements can share a label (two Promise cards), so the one reported is judged by where it is.
