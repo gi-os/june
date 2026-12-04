@@ -142,9 +142,14 @@ class HeldFacts:
                 if text == "":
                     gone += 1
                     continue
+                # A title or a label with nothing readable left is replaced, never kept: it would keep the value it was masked for.
                 title = mask(str(item.get("page", ""))) if item.get("page") else None
+                if title == "":
+                    title = "(title removed)"
                 source = item.get("source") if isinstance(item.get("source"), dict) else None
                 label = mask(str(source.get("title", ""))) if source and source.get("title") else None
+                if label == "":
+                    label = "(label removed)"
                 if text is None and title is None and label is None:
                     kept.append(item)
                     continue

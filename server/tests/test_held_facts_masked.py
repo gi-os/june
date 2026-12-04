@@ -104,3 +104,42 @@ def test_the_title_and_the_source_label_are_masked_too(rig):
     rig.inbox._mask_unsafe_held()
     raw = held(rig).path.read_text(encoding="utf-8")
     assert "482913" not in raw
+
+
+# Facts that say the password is or was something: some say a value, some only a notice. None of them goes, and a later start leaves the file alone.
+SAY_PASSWORD = [
+    ("The password was reset by Robin.", []),
+    ("Your password was changed yesterday. If this wasn't you, contact us right away.", []),
+    ("Your temporary password was emailed to your manager.", []),
+    ("Your password was updated on 3 December.", []),
+    ("Your password was changed to Sunflower42", ["Sunflower42"]),
+    ("Your old password was tango-61-lemon.", ["tango-61-lemon"]),
+    ("The password is now Sunflower42.", ["Sunflower42"]),
+    ("The Wi-Fi password was Sunflower42 until Monday.", ["Sunflower42"]),
+]
+
+
+def test_facts_that_say_the_password_was_something_stay_and_the_next_start_leaves_the_file_alone(rig):
+    start_with(rig, [text for text, _ in SAY_PASSWORD])
+    rig.inbox._mask_unsafe_held()
+    items = held(rig).all()
+    assert len(items) == 1 + len(SAY_PASSWORD)  # none dropped
+    first = held(rig).path.read_bytes()
+    raw = first.decode("utf-8")
+    assert not any(value in raw for _, values in SAY_PASSWORD for value in values)
+    for _ in range(2):
+        rig.inbox._mask_unsafe_held()
+        assert held(rig).path.read_bytes() == first  # a start that finds nothing new writes nothing
+
+
+def test_a_title_or_label_with_nothing_readable_left_is_replaced_not_kept(rig):
+    start_with(rig, ["Plain words about a dinner."])
+    items = held(rig).all()
+    items[1]["page"] = "The password is tango-61-lemon"
+    items[1]["source"] = {**items[1]["source"], "title": "Your password was Sunflower42"}
+    held(rig)._write(items)
+    rig.inbox._mask_unsafe_held()
+    raw = held(rig).path.read_text(encoding="utf-8")
+    assert "tango-61-lemon" not in raw and "Sunflower42" not in raw
+    (changed,) = [item for item in held(rig).all() if item["id"] == "hld_old0"]
+    assert changed["page"] and changed["source"]["title"]  # still something to show

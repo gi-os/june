@@ -314,6 +314,11 @@ class Inbox:
             if learn._clean_of_secrets(text) and take_out_secrets(text) == text:
                 return None  # as it is
             masked = clean(text, 300)
+            for _ in range(3):  # a mask can change how the words around it read: go on until a second look changes nothing
+                again = clean(masked, 300)
+                if again == masked:
+                    break
+                masked = again
             if contains_secret(masked) or not _READABLE.search(_MASKS.sub("", masked)):
                 return ""  # nothing readable left
             return None if masked == text else masked  # already as cleaned: nothing to do on the next start

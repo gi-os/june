@@ -383,7 +383,11 @@ def _secret_spans(text: str) -> list[_Span]:
     spans += [_Span(*found.span(1), "credentials") for found in _URL_CREDENTIALS.finditer(text)]
     for found in _PASSWORD.finditer(text):
         group = next(index for index in range(1, 5) if found.group(index) is not None)
-        if not _NOT_SECRET_VALUE.match(found.group(group)) and not _A_MASK.match(text, found.start(group)):
+        if (
+            not _NOT_SECRET_VALUE.match(found.group(group))
+            and not _A_MASK.match(text, found.start(group))
+            and not _ROUND_MASK.match(text, found.start(group))  # "password was (password removed)": the mask is not a value
+        ):
             spans.append(_trimmed(text, found.span(group), "password"))
     for found in _PASSWORD_BARE.finditer(text):
         if found.start() and text[found.start() - 1] == "(" and _ROUND_MASK.match(text, found.start() - 1):
