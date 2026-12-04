@@ -34,6 +34,10 @@ SIGN_IN_WAIT = 15.0  # seconds until the service's sign-in page address is known
 SIGN_IN_PATIENCE = 600  # seconds the owner has to sign in on the service's page
 
 
+class WiderKey(Exception):
+    """The service's answer granted more scopes than June asked for: that key is never kept (issue 610)."""
+
+
 def openable(url: str) -> bool:
     """A sign-in page the phone may be sent to: https, or http on this machine (for development)."""
     address = urlsplit(url)
@@ -203,10 +207,14 @@ class TokenFile:
             saved.pop("client", None)
             write_private(self.path, json.dumps(saved))
 
-    def drop_tokens(self) -> None:
-        """Forget the tokens only (the registered client and the owner's OK stay): the next sign-in asks the service again."""
+    def drop_tokens(self, approval: bool = False) -> None:
+        """Forget the tokens only (the registered client and the owner's OK stay): the next sign-in asks the service again.
+        With ``approval`` the OK goes too, so the next sign-in waits for the owner's yes."""
         saved = self._read()
-        if saved.pop("tokens", None) is not None:
+        dropped = saved.pop("tokens", None) is not None
+        if approval:
+            dropped = saved.pop("approved", None) is not None or dropped
+        if dropped:
             write_private(self.path, json.dumps(saved))
 
     def clear(self) -> None:
@@ -219,9 +227,30 @@ class _Provider(OAuthClientProvider):
 
     wanted: str | None = None
     wanted_now = None  # a function giving the scopes wanted now: what is asked for follows the account's mode as it changes
+    on_wider = None  # told (the extra scopes, whether at a refresh) when an answer grants more than was asked for
 
     def _scope(self) -> str | None:
         return self.wanted_now() if self.wanted_now is not None else self.wanted
+
+    def _beyond(self, raw: bytes) -> list[str]:
+        """The scopes a token answer grants beyond what June asked for (issue 610). Nothing to compare with when June asked
+        for none (the service names none: its key is the service's), and an answer with no ``scope`` grants what was asked
+        (RFC 6749, 5.1). A narrower answer is fine."""
+        wanted = self._scope()
+        if not wanted:
+            return []
+        try:
+            granted = json.loads(raw).get("scope")
+        except (ValueError, AttributeError):
+            return []  # not a token answer: the SDK turns it down itself
+        if not isinstance(granted, str):
+            return []
+        return sorted(set(granted.split()) - set(wanted.split()))
+
+    def _wider(self, extra: list[str], refresh: bool) -> None:
+        self.context.clear_tokens()  # never used, not even for the request waiting on it
+        if self.on_wider is not None:
+            self.on_wider(extra, refresh)
 
     async def _initialize(self) -> None:
         """Load the tokens as the SDK does, and also when they run out (it would count their lifetime from now) and where
@@ -240,10 +269,19 @@ class _Provider(OAuthClientProvider):
             self.context.storage.set_metadata(self.context.oauth_metadata)
 
     async def _handle_token_response(self, response):
+        """A sign-in's answer. One that grants more than was asked for is refused before anything is kept."""
+        if response.status_code in (200, 201) and (extra := self._beyond(await response.aread())):
+            self._wider(extra, refresh=False)
+            raise WiderKey()
         await super()._handle_token_response(response)
         self._keep_metadata()
 
     async def _handle_refresh_response(self, response) -> bool:
+        """A refresh's answer. One that grants more than was asked for is a changed sign-in: it is kept nowhere and turns
+        the refresh down, so the owner has to sign in again (``on_wider`` says what the account does about it)."""
+        if response.status_code == 200 and (extra := self._beyond(await response.aread())):
+            self._wider(extra, refresh=True)
+            return False
         done = await super()._handle_refresh_response(response)
         if done:
             self._keep_metadata()
@@ -297,6 +335,12 @@ class McpSignIn:
     _sign_in: asyncio.Task | None = None
     _code: asyncio.Future | None = None
     _state: str | None = None
+    wider = False  # the service's last answer granted more than June asked for: Setup says so until the next sign-in
+
+    def wider_key(self, extra: list[str], refresh: bool) -> None:
+        """The service granted more than June asked for (issue 610). The key was never kept; the owner signs in again."""
+        self.wider = True
+        self.status, self.detail = "error", f"{self.settings.name} gave June a key that can do more than you allowed. Sign in again"
 
     async def _asked_to_sign_in(self, _url: str) -> None:
         """A call needed a new sign-in and nobody is there to do it: the call fails."""
@@ -319,6 +363,7 @@ class McpSignIn:
             client_metadata_url=self.metadata_url,
         )
         provider.wanted_now = self.sign_in_scope
+        provider.on_wider = self.wider_key
         return provider
 
     async def begin_sign_in(self) -> ConnectResult:
@@ -346,7 +391,7 @@ class McpSignIn:
         if self._sign_in:
             self._sign_in.cancel()
         self._sign_in = asyncio.create_task(sign_in())
-        self.status, self.detail = "connecting", None
+        self.status, self.detail, self.wider = "connecting", None, False
         done, _ = await asyncio.wait({self._sign_in, address}, timeout=SIGN_IN_WAIT, return_when=asyncio.FIRST_COMPLETED)
         if address.done():
             if not openable(address.result()):
@@ -367,7 +412,8 @@ class McpSignIn:
         if task is not self._sign_in:
             return  # started again, or cancelled on purpose: whoever did that has said how things stand
         if task.cancelled() or task.exception() is not None:
-            self.status, self.detail = "error", "Sign-in didn't finish"
+            if not self.wider:  # a key granting more than was asked for has said so already
+                self.status, self.detail = "error", "Sign-in didn't finish"
         else:
             self.status, self.detail = "on", None
 

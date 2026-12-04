@@ -827,6 +827,32 @@ def test_a_log_that_opens_but_cannot_be_written_stays_a_problem_until_a_write_wo
     assert sentinel.log_problem() == "" and sentinel.trouble() == ""
 
 
+def test_a_log_file_that_is_deleted_while_june_runs_is_trouble_and_does_not_come_back_empty(sentinel, tmp_path):
+    audit = tmp_path / "audit.jsonl"
+    sentinel.check_now("file.write", "a.txt")  # the log has lines, and this server holds the head of them
+    kept = audit.read_bytes()
+    audit.unlink()  # someone deleted it, or moved it
+    assert sentinel.log_problem() == s.LOG_GONE and not audit.exists()  # looking must not bring it back empty and quiet
+    assert sentinel.trouble() == f"June can't write her log ({s.LOG_GONE})" and sentinel.summary()["log_problem"] == s.LOG_GONE
+    assert str(tmp_path) not in sentinel.trouble()
+    stopped = sentinel.check_now("file.write", "b.txt")
+    assert stopped.verdict == "deny" and stopped.rule == "audit" and not audit.exists()  # she stops acting, and writes nothing
+    audit.write_bytes(kept)  # put back
+    assert sentinel.log_problem() == "" and sentinel.trouble() == "" and sentinel.summary()["log_problem"] is None
+    assert lines(audit)[-1]["kind"] == "log_back" and s.verify_file(audit).ok  # the chain goes on from the file that came back
+    assert not sentinel.check_now("file.write", "c.txt").denied
+
+
+def test_a_restart_with_no_log_file_starts_a_new_log_and_a_log_that_never_had_lines_is_not_gone(tmp_path, clock):
+    first = make(tmp_path, clock)
+    assert first.log_problem() == "" and first.trouble() == ""  # nothing was ever written: no file is no loss
+    first.check_now("file.write", "a.txt")
+    (tmp_path / "audit.jsonl").unlink()
+    again = make(tmp_path, clock)  # a new server holds no head of lines that are gone
+    assert again.log_problem() == "" and not again.check_now("file.write", "b.txt").denied
+    assert s.verify_file(tmp_path / "audit.jsonl").ok and lines(tmp_path / "audit.jsonl")[0]["seq"] == 1
+
+
 def test_a_log_that_could_not_be_opened_at_start_says_it_needs_a_restart(tmp_path, clock):
     first = make(tmp_path, clock)
     first.check_now("file.write", "a.txt")
