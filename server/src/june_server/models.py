@@ -880,6 +880,9 @@ class Task(Model):
     agent_id: str
     status: TaskStatus
     updated_at: IsoTime
+    # While the task waits for you in June's browser (issue 410): what it waits for, and when it stops waiting.
+    waiting_for: Literal["browser"] | None = None
+    until: IsoTime | None = None
 
 
 class TaskBody(Body):
