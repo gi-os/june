@@ -74,9 +74,7 @@ struct GateView: View {
                 .accessibilityIdentifier("pauseJune")
             }
         } footer: {
-            Text(current.paused
-                 ? "June will not act until you resume. Chat and reading still work."
-                 : "Pausing stops June at once. Resuming asks for Face ID.")
+            Text(GateText.pauseFooter(paused: current.paused))
         }
     }
 
@@ -116,19 +114,26 @@ enum GateText {
         return line.isEmpty ? nil : line
     }
 
-    static func unsignedLine(_ count: Int) -> String {
-        count == 1 ? "1 device can approve without signing. Update June on it."
-                   : "\(count) devices can approve without signing. Update June on them."
+    /// Under the pause button: what pausing and resuming do.
+    static func pauseFooter(paused: Bool, biometry: Biometry = .current) -> String {
+        paused ? "June will not act until you resume. Chat and reading still work."
+               : "Pausing stops June at once. Resuming asks for \(biometry.name)."
+    }
+
+    /// Devices that approve without checking it is you. The word is this device's own: the app cannot know another one's.
+    static func unsignedLine(_ count: Int, biometry: Biometry = .current) -> String {
+        count == 1 ? "1 device can approve without \(biometry.name). Update June on it."
+                   : "\(count) devices can approve without \(biometry.name). Update June on them."
     }
 
     struct Row { var label: String; var value: String }
 
-    static func limitRows(_ gate: Gate) -> [Row] {
+    static func limitRows(_ gate: Gate, biometry: Biometry = .current) -> [Row] {
         var rows: [Row] = []
         if let spent = gate.spentToday { rows.append(.init(label: "Spent today", value: spent.formatted)) }
         if let cap = gate.caps?.perDay { rows.append(.init(label: "Daily limit", value: cap.formatted)) }
         if let cap = gate.caps?.perPurchase { rows.append(.init(label: "Per purchase", value: cap.formatted)) }
-        if let on = gate.signedOnly { rows.append(.init(label: "Signed approvals only", value: on ? "On" : "Off")) }
+        if let on = gate.signedOnly { rows.append(.init(label: AutonomyText.signedOnlyTitle(biometry), value: on ? "On" : "Off")) }
         if let entries = gate.log?.entries { rows.append(.init(label: "Decisions logged", value: entries.formatted())) }
         return rows
     }

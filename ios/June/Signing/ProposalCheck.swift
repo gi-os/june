@@ -90,15 +90,15 @@ enum ProposalCheck {
     // MARK: Errors
 
     /// What to say when the server turns an approval down, in plain words. `hasKeys`: this phone has keys the server took.
-    static func message(code: String, serverText: String, hasKeys: Bool) -> String? {
+    static func message(code: String, serverText: String, hasKeys: Bool, biometry: Biometry = .current) -> String? {
         switch code {
         case "conflict": "This changed. Check it again."
         case "expired": "This expired."
         case "paused": "June is paused. Nothing can be approved until she resumes."
-        case "bad_signature": "June could not check this phone's signature. Pair it again in Settings."
+        case "bad_signature": "June could not check this phone's approval. Pair it again in Settings."
         case "signature_required":
             hasKeys ? "This phone cannot approve yet. Allow it on a device you already use."
-                    : "This needs a signed approval. Pair this phone again in Settings."
+                    : "This needs approval with \(biometry.name). Pair this phone again in Settings."
         case "wrong_scope": "This pairing cannot approve. Pair this phone again in Settings."
         case "over_limit": serverText.isEmpty ? "This is over your spending limit." : serverText
         case "forbidden": serverText.isEmpty ? "Approving needs Tailscale or a secure connection." : serverText
@@ -110,7 +110,7 @@ enum ProposalCheck {
         switch failure {
         case .cancelled: "Canceled. Nothing was approved."
         case .noPasscode: "Set a passcode on this phone to approve this."
-        case .unavailable, .couldNotMake: "This phone cannot sign approvals."
+        case .unavailable, .couldNotMake: "This phone cannot approve requests."
         case .couldNotSign: "Could not confirm it's you."
         }
     }
