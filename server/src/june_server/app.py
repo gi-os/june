@@ -15,7 +15,7 @@ from .brain_watch import CARD_ID
 from .devices import Devices
 from .probe import Probes
 from .push import Note
-from .redact import install_log_redaction
+from .redact import install_access_path_only, install_log_redaction
 from .sentinel import Sentinel
 from .state import State
 from .uploads import Uploads
@@ -79,7 +79,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     errors.install(app)
-    connector_page.hide_codes_in_logs()
+    install_access_path_only()  # an access line holds the path, never the query string
     app.include_router(pair_page.router)
     app.include_router(web_client.router)  # the web client's files, at /web/
     app.include_router(connector_page.router)

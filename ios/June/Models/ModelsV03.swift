@@ -39,10 +39,12 @@ struct Money: Codable, Hashable, Sendable {
 
     var decimal: Decimal? { Decimal(string: amount, locale: Locale(identifier: "en_US_POSIX")) }
 
-    /// "$6.75". Falls back to the raw text when the amount isn't a number.
-    var formatted: String {
+    /// "$6.75", in the phone's own format ("6,75 $" in some regions). Falls back to the raw text when the amount isn't a number.
+    var formatted: String { text(in: .autoupdatingCurrent) }
+
+    func text(in locale: Locale) -> String {
         guard let value = decimal else { return "\(amount) \(currency)" }
-        return value.formatted(.currency(code: currency).locale(Locale(identifier: "en_US")))
+        return value.formatted(.currency(code: currency).locale(locale))
     }
 }
 
@@ -195,6 +197,11 @@ struct Source: Codable, Hashable, Identifiable, Sendable {
     /// tools until the approval on Today is answered). Starting the sign-in again would make that approval useless.
     static let waitingForApproval = "Waiting for your OK"
     var isWaitingForApproval: Bool { isConnector && status == .connecting && detail == Self.waitingForApproval }
+    /// What the server says for a source it cannot read yet (Notes, Documents). Connecting it fails, so the list offers nothing.
+    static let notBuiltYet = "Not built yet"
+    var isNotBuiltYet: Bool { detail == Self.notBuiltYet }
+    /// The list shows "Coming later" and no Connect button: the server cannot read it yet, or the phone has no reader (Health).
+    var isComingLater: Bool { id == "health" || isNotBuiltYet }
     /// A connected or connecting connector can be disconnected, and so can one that waits for your OK even when it is still a
     /// suggestion: an approval that expired leaves it waiting, and this is the way out.
     var canDisconnect: Bool { (status != .off && !isSuggestion) || isWaitingForApproval }

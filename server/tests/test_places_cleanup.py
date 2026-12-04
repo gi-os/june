@@ -413,3 +413,46 @@ def test_a_far_location_does_not_hide_nearby_duplicates(real):
     plan = places.make_plan(importer, store)
     titles = lambda step: (store.get(step["keep"]).title, store.get(step["drop"]).title)  # noqa: E731
     assert [titles(m) for m in plan.merges] == [("Corner Café, Seaview", "Corner Cafe!, Seaview")]  # the two uptown pages, not the harbor one
+
+
+def test_there_is_a_way_out_of_an_apply_that_stopped_and_can_not_be_rolled_back(real, tmp_path, monkeypatch):
+    state, importer, store = build(real)
+    path = tmp_path / "plan.json"
+    places.write_plan(importer, store, path)
+    real_write, calls = places._write, []
+
+    def write(file, value):
+        calls.append(file)
+        if len(calls) == 2:  # stopped after the wiki commit, before the record is finished
+            raise KeyboardInterrupt()
+        real_write(file, value)
+
+    monkeypatch.setattr(places, "_write", write)
+    with pytest.raises(KeyboardInterrupt):
+        places.apply(importer, store, path, index=state.mine.index)
+    monkeypatch.undo()
+    # June runs, and a new photo arrives at a place the clean-up changed: later changes now build on it.
+    send_items(real, "photos", photo(40, 12, "Gull Cliff, Seaview", CLIFF, day=4))
+    folder = state.settings.server.data_dir
+    base = ["--config", str(state.settings.source), "--data-dir", str(folder)]
+    free = lambda folder: object()  # noqa: E731
+    said = []
+    for command in ("undo", "apply"):
+        said.clear()
+        assert places.run([*base, command], said.append, lock=free) == 1
+        assert "june places --config" in said[0] and "retire" in said[0], said  # it names the way out, with this wiki's flags
+    said.clear()
+    assert places.run([*base, "plan"], said.append, lock=free) == 0
+    assert any("retire" in line for line in said)  # the warning names it too
+    pages, head = shape(store), store.head()
+    said.clear()
+    assert places.run([*base, "retire"], said.append, lock=free) == 0
+    joined = " ".join(said)
+    assert "can't be rolled back" in joined and "keeps the wiki" in joined and "the record is gone" in joined
+    assert (shape(store), store.head()) == (pages, head)  # nothing of the owner's was touched
+    kept_record = json.load(open(places.applied_path(importer)))
+    assert kept_record["undone"] and kept_record["retired"] and "before" not in kept_record  # nothing left to roll back
+    # And the next plan applies from what is there.
+    said.clear()
+    assert places.run([*base, "plan"], said.append, lock=free) == 0 and not any("interrupted" in line for line in said)
+    assert places.run([*base, "apply"], said.append, lock=free) == 0
