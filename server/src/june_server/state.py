@@ -172,6 +172,9 @@ MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
+# Kept home from every cloud model, whatever the settings say: recordings, and what stays personal (memory/personal.py,
+# #457), even what you wrote yourself.
+ALWAYS_HOME = frozenset({"recordings", "personal"})
 # What the model hears when it tries to note something that stays personal (memory/personal.py).
 NOT_KEPT = "Not saved: you don't keep anything sexual or deeply personal. Tell them in one line that you don't keep that kind of thing, and offer nothing more."
 NOT_OFFERED = "Not offered: their profile holds nothing sexual or deeply personal. Leave it out, and say nothing about it."
@@ -1162,11 +1165,11 @@ class State:
 
     def withheld_for(self, brain) -> frozenset[str]:
         """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
-        is in never_send, and recordings always. Decide from the brain that will send, and no brain on a
+        is in never_send, and recordings and what stays personal always. Decide from the brain that will send, and no brain on a
         Claude server (a key that went away) counts as Claude: never as the model at home."""
         if getattr(brain, "where", "cloud" if self.on_claude else "local") != "cloud":
             return frozenset()
-        return frozenset([*self.privacy.settings.never_send, "recordings", *self.privacy.kept_spaces()])
+        return frozenset([*self.privacy.settings.never_send, *ALWAYS_HOME, *self.privacy.kept_spaces()])
 
     def said(self, categories) -> list[str]:
         """Kept-home categories as a model is told them: a connector by its name, not its id."""
@@ -1236,7 +1239,8 @@ class State:
             return False
         if not self.on_claude and self.privacy.settings.cloud == "never":
             return True
-        return was is not None and not self.withheld_for(brain) <= set(was)
+        # What is always kept home can't have got stricter: a job set up before one joined the list goes on (#457).
+        return was is not None and not (self.withheld_for(brain) - ALWAYS_HOME) <= set(was)
 
     def model_down(self, brain, problem: Exception) -> str:
         """What the app is told when the model can't answer."""

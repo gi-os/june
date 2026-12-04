@@ -1326,6 +1326,8 @@ class Worker:
     def _page_allowed(self, page: Page, withheld: set[str]) -> bool:
         if categories_of(page) & withheld:
             return False
+        if "personal" in withheld and any(stays_personal(text) for text in (page.summary, *(fact.text for fact in page.facts))):
+            return False  # what stays personal never goes to a cloud model, whoever wrote it (#457)
         if self._cloud():
             # A fact June noted in a chat goes to Claude only if Claude was answering when she noted it.
             marked = self.state.cloud_chat_sources()

@@ -34,6 +34,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Iterable
 
 from .memory.categories import about, leaks
+from .memory.personal import stays_personal
 from .memory.pagefile import Fact, Page
 from .memory.review import counts_as, held, summary_counts_as, summary_held, title_counts_as
 from .redact import fence
@@ -685,6 +686,7 @@ def shielded(
     model took part in that chat, so it already knows what was said)."""
     withheld, visits, contacts = set(withheld), set(visit_facts), set(contact_pages)
     cloud_chats = None if cloud_sources is None else set(cloud_sources)
+    personal = "personal" in withheld  # facts of the kinds that stay personal, whoever wrote them (memory/personal.py)
     if not withheld:
         return list(pages)
     kept = []
@@ -696,9 +698,13 @@ def shielded(
             and not (about(f) & withheld and not (cloud_chats and f.source and f.source.kind == "chat" and f.source.id in cloud_chats))
             and not ("location" in withheld and f.id in visits)
             and not (cloud_chats is not None and f.source and f.source.kind == "chat" and f.source.id not in cloud_chats)
+            and not (personal and stays_personal(f.text))
         ]
         mine = page.summary_by == "you"  # a summary you wrote yourself isn't from a contact or from a dropped fact
-        lost = len(facts) != len(page.facts) or ("contacts" in withheld and page.id in contacts and not mine) or leaks(page, withheld)
+        # What stays personal stays home whoever wrote it: a fact, a summary, a line of history (#457).
+        spoken = personal and (stays_personal(page.summary) or any(stays_personal(past.text) for past in page.history))
+        mine = mine and not (personal and stays_personal(page.summary))
+        lost = len(facts) != len(page.facts) or ("contacts" in withheld and page.id in contacts and not mine) or leaks(page, withheld) or spoken
         if not lost:
             kept.append(page)
         elif facts or (mine and page.summary):

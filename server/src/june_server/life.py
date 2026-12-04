@@ -457,6 +457,8 @@ class Life:
         for page in self.state.mine.store.pages():
             for fact in page.facts:
                 if fact.date == day and fact.source is not None and fact.source.kind == "chat":
+                    if "personal" in withheld and stays_personal(fact.text):
+                        continue  # what stays personal never goes to a cloud model (#457)
                     if claude_chats is None or fact.source.id in claude_chats:
                         entries.append(DayEntry(time=self._noted_at(fact), text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
         return sorted(entries, key=lambda entry: entry.time)
