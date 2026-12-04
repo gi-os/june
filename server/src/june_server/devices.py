@@ -115,7 +115,7 @@ class RemovalNotSaved(ApiError):
     def __init__(self) -> None:
         super().__init__(
             503, "unavailable",
-            "The device is removed for now, but that could not be saved, so it will come back after a restart until there is free space on the disk.",
+            "The device is removed for now, but the removal could not be saved. Free some space on the disk and remove the device again, or it comes back when June restarts.",
         )
 
 

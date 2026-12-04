@@ -788,6 +788,32 @@ def test_an_approval_with_a_grant_makes_one_in_the_grants_store(settings):
         assert store.active() == []
 
 
+def test_removing_the_phone_that_signed_a_grant_ends_it_and_the_same_action_asks_again(settings):
+    """The real order: a second phone that signs approves with an ``until`` grant (the real route, a signed approval), the
+    owner's phone removes that phone, the grant is no longer listed and no longer covers the next one."""
+    settings.server.data_dir.mkdir(parents=True, exist_ok=True)
+    (settings.server.data_dir / "sentinel.json").write_text(json.dumps({"just_do_it_cap": "40"}))  # grants may spend
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as server:
+        owner = pair(server, "iPhone", Phone())
+        second = pair(server, "iPad", Phone())
+        ok(owner.approve(second.paired["proposal_id"]), contract.PROPOSAL)  # let in: it signs now
+        store = server.app.state.june.grants
+        until = (clock.now() + dt.timedelta(days=2)).replace(microsecond=0).isoformat()
+        seen = second.proposal("prop_latte")
+        ok(second.approve("prop_latte", grant="until", grant_until=until, grant_cap="20.00"), contract.PROPOSAL)
+        [made] = store.active()
+        assert made.device_id == second.id and made.signed_with == "auth"
+        assert [grant["id"] for grant in owner.get("/v1/grants").json()] == [made.id]
+        assert store.covering(made.kind, made.target, cost=seen["intent"].get("amount")) is not None  # it covers the next one
+
+        assert owner.delete(f"/v1/devices/{second.id}").status_code == 204
+
+        assert owner.get("/v1/grants").json() == []
+        assert store.active() == []
+        assert store.covering(made.kind, made.target, cost=seen["intent"].get("amount")) is None  # the next one is a card again
+        assert not store.still(made.id)  # and what was already on its way finds it gone
+
+
 # --- Desk approvals are proposals -----------------------------------------------------------------------------
 
 

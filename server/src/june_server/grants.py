@@ -51,6 +51,9 @@ MODES = ("once", "task", "until")
 TRIGGERS = ("you", "schedule", "app")
 MONEY = frozenset({"purchase", "payment", "browser.checkout", "app.spend"})
 # The contract's once-only kinds: a new device, a change to the rules, a new connector, a skill from outside, an app.
+MADE_BY = ("device", "terminal", "job")
+NO_DEVICE = frozenset({"terminal", "job"})  # made in a way that never had a device: decided by how it was made, not by a missing id
+
 ONCE_ONLY = frozenset({"device.add", "policy.change", "mcp.connect", "skill.install", "pinned.write", "app.install", "app.link"})
 # Kinds whose floor is "ask", in the Sentinel or in the contract's autonomy groups (commands, sending, signing in,
 # secrets, uploads). A grant never covers them. Money has a floor of ask too, and is the one exception (with a cap).
@@ -140,6 +143,9 @@ class Grant:
     proposal_id: str | None = None
     device_id: str | None = None
     signed_with: str | None = None
+    # How it was made: "device" (a paired device approved it), "terminal" (the owner made it from the command line) or
+    # "job" (a scheduled job made it itself). Left empty by a version that did not record it: it counts as a device's.
+    made_by: str = ""
     ended_at: str | None = None
     ended_why: str | None = None
 
@@ -245,7 +251,7 @@ class Grants:
     def add(
         self, *, kind: str, target: str, mode: str, cap: Any = None, until: Any = None, task_id: str | None = None,
         trigger: str | None = "you", source: str | None = None, approved_by: Any = None, proposal_id: str | None = None,
-        origin: str | None = None, currency: str | None = None, title: str = "",
+        origin: str | None = None, currency: str | None = None, title: str = "", made_by: str = "device",
     ) -> Grant:
         """Keep an approval as a grant. Called when an approved proposal carries ``grant: task|until``.
 
@@ -254,6 +260,8 @@ class Grants:
         returns a grant that is already used and keeps nothing."""
         if mode not in MODES:
             raise GrantError("grant is once, task or until")
+        if made_by not in MADE_BY:
+            raise GrantError("a grant is made by a device, the terminal or a job")
         kind = str(kind or "").strip().lower()
         trigger = trigger or "you"
         if trigger not in TRIGGERS:
@@ -268,6 +276,7 @@ class Grants:
             id="grt_" + secrets.token_urlsafe(9), kind=kind, target=found_target, scope=mode, made_at=now.isoformat(),
             expires_at=now.isoformat(), title=clean_text(title, 120), origin=origin, task_id=task_id or None,
             trigger=trigger, source=source or None, proposal_id=proposal_id or None, device_id=device_id, signed_with=signed_with,
+            made_by=made_by,
         )
         if mode == "once":
             grant.ended_at, grant.ended_why, grant.uses = now.isoformat(), "used", 1
@@ -346,11 +355,31 @@ class Grants:
         for grant in ended:
             self._admin("grant_end", grant, f"{grant.id} {why}")
 
+    def _lost(self, grant: Grant) -> bool:
+        """A grant a device made whose device is not paired any more, or that does not say which device made it (a version
+        that did not record it): it ends and the action asks again. Only one made by the terminal or by a job could never
+        have had a device."""
+        if grant.made_by in NO_DEVICE:
+            return False
+        return not (grant.device_id and self.device_here is not None and self.device_here(grant.device_id))
+
     def end_unless(self, here: Callable[[str], bool]) -> dict[str, int]:
-        """End the grants of devices that are not here (removed while the server was off). How many ended, by device."""
+        """End the grants of devices that are not here (removed while the server was off), and those of a device kind that
+        name no device. How many ended, by device ("" for one that named none)."""
         with self._lock:
-            ids = {grant.device_id for grant in self._grants.values() if grant.active and grant.device_id}
-        return {device_id: count for device_id in sorted(ids) if not here(device_id) and (count := self.end_device(device_id))}
+            lost: dict[str, list[Grant]] = {}
+            for grant in self._grants.values():
+                if grant.active and grant.made_by not in NO_DEVICE and not (grant.device_id and here(grant.device_id)):
+                    lost.setdefault(grant.device_id or "", []).append(grant)
+            for grants in lost.values():
+                for grant in grants:
+                    self._end(grant, "device removed")
+            if lost:
+                self._save()
+        for grants in lost.values():
+            for grant in grants:
+                self._admin("grant_end", grant, f"{grant.id} device removed")
+        return {device_id: len(grants) for device_id, grants in sorted(lost.items())}
 
     def end_device(self, device_id: str) -> int:
         """The device that signed them was unpaired: its grants end. How many."""
@@ -374,7 +403,7 @@ class Grants:
             if grant.active and _when(grant.expires_at) <= now:
                 self._end(grant, "time up")
                 changed = True
-            elif grant.active and grant.device_id and self.device_here is not None and not self.device_here(grant.device_id):
+            elif grant.active and self.device_here is not None and self._lost(grant):
                 # The device that signed it was removed (from the terminal, say, while the server ran): it stops covering at once.
                 self._end(grant, "device removed")
                 self._admin("grant_end", grant, f"{grant.id} device removed")
