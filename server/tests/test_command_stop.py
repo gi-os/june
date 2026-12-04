@@ -216,3 +216,59 @@ def test_a_command_that_ended_is_not_kept_for_the_shutdown(rig):
     rig.run("true", shell=True)
     assert not commands._RUNNING
     assert commands.stop_all() == 0
+
+
+# --- a server that is killed outright ---
+
+SERVER = """
+import sys
+from pathlib import Path
+from june_server.commands import Commands
+
+workspace = Path(sys.argv[1])
+Commands(workspace, data_dir=workspace.parent).run(sys.argv[2], shell=True)
+"""
+
+
+def run_a_server_that_runs(tmp_path, line):
+    """A stand-in for the server: its own process, running one command in the foreground, so the test can kill it by its number."""
+    import sys
+
+    workspace = tmp_path / "data" / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    source = Path(__file__).resolve().parent.parent / "src"
+    env = {**os.environ, sandbox.OFF_VARIABLE: "off", "PYTHONPATH": str(source)}
+    return subprocess.Popen([sys.executable, "-c", SERVER, str(workspace), line], env=env), workspace
+
+
+def test_a_server_killed_outright_leaves_no_command_behind(tmp_path):
+    """The server is killed (SIGKILL, so it runs nothing) in the middle of a command: the command and what it started are gone."""
+    import signal
+
+    server, workspace = run_a_server_that_runs(tmp_path, "echo $$ > leader; (sleep 300 & echo $! > child; wait) & echo $! > middle; sleep 300")
+    try:
+        leader, child, middle = (int(wait_for(workspace / name)) for name in ("leader", "child", "middle"))
+        assert alive(leader) and alive(child)
+        os.kill(server.pid, signal.SIGKILL)  # the process the test started, by its number
+        server.wait(10)
+        began = time.monotonic()
+        assert not alive(leader) and not alive(child) and not alive(middle)  # nothing is left of it
+        assert time.monotonic() - began < 8
+    finally:
+        if server.poll() is None:
+            os.kill(server.pid, signal.SIGKILL)
+            server.wait(10)
+        for name in ("leader", "child", "middle"):  # whatever the test left, by the numbers it wrote
+            number = workspace / name
+            if number.exists() and number.read_text().strip().isdigit() and alive(int(number.read_text())):
+                os.kill(int(number.read_text()), signal.SIGKILL)
+
+
+def test_a_command_that_ended_normally_is_not_ended_by_its_watcher_and_leaves_none_behind(rig):
+    """The watcher is told the command is over: it ends by itself, and nothing of it is left running."""
+    before = subprocess.run(["ps", "-A", "-o", "command="], capture_output=True, text=True).stdout.count("june-watch")
+    code, out = rig.run("echo hello", shell=True)
+    assert (code, out) == (0, "hello")
+    time.sleep(0.3)
+    after = subprocess.run(["ps", "-A", "-o", "command="], capture_output=True, text=True).stdout.count("june-watch")
+    assert after <= before
