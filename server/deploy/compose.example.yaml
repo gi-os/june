@@ -36,6 +36,12 @@ services:
       - ./data:/srv/june/data
       # June's personality. Point the left side at SOUL.md in the repository.
       - ../../SOUL.md:/srv/june/SOUL.md:ro
+    # Docker's default log has no size limit. This one keeps three files of 10 MB.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # June needs no extra Linux powers: drop them all, and never let a
     # program gain more than it started with.
     cap_drop:
