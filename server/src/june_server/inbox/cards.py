@@ -20,6 +20,7 @@ from ..models import Card, SourceRef
 from .redact import redact
 from .settings import InboxSettings
 from .store import InboxStore, Thread
+from ..memory.personal import PLAIN_EVENT, stays_personal
 
 SOURCE_KIND = {"mail": "mail", "messages": "message"}
 LONGEST_WAIT = dt.timedelta(days=30)  # after this a reply is not worth a card
@@ -34,9 +35,29 @@ def _id(*parts: str) -> str:
     return "card_" + hashlib.sha256(":".join(parts).encode()).hexdigest()[:12]
 
 
+PLAIN_SOURCE = {"mail": "Mail", "messages": "Messages"}  # a quiet thread's source, named without its subject
+
+
+def quiet(thread: Thread) -> bool:
+    """A thread with something in it that stays personal (#457): its cards say who wrote and when, and none of its words,
+    not even its subject. Known once the reader has been through it, or from the subject alone before then."""
+    return bool(thread.verdict.get("personal")) or stays_personal(thread.title)
+
+
+# A quiet thread's things, each by its plain word: the day stays, the reader's words don't (#457). The reader wrote
+# them from a thread that holds something personal, and the floor is a short list, so none of them is shown.
+PLAIN_WHAT = {"deliveries": "A delivery", "events": PLAIN_EVENT, "promises": "do something"}
+PLAIN_PROMISE = "Something you promised"  # one line of several promises
+
+
+def _what(thread: Thread, kind: str, item: dict) -> str:
+    return PLAIN_WHAT[kind] if quiet(thread) else item["what"]
+
+
 def _source(thread: Thread) -> SourceRef:
     digest = hashlib.sha256(f"{thread.source}:{thread.key}".encode()).hexdigest()[:16]
-    return SourceRef(kind=SOURCE_KIND[thread.source], id=f"src_{digest}", title=(thread.title or "Conversation")[:80], at=thread.last_at)
+    title = PLAIN_SOURCE[thread.source] if quiet(thread) else (thread.title or "Conversation")
+    return SourceRef(kind=SOURCE_KIND[thread.source], id=f"src_{digest}", title=title[:80], at=thread.last_at)
 
 
 def ago(then: dt.datetime, now: dt.datetime) -> str:
@@ -97,10 +118,12 @@ def _reply_card(source: str, threads: list[Thread], now: dt.datetime, senders: d
     if len(people) == 1 and len(people[0]) == 1:
         only = people[0][0]
         title = f"{names[0]} is waiting on a reply"
-        body = f"{only.title}, {ago(only.last_at, now)}" if source == "mail" and only.title else f"By {'email' if source == 'mail' else 'text'}, {ago(only.last_at, now)}"
+        named = source == "mail" and only.title and not quiet(only)
+        body = f"{only.title}, {ago(only.last_at, now)}" if named else f"By {'email' if source == 'mail' else 'text'}, {ago(only.last_at, now)}"
     elif len(people) == 1:
         title = f"{names[0]} has {len(people[0])} threads waiting"
-        body = "\n".join(f"{t.title or 'No subject'}, {ago(t.last_at, now)}" for t in people[0][:3])
+        quietly = "By email" if source == "mail" else "By text"
+        body = "\n".join(f"{quietly if quiet(t) else (t.title or 'No subject')}, {ago(t.last_at, now)}" for t in people[0][:3])
     else:
         if len(people) == 2 and names[0].casefold() != names[1].casefold():
             title = f"{names[0]} and {names[1]} are waiting on a reply"
@@ -181,8 +204,8 @@ def _ahead(threads: list[Thread], now: dt.datetime) -> list[tuple[int, dt.dateti
                             kind="other",
                             tag="Delivery",
                             pebble="sage",
-                            title=f"{item['what']} {'was due' if day < today else 'arrives'} {when_phrase(day, today)}".replace("was due today", "arrives today"),
-                            body=thread.title or None,
+                            title=f"{_what(thread, 'deliveries', item)} {'was due' if day < today else 'arrives'} {when_phrase(day, today)}".replace("was due today", "arrives today"),
+                            body=None if quiet(thread) else (thread.title or None),
                             actions=[],
                             sources=[_source(thread)],
                             created_at=clock.now(),
@@ -203,8 +226,8 @@ def _ahead(threads: list[Thread], now: dt.datetime) -> list[tuple[int, dt.dateti
                             kind="other",
                             tag="Coming up",
                             pebble="ochre",
-                            title=f"{item['what']} {when_phrase(day, today)}{at}",
-                            body=thread.title or None,
+                            title=f"{_what(thread, 'events', item)} {when_phrase(day, today)}{at}",
+                            body=None if quiet(thread) else (thread.title or None),
                             actions=[],
                             sources=[_source(thread)],
                             created_at=clock.now(),
@@ -215,12 +238,12 @@ def _ahead(threads: list[Thread], now: dt.datetime) -> list[tuple[int, dt.dateti
         promises.sort(key=lambda p: p[0])
         first = promises[0]
         if len(promises) == 1:
-            title = f"You said you'd {first[1]['what']}"
+            title = f"You said you'd {_what(first[2], 'promises', first[1])}"
             late = (today - first[0]).days
             body = (None if not first[1].get("by") else "Due today" if late == 0 else f"Due {when_phrase(first[0], today)}" if late < 0 else "Due yesterday" if late == 1 else f"Due {late} days ago")
         else:
             title = f"{len(promises)} things you promised"
-            body = "\n".join(p[1]["what"] for p in promises[:4])
+            body = "\n".join(PLAIN_PROMISE if quiet(p[2]) else p[1]["what"] for p in promises[:4])
         key = "promise:" + ",".join(f"{p[2].key}:{p[1]['what']}" for p in promises)
         found.append(
             (

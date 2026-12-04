@@ -20,6 +20,22 @@ final class AccessibilityAuditTests: XCTestCase {
         continueAfterFailure = true
     }
 
+    /// A home model with Claude ready as an agent (the sample server's default) says what can go to Claude too.
+    @MainActor func testLearnedOnAHomeModelWithClaudeReady() throws {
+        let app = launch(["-JuneTab", "learned"])
+        waitForTabs(app)
+        XCTAssertTrue(app.staticTexts["Stays at home, except what June sends to Claude to answer you."].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["Stays on your machines at home."].exists)
+    }
+
+    /// On a server that runs on Claude, the line under Learned says what goes to Claude (`-JuneCloudBrain YES`).
+    @MainActor func testLearnedOnAClaudeServer() throws {
+        let app = launch(["-JuneTab", "learned", "-JuneCloudBrain", "YES"])
+        waitForTabs(app)
+        XCTAssertTrue(app.staticTexts["Stays at home, except what June sends to Claude to answer you."].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["Stays on your machines at home."].exists)
+    }
+
     @MainActor
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
@@ -66,6 +82,10 @@ final class AccessibilityAuditTests: XCTestCase {
         // Today's cards stay in the accessibility tree under the Reminders sheet, and the audit measures them through
         // the sheet's glass. They are audited on Today.
         ("Reminders", "Show me"), ("Reminders", "Promise"), ("Reminders", "You said you'd reply"),
+        // On Today, a card's tag and badge and the line under the greeting go from one row to two (or one line to its parts) when the
+        // audit makes the text larger. They are the same views in a new place, which the audit cannot follow; the same styles pass
+        // on every other screen.
+        ("Today", "Needs your OK"), ("Today", "Dinner"), ("Today", "Monday, Nov 30"),
         // The place card sits at the bottom of the map and grows upward as the text grows. The Dynamic Type check makes the text
         // larger and compares the screen before and after, so its two lines no longer line up (the same text styles pass
         // everywhere else, and the card's own layout is checked at the largest size by a screenshot).
@@ -343,9 +363,9 @@ final class AccessibilityAuditTests: XCTestCase {
         try audit(app, screen: "Place card")
     }
     @MainActor func testLearned() throws {
-        let app = launch(["-JuneTab", "learned"])
+        let app = launch(["-JuneTab", "learned", "-JuneHomeOnly", "YES"])
         waitForTabs(app)
-        let badge = app.staticTexts["All of this stays on your devices"]
+        let badge = app.staticTexts["Stays on your machines at home."]
         XCTAssertTrue(badge.waitForExistence(timeout: 15))
         try audit(app, screen: "Learned", stops: [.start, .end], endMarker: badge)
         let tabs = app.tabBars.firstMatch
@@ -401,7 +421,7 @@ final class AccessibilityAuditTests: XCTestCase {
     @MainActor
     func testBudgetApp() throws {
         let app = launch(["-JuneTab", "map", "-JuneApp", "app_budget"])
-        let last = app.buttons["Clear Expenses"].firstMatch
+        let last = app.buttons["Clear expenses"].firstMatch
         XCTAssertTrue(app.descendants(matching: .any)["stat-Spent"].waitForExistence(timeout: 15))
         expandSheet(app)
         ignoresHiddenScreen = true

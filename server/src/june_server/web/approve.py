@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from .. import clock, intents
 from ..errors import ApiError
-from ..signing import Approval
+from ..signing import WAITING, Approval
 from . import webauthn
 
 # What the browser is told when a check fails. The code is always bad_signature; the reason stays in the server.
@@ -46,7 +46,7 @@ def check_passkey(proposal, body, device: dict, devices, passkeys) -> Approval:
     if not passkey:
         raise ApiError(403, "signature_required", "Make a passkey on this browser first.")
     if not device.get("let_in"):
-        raise ApiError(403, "signature_required", "This browser can't approve yet. Let it in from a device you already use.")
+        raise ApiError(403, "signature_required", WAITING)
     if passkey.get("stopped"):
         raise ApiError(403, "bad_signature", COPIED)
     if body.signed_with not in ("tap", "auth"):

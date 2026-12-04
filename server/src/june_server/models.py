@@ -120,6 +120,7 @@ class ProposalDetail(Model):
     label: str
     value: str
     editable: bool  # only these can be changed with PATCH before you decide
+    from_note: str | None = None  # this value is in a note from outside that came up, not in your words: its source (issue 534)
 
 
 Tier = Literal["tap", "auth"]
@@ -196,8 +197,13 @@ class Proposal(Model):
     tier: Tier | None = None
     intent: Intent | None = None
     grant_options: list[Grant] | None = None
+    # Contract 0.10: June raised it after the task read outside text (the gate's taint). Only ever true; left out otherwise.
+    read_outside: bool | None = None
     approved_by: ApprovedBy | None = None
     payment: Payment | None = None  # contract 0.11: a purchase with a one-time card says what pays and what was charged
+    # Raised only because a note from outside came up by itself (recalled, or found in June's notes): where it came from.
+    # Approved in the app, never from a notification (issue 534).
+    outside_note: str | None = None
 
 
 # --- Card views: what a live card shows beyond text ---------------------------
@@ -302,7 +308,17 @@ class PairResult(Model):
     device_id: str
     scope: Scope
     can_approve: bool
-    proposal_id: str | None = None  # the device.add proposal it waits on
+    proposal_id: str | None = None  # the device.add proposal it waits on (never given to a device that waits: it follows nothing)
+    waiting: bool | None = None  # true: its token opens nothing but GET /pair until the owner approves it (left out otherwise)
+
+
+class PairStatus(Model):
+    """``GET /pair``: a device's own status, and nothing else (no version, no owner, no other device)."""
+
+    state: Literal["waiting", "approved", "denied", "expired"]
+    ends_at: IsoTime  # while it waits, when the wait ends; after, when it ended
+    name: str  # as the device sent it
+    check_code: str | None = None  # six digits in two groups, made from its own key; a browser has none until it has a passkey
 
 
 class DevicePasskey(Model):
@@ -322,6 +338,7 @@ class Device(Model):
     can_approve: bool
     this_device: bool | None = None
     proposal_id: str | None = None
+    waiting: bool | None = None  # waiting for your OK; the app shows Approve (this proposal) and Remove
     client: Client | None = None  # left out: ios (contract 0.11)
     passkey: DevicePasskey | None = None
 
@@ -426,11 +443,24 @@ class Card(Model):
     thread_id: str | None = None  # the side thread opened from it (contract 0.11)
 
 
+class BrowserHelp(Model):
+    """What June asked you for in the browser, from her ask until you hand it back (issue 410)."""
+
+    reason: Literal["person_check", "one_time_code", "sign_in", "payment", "other"]
+    site: str | None = None  # the registered domain where June asked
+    host: str | None = None  # and the full host
+    done: Literal[True] | None = None  # a person check is gone from the page: the app can offer to give it back
+    warning: Literal["password_field", "card_field"] | None = None  # a person check never needs either
+
+
 class BrowserStatus(Model):
     state: Literal["idle", "working", "needs_you", "yours"]
     url: str | None = None
     title: str | None = None
+    site: str | None = None  # the page's registered domain
+    host: str | None = None  # and its full host: both shown all the time you have the browser
     note: str | None = None
+    help: BrowserHelp | None = None
 
 
 class Today(Model):
@@ -856,6 +886,9 @@ class Task(Model):
     agent_id: str
     status: TaskStatus
     updated_at: IsoTime
+    # While the task waits for you in June's browser (issue 410): what it waits for, and when it stops waiting.
+    waiting_for: Literal["browser"] | None = None
+    until: IsoTime | None = None
 
 
 class TaskBody(Body):
@@ -1110,6 +1143,7 @@ class Privacy(Model):
     never_send: list[str]
     remembered: list[Remembered]
     spaces: list[Space] | None = None
+    proposal: Proposal | None = None  # in the answer to a change: the part of it that waits for your key
 
 
 class SpacePatch(Body):

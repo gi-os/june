@@ -102,6 +102,12 @@ search_url = "https://html.duckduckgo.com/html/?q={query}"
 # team_id = "TEAM123456"           # your team's 10-character id
 # bundle_id = "com.example.june"   # the app's bundle id
 
+[browser]
+# How long a Desk task waits for you when June needs you in her browser (a person check, a one-time code), in hours,
+# from a quarter of an hour to 24. If it would end inside your quiet hours, it waits until an hour after they end. One
+# reminder goes out an hour before it gives up.
+wait_for_you_hours = 12
+
 [actions]
 # The most that approved proposals may spend in one day, as a decimal string
 # in the currency of the costs. Leave empty for no cap.
@@ -163,6 +169,7 @@ close_after_minutes = 60                 # an unused card is closed after this l
 # [outlook]
 # client_id = ""
 # tenant = ""
+# history_days = 90          # days of work mail June reads. Nothing from it goes into June's memory or Today
 
 [checkins]
 # June looks at your day by herself and speaks up only when something is worth it:

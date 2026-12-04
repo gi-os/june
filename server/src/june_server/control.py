@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +11,8 @@ from urllib.parse import urlsplit
 
 from .checks import Tools, healthy, playwright_present
 from .config import LOCAL_CONFIG
-from .devices import Devices, DevicesFileError, data_folder
+from .devices import Devices, DevicesFileError, RemovalNotSaved, data_folder
+from .errors import ApiError
 from .home import DEFAULT_PORT, View, load_view, resolve_config
 from .wizard import Wizard, devices_in, real_tools
 
@@ -21,7 +23,7 @@ HELP = {
     "status": "Show whether June is running and how many phones are paired.",
     "logs": "Follow June's log.",
     "pair": "Open pairing for ten minutes, show the link and QR code, and wait for a phone.",
-    "devices": "List the paired phones, or remove one: june devices revoke <id>.",
+    "devices": "List the paired devices and which ones wait for approval. june devices approve <id> approves one, june devices revoke <id> removes one.",
     "install-browser": "Download Chromium, which June's browser uses.",
     "uninstall": "Remove June's background service. Your data and settings stay.",
 }
@@ -43,12 +45,24 @@ def _wait_until_up(address: str, tools: Tools) -> bool:
 
 
 def devices_command(argv: list[str], tools: Tools) -> int:
-    """``june devices`` and ``june devices revoke <id>``. They work on the files, so June need not be running."""
+    """``june devices``, ``june devices approve <id>`` and ``june devices revoke <id>``. They work on the files, so June need
+    not be running (a server that is running notices the change). A warning from the files it works on is not for what it
+    prints: it says what happened in its own words, and nothing else."""
+    june = logging.getLogger("june")
+    quiet = logging.NullHandler()  # with a handler on the way, Python prints no warning of its own to the terminal
+    june.addHandler(quiet)
+    try:
+        return _devices_command(argv, tools)
+    finally:
+        june.removeHandler(quiet)
+
+
+def _devices_command(argv: list[str], tools: Tools) -> int:
     parser = argparse.ArgumentParser(prog="june devices", description=HELP["devices"])
     parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it, else in ~/.june)")
     parser.add_argument("--data-dir", type=Path, help="the server's data folder, for a server started by hand from another folder (it prints it when it starts)")
-    parser.add_argument("action", nargs="?", choices=("list", "revoke"), default="list")
-    parser.add_argument("device", nargs="?", help="the id to remove, as `june devices list` shows it")
+    parser.add_argument("action", nargs="?", choices=("list", "approve", "revoke"), default="list")
+    parser.add_argument("device", nargs="?", help="the id to approve or remove, as `june devices list` shows it")
     args = parser.parse_intermixed_args(argv)
     say = tools.say
     try:
@@ -62,15 +76,51 @@ def devices_command(argv: list[str], tools: Tools) -> int:
     except DevicesFileError as problem:
         say(f"june devices: {problem}")
         return 1
+    def written(event: str, record: dict, by: str) -> None:
+        """What happened to a device that waits, in the gate's log, as made at the terminal."""
+        from . import signing
+        from .sentinel import Sentinel
+
+        signing.device_event(Sentinel(folder, repair=False), event, record, by)
+
+    devices.on_event = written
+    if args.action == "approve":
+        if not args.device:
+            say("Say which one: june devices approve <id>. The ids are in june devices.")
+            return 2
+        try:
+            from .sentinel import Sentinel  # late: only a change to a device writes to the log
+
+            devices.note = Sentinel(folder, repair=False).admin  # the gate's log, as the server writes it
+            approved = devices.approve_here(args.device, "terminal")
+        except ApiError as problem:
+            say(problem.message)
+            return 1
+        if approved is None:
+            say(f"There is no paired device {args.device}. See june devices.")
+            return 1
+        say(f"Approved {approved.get('device_name') or 'the device'} ({args.device}). It can use June now.")
+        return 0
     if args.action == "revoke":
         if not args.device:
             say("Say which one: june devices revoke <id>. The ids are in june devices.")
             return 2
-        removed = devices.revoke_id(args.device)
+        from .sentinel import Sentinel  # late: only a removal writes to the log
+
+        gate = Sentinel(folder, repair=False)
+        devices.note = gate.admin  # the gate's log, as the server writes it
+        try:
+            removed = devices.revoke_id(args.device, by="terminal", once=True)
+        except RemovalNotSaved:  # a full disk: nothing was written, so it is still paired
+            say(f"Could not remove {args.device}: the change could not be saved, so nothing was removed and it is still paired. Free some space and run this again.")
+            return 1
         if removed is None:
             say(f"There is no paired device {args.device}. See june devices.")
             return 1
         say(f"Removed {removed.get('device_name') or 'the device'} ({args.device}). It can't use June any more.")
+        if gate.waiting_lines():  # this command ends, so nothing will write the line later
+            gate.leave()
+            say("The log could not be written, so this removal is not in it.")
         return 0
     found = devices.listing()
     if not found:
@@ -81,10 +131,28 @@ def devices_command(argv: list[str], tools: Tools) -> int:
             hosts = [urlsplit(origin).hostname or origin for origin in item["returns_to"].split(", ") if origin]
             item["device_name"] += f" (app, returns to {', '.join(hosts) or 'unknown'})"
     width = max(len(item["device_name"]) for item in found)
-    say(f"{'ID':<12} {'NAME':<{max(width, 4)}}  {'PAIRED':<10}  LAST SEEN")
+    say(f"{'ID':<12} {'NAME':<{max(width, 4)}}  {'PAIRED':<10}  {'LAST SEEN':<16}  WAITING")
     for item in found:
-        say(f"{item['id']:<12} {item['device_name']:<{max(width, 4)}}  {item['paired_at'][:10]:<10}  {item['last_seen'][:16].replace('T', ' ') or 'never'}")
+        say(f"{item['id']:<12} {item['device_name']:<{max(width, 4)}}  {item['paired_at'][:10]:<10}  {item['last_seen'][:16].replace('T', ' ') or 'never':<16}  {_waiting_words(item)}".rstrip())
+    if any(item.get("waiting_until") for item in found):
+        say("A device that waits opens nothing until it is approved. Compare its check code with the one on the device, then june devices approve <id>.")
     return 0
+
+
+def _waiting_words(item: dict) -> str:
+    """For ``june devices``: whether a device waits for approval, for how long, and its check code."""
+    import datetime as dt
+
+    from . import clock
+
+    if not item.get("waiting_until"):
+        return ""
+    try:
+        left = int((dt.datetime.fromisoformat(item["waiting_until"]) - clock.now()).total_seconds() // 60)
+    except ValueError:
+        left = 0
+    code = f", check code {item['check_code']}" if item.get("check_code") else ", no check code yet"
+    return f"waits, {left} min left{code}" if left > 0 else "its hour ran out"
 
 
 def run(command: str, argv: list[str], tools: Tools | None = None) -> int:

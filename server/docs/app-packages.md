@@ -87,13 +87,27 @@ App rooms get their own, which reads inside https:
   aside when the card is made; approving it checks that copy's digest, installs it, lists and pins the tools'
   descriptions (a tool the manifest lists that the program doesn't fails the install), and runs the view once. What
   June Did: "Installed Library", with Undo.
+- **The card's files.** While an install or update card waits, `GET /proposals/{id}/files` lists the files of the copy
+  it pins and `GET /proposals/{id}/files/{path}` returns one. Only a path on that list is read, only a text file is
+  served (as plain text that a browser won't run), and bytes that no longer match the listed SHA-256 are `409`. An
+  update's list marks each file `added`, `changed` (its bytes or its mode) or `removed`, and `?old=true` returns the
+  installed version's text. Once the card ends, its copy is gone and so are its files (`404`).
+- **Nothing half-done is kept.** The copy goes when its card ends: denied, installed, failed, or run out (on the next
+  round, within seconds). An install is saved with `installing` until its first runs finish, and one that fails goes
+  with any key an account got meanwhile. At start, every staged copy goes (a restart ends the cards), and so do an app
+  folder with no `app.json` and an install still `installing`, each with its keys, and keys that no app folder owns:
+  after a restart the app is in the list, or nothing is. A folder whose `app.json` can't be read, or isn't a record, is
+  left with its keys, with a warning. An app removed before its install finished can't be put back.
 - **Updates.** A catalog app whose new version reaches no further (the same kinds, hosts, queries, accounts, scopes,
-  tool classes, requests, runs, links and skill text) updates on its own, keeping the old version for roll back.
+  tool classes, requests, runs, links and skill text) and keeps its name updates on its own, keeping the old version
+  for roll back. A new name asks, like more reach: the name says who speaks on its cards, and the card shows both.
   A tool whose description changed in such an update is held until the owner approves it. Anything that reaches
   further, and every update of an app from outside the catalog, is an `app.install` proposal whose content shows only
   what is new. A lower version is refused.
 - **Remove** is `app.remove`. The owner's own delete is the approval. Its rooms stop, its keys are deleted, its grants
-  end, and the folder waits in `.removed/` for 7 days.
+  end, and the folder waits in `.removed/` for 7 days. Its note cards leave Today, a kept one too, and what still waits
+  to act on it (a call of its tools, a link, an update, a mode change) is withdrawn, with its card. Put back brings its
+  note cards again, a kept one kept; June asks again for a tool call it still needs.
 - **Through the 0.9 routes.** `GET /apps` lists installed packages beside the apps June made, most recently updated
   first, each with `parts`, `publisher`, `version` and `from`. `GET /apps/{id}`, `refresh` and `actions` run a
   package's view as `app.run` (like a 0.9 app, also while June is paused) and answer with `about`. A paused package,
@@ -186,8 +200,8 @@ server/src/june_server/app_catalog/
 
 | Command | What it does |
 |---|---|
-| `june app new <dir> [--view] [--tools] [--background]` | A package from a template that passes `check`, with `sample/` and an `AGENTS.md` guide for a coding agent (left out of the digest) |
-| `june app check <dir> [--catalog] [--no-run]` | Everything an install checks, plus: secrets in its files (the kind, never the line), addresses in its code that aren't listed hosts, read tools whose names say they change things, and a run of the view and background part on the samples. Prints the install card. 0 only when clean |
+| `june app new <dir> [--view] [--tools] [--background]` | A package from a template that passes `check`, with `sample/` and an `AGENTS.md` guide for a coding agent (left out of the digest). The tools template is an MCP server written with the standard library, since the workroom has no MCP package |
+| `june app check <dir> [--catalog] [--no-run]` | Everything an install checks, plus: secrets in its files (the kind, never the line), addresses in its code that aren't listed hosts, read tools whose names say they change things, a run of the view and background part on the samples, and a start of the tools program that lists its tools, as an install does first. When the program stops, the check shows its last error; an install, the owner and the model hear only that it stopped. Prints the install card. 0 only when clean |
 | `june app run <dir> [view\|background\|tool NAME] [--catalog] [--args JSON] [--action ID --values JSON]` | One part on the samples (`--catalog` for a catalog app, as the bundled examples are), with the real app proxy: hosts, methods, `requests`, budgets and stand-ins, playing answers from `sample/http.jsonl` over TLS |
 | `june app install <dir>` | Leaves the package in `<data_dir>/packages/.inbox/`; the running June makes its install card within seconds, and the command waits up to 12 seconds to say so, or says why she can't (a package that needs the workroom, on a server with none). Always an outside app |
 | `june app logs <install id> [--part P]` | Each run and call, with the proxy's lines and the app's own error output |
@@ -269,8 +283,8 @@ gate.
 - The install card's link switches (`background.links`) as editable details.
 
 - A package's own Python dependencies (`pyproject.toml` with `uv.lock`) aren't installed in its room. Its code may use
-  the standard library and what the workroom image has. The image has no `mcp` package yet, so a local tools part
-  runs on a back end only once the image gains it.
+  the standard library and what the workroom image has. The image has no `mcp` package, so a local tools part speaks
+  MCP itself, as the kit's tools template does with the standard library.
 - Data kinds other than `money` are handed in empty. `money` comes from `State.app_data`, the same numbers a 0.9 app
   and `GET /money` see.
 - The install card's switches (links, settings) as editable proposal details; settings are set with `PATCH` after

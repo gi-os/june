@@ -17,11 +17,15 @@ import hashlib
 import json
 import logging
 import math
+import unicodedata
 from collections import Counter
 
+from .memory.personal import RULE, left_out, stays_personal
 from . import clock
 from .activity import RECAP_AT
+from .importer import PLACED
 from .places import MOST_PLACES, observe
+from .redact_text import redact_all
 from .voice import check
 from .notes_service import meeting_id
 from .models import (
@@ -45,8 +49,19 @@ CARD_LIMIT = 8
 SOON = dt.timedelta(hours=3)
 BIRTHDAYS_AHEAD = 7
 MOST_REMINDER_CARDS = 3
+HELD_TRANSCRIBE, HELD_DELETE = "act_transcribe", "act_delete_recording"  # the two `server` actions on a held recording
 RESTART_SEEN = "act_restart_seen"  # "Got it" on a card about a step a restart cut off (a `server` action)
+# The two answers on the one-time card about meetings (issue 763), both `server` actions.
+MEETINGS_KEEP = "act_meetings_keep"
+MEETINGS_LET_CLAUDE = "act_meetings_let_claude"
 REMINDER_DONE = "act_reminder_done"  # the "Done" action on a reminder card (a `server` action)
+
+
+def _plain(name: object) -> str:
+    """A device's name as the owner reads it in a card's words: it is the name the device gave when it paired, so only
+    letters, digits, spaces, hyphens, dots and underscores stay, cut short."""
+    kept = "".join(char for char in str(name or "") if unicodedata.category(char)[0] in "LN" or char in " -._")
+    return " ".join(kept.split())[:40].strip()
 
 
 def _id(*parts: str) -> str:
@@ -97,16 +112,27 @@ class Life:
     def __init__(self, state) -> None:
         self.state = state
         self._writing: set[dt.date] = set()  # days whose line the model is writing now
+        self._places_kept: tuple[tuple, list[Place]] | None = None  # what ``places`` worked out, and what it was worked out from
+        self._dated_kept: dict[str, tuple[tuple, list[tuple[dt.datetime, dict]]]] = {}  # the same, for ``_dated``
 
     # --- what June has ---
 
     def _dated(self, source: str) -> list[tuple[dt.datetime, dict]]:
+        """The source's items that have a time, with it in the Mac's own zone, earliest first. Worked out once and kept
+        until the file changes (or the zone's offset does, in a change of summer time): it is shared, so never change it."""
+        importer = self.state.importer
+        source_now = (importer.stamp(source), clock.now().tzinfo)
+        kept = self._dated_kept.get(source)
+        if kept is not None and kept[0] == source_now:
+            return kept[1]
         found = []
-        for item in self.state.importer.items(source).values():
+        for item in importer.view(source).values():
             moment = _when(item)
             if moment is not None:
                 found.append((moment, item))
-        return sorted(found, key=lambda pair: pair[0])
+        found.sort(key=lambda pair: pair[0])
+        self._dated_kept[source] = (source_now, found)
+        return found
 
     def _events_on(self, day: dt.date) -> list[tuple[dt.datetime, dict]]:
         return [(m, item) for m, item in self._dated("calendar") if m.date() == day]
@@ -120,6 +146,8 @@ class Life:
         now = clock.now()
         cards = self._cards(now)[:CARD_LIMIT]
         self.state.stream.mark_seen(cards)  # a follow-up's three days start when it is really sent, not when it is cut off
+        if any(action.id == MEETINGS_KEEP for card in cards for action in card.actions):
+            self.state.privacy.meetings_card_shown()  # really on Today now, not only made
         name = self.state.settings.you.name.strip()
         part = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"
         greeting = f"Good {part}, {name}." if name else f"Good {part}."
@@ -148,7 +176,9 @@ class Life:
         live = list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
         cards += [c for c in live if not (c.stream and c.stream.kept)]
         cards += self._waiting_cards()
+        cards += self._held_recording_cards()
         cards += self._restart_cards()
+        cards += self._meetings_kept_card()
         cards += self.state.connectors.cards()  # an app or service June suggests connecting
         cards += self._recap_cards(now)
         cards += self._next_event_card(now)
@@ -195,6 +225,20 @@ class Life:
                     owed_cards.append(card)
         return cards + self.state.stream.admit(owed_cards)  # follow-ups come at the stream's pace
 
+    def _held_recording_cards(self) -> list[Card]:
+        """A recording a removed device sent in full waits here until the owner says what to do with it."""
+        return [
+            self._card(
+                f"held:{meeting_id}", kind="other", tag="Held", pebble="ochre",
+                title=f"A recording from '{_plain(name) or 'a device'}', which you removed, wasn't transcribed",
+                actions=[
+                    Action(id=HELD_TRANSCRIBE, label="Transcribe", kind="server", target=meeting_id),
+                    Action(id=HELD_DELETE, label="Delete", kind="server", target=meeting_id),
+                ],
+            )
+            for meeting_id, name in self.state.meetings.held()
+        ]
+
     def _restart_cards(self) -> list[Card]:
         """An approved step a restart cut off stays on Today until it is closed: it may or may not have happened."""
         return [
@@ -204,6 +248,20 @@ class Life:
             )
             for p in self.state.proposals.unfinished_by_restart()
         ]
+
+    def _meetings_kept_card(self) -> list[Card]:
+        """Once, on a server set up before meetings joined never_send: they stay home now. It stays until it is answered,
+        and no answer keeps them home. The way out asks for the owner's key (``PrivacyService.ask_to_send``)."""
+        if not self.state.privacy.meetings_card_open():
+            return []
+        return [self._card(
+            "privacy:meetings", kind="other", tag="Privacy", pebble="mist", title="Meetings now stay home",
+            body="Your meeting notes and transcripts stay on your server. Claude doesn't see them.",
+            actions=[
+                Action(id=MEETINGS_KEEP, label="Keep at home", kind="server", target=""),
+                Action(id=MEETINGS_LET_CLAUDE, label="Let Claude read meeting notes and transcripts", kind="server", target=""),
+            ],
+        )]
 
     def _card(self, key: str, **fields) -> Card:
         fields.setdefault("actions", [])
@@ -264,7 +322,8 @@ class Life:
             pebble="sage",
             title=sentence,
             actions=[Action(id="act_activity", label="See", kind="link", target="june://activity")],
-            sources=[SourceRef(kind="activity", id=item["id"], title=item["title"][:80], at=dt.datetime.fromisoformat(item["at"])) for item in done[:5]],
+            # A source is text handed on (a thread opened from the card carries it), so it is masked like every such text.
+            sources=[SourceRef(kind="activity", id=item["id"], title=redact_all(item["title"])[:80], at=dt.datetime.fromisoformat(item["at"])) for item in done[:5]],
         )
 
     def waiting_card(self, proposal: Proposal) -> Card:
@@ -363,7 +422,7 @@ class Life:
 
     def _birthday_cards(self, now: dt.datetime) -> list[Card]:
         cards = []
-        for item in self.state.importer.items("contacts").values():
+        for item in self.state.importer.view("contacts").values():
             raw = str((item.get("data") or {}).get("birthday") or "")
             month_day = raw[-5:]
             try:
@@ -454,11 +513,25 @@ class Life:
         # A cloud model is told only of facts noted while Claude answered: one from a chat at home may hold anything.
         claude_chats = self.state.cloud_chat_sources() if withheld else None
         for page in self.state.mine.store.pages():
+            if "personal" in withheld and stays_personal(page.title, *page.aliases):
+                continue  # a page named in words that stay personal stays home whole, its name with it (#457)
             for fact in page.facts:
                 if fact.date == day and fact.source is not None and fact.source.kind == "chat":
+                    if "personal" in withheld and stays_personal(fact.text):
+                        continue  # what stays personal never goes to a cloud model (#457)
                     if claude_chats is None or fact.source.id in claude_chats:
-                        entries.append(DayEntry(time="23:59", text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
+                        entries.append(DayEntry(time=self._noted_at(fact), text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
         return sorted(entries, key=lambda entry: entry.time)
+
+    def _noted_at(self, fact) -> str:
+        """When a fact from chat was noted: the time its source was kept (``index.remember_source``), on the clock of the
+        day page. A fact from before that time was kept stays at the end of its day."""
+        at = self.state.mine.index.source_time(fact.source.id)
+        try:
+            moment = dt.datetime.fromisoformat(at).astimezone(clock.now().tzinfo) if at else None
+        except ValueError:
+            moment = None
+        return _hhmm(moment) if moment is not None and moment.date() == fact.date else "23:59"
 
     def day_page(self, day: dt.date) -> DayPage:
         now = clock.now()
@@ -551,9 +624,16 @@ class Life:
 
         A place stands at the spot (the phone's coordinates, rounded to three decimals) most of its photos and
         visits share. One without a spot isn't listed. Newest first. Coordinates are read here and nowhere
-        else: they are not in any page, card or prompt (``brain.shielded``)."""
+        else: they are not in any page, card or prompt (``brain.shielded``).
+
+        Worked out once: the answer is kept until the pages or the imported photos and visits change."""
+        importer, store = self.state.importer, self.state.mine.store
+        source = (store.version, *(importer.stamp(name) for name in PLACED))
+        kept = self._places_kept
+        if kept is not None and kept[0] == source:
+            return [place.model_copy() for place in kept[1]]
         places = []
-        for here in observe(self.state.importer, self.state.mine.store).values():
+        for here in observe(importer, store).values():
             if here.spot is None:
                 continue
             lat, lon = here.spot
@@ -568,7 +648,9 @@ class Life:
                     page_id=here.page.id,
                 )
             )
-        return sorted(places, key=lambda place: (-place.last_seen.timestamp(), place.name))[:MOST_PLACES]
+        found = sorted(places, key=lambda place: (-place.last_seen.timestamp(), place.name))[:MOST_PLACES]
+        self._places_kept = (source, found)
+        return [place.model_copy() for place in found]
 
 
     # --- June's line for a day ---
@@ -631,7 +713,7 @@ class Life:
                 "content": (
                     f"Write your line for the day page of {clock.weekday(day)}, {day:%B} {day.day}. "
                     "It's written, not texted: normal case, one sentence under 14 words, no list, no emoji, "
-                    "no names of the days or dates. Use only these entries:\n" + listing
+                    "no names of the days or dates. They read it, so call them \"you\". " + RULE + " Use only these entries:\n" + listing
                 ),
             },
         ]
@@ -640,6 +722,9 @@ class Life:
         except Exception:  # the model is optional here: the plain line stays
             return None
         note = " ".join((answer.get("content") or "").split()).strip('"')
+        if note and stays_personal(note):
+            left_out()  # the day page gets no line rather than this one
+            note = None
         if not note or len(note) > 140 or check(note):
             note = None  # not kept, and not asked for again until the day changes
         path = self._note_path(day)

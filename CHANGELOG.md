@@ -4,12 +4,28 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 ## Unreleased
 
+- **A new device that nobody lets in is removed after a day.** A device that waits for one of your phones to let it in is removed when its request runs out, as when you say no to it: it is told "This device wasn't approved. Pair again.", what it had open ends, and What June Did says "Removed <name>: it wasn't approved within a day". The card for the request says who was paired and when, and that Deny removes it.
+- **Today, a day and the Map are lighter on the server when a lot is imported.** Each imported file is read once for all that a screen shows, the Map's places are worked out once until something changes, and Today's stream no longer holds up other requests while it works out its first batch.
+- **A phone can't pair over plain http any more.** June takes a pairing only over https, over Tailscale or from this computer, as approving already did and as the API contract has said since 0.10. So the setup choice "Home network only" pairs no phone: `june setup`, `june pair` and `june doctor` say so, and the choice screen and the setup guide say that anyone on the same Wi-Fi can read what the phone and June send each other. A phone that paired before keeps working for reading. To use a phone, pick Tailscale or https.
+- **Setup and doctor say what home Wi-Fi can't do.** The setup default no longer reads as if it just works, and `june doctor` warns when your setup is plain http only.
+- **SOUL.md comes from the release.** The installer copies it from the checkout it installed, and `june setup` downloads nothing.
+
+### Added
+
+- **Person checks.** When a page in June's browser checks for a person (a captcha, "verify you are human"), June stops and asks you, naming the site and the kind of help. You finish it on your phone, with press, move and let go for sliders. She never solves one or tries to get past one, and a site that turns automated browsers away gets a plain answer. A Desk task waits for you up to 12 hours (`[browser] wait_for_you_hours`) with one reminder. June remembers which sites usually ask (`june browser sites`, `forget` and `clear`).
+
 ### Security
 
 - **A wrong value in the config stops the server instead of changing what it does.** Every on/off switch (`[privacy] mail`, `messages`, `work_accounts`, `[checkins] enabled`, `[worker] enabled`, `[server] docs` and the rest) takes only `true` or `false`, without quotes: a quoted `"false"` used to count as on. Numbers must be whole numbers in range, text must be text. The server says which section and key and what it accepts, in one line and with no traceback; `june doctor` and `june-server check` say the same without starting it. A file with a byte-order mark is refused with a line that says so. A misspelled key or section, which was ignored in silence, now stops the server where a typo would leave something on (`[privacy]`, `[zones]`, `[actions]`, `[outlook]`, `[push]`, `[checkins]`, `[worker]`, `[server]`, and any section name that is nearly a real one), and is a warning that names it and the closest real name everywhere else.
+- **Nothing secret goes into a page during a person check.** While June waits on you for a check, nothing fills a password or a card, and what you type into a password or card field doesn't go in. A page can't ring your phone with fake checks more than once per site in 30 minutes, or more than three times an hour. A Desk task that waited for you comes back with no grants.
+
 ### Changed
 
 - **Going back to 0.6.0 after 0.7.0 has started.** The rollback steps are written down (`server/docs/deploy.md`, `docs/releases.md`, `docs/autonomy.md`): put `sentinel.json.before-autonomy` back as `sentinel.json` before the old version starts, or it runs without the profile, caps and verdicts. What you changed under Autonomy since is not carried back. `june doctor` shows a "Rollback" line on a server that has the kept file.
+
+### Contract
+
+- The next API contract version, with the changes under "Next version" at the end of [docs/api.md](docs/api.md): person checks (`help` on the browser's state, `site` and `host` on every page), press, move and let go in the live view (`pointer`), and a Desk task that waits for you (`waiting_for` and `until`). An older app on this server shows the browser as before.
 
 ## 0.7.0 (2026-12-03)
 

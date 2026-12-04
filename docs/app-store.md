@@ -170,7 +170,7 @@ App Store Connect > your app > the iOS App version:
 `A quiet AI that lives at home`
 
 **Promotional text** (120, can change any time):
-`Your days, notes and chats in one quiet place. June runs on your own server, so what it learns about you stays with you.`
+`Your days, notes and chats in one quiet place. June runs on a server you set up, and you choose what it reads.`
 
 **Description:**
 
@@ -191,7 +191,7 @@ YOUR DATA STAYS YOURS
 • The app talks only to the server you pair it with
 • No accounts, no tracking, no ads and no analytics
 • You choose what June reads: Calendar, Reminders, Contacts, Photos and Location are all optional
-• June can run on a model at home, or on Claude through the API. Whoever sets up the server decides
+• June can run on a model at home, or on Claude through the API. Whoever sets up the server decides. With Claude, what June reads to answer you is sent to Anthropic, and the app says so
 
 The code is public at github.com/gi-os/june.
 ```
@@ -250,7 +250,7 @@ If you ever want to drop arbitrary loads, the price is that raw `100.x` addresse
 **Privacy manifest** (`ios/June/PrivacyInfo.xcprivacy`):
 
 - No tracking and no tracking domains.
-- Collected data: none declared. Apple counts data as collected when it leaves the phone for you or a partner of yours. June's data goes only to the server its user runs, and you never receive it.
+- Collected data: none declared. Apple counts data as collected when it leaves the phone for you or a partner of yours. The app sends data only to the server its user runs, and you never receive it. If that server runs June on Claude, the server sends what June reads to answer the user to Anthropic, and the app says so in Settings.
 - Required-reason APIs the code uses:
   - User defaults, reason `CA92.1`: the app's own settings (server address, which tabs, place names).
   - System boot time, reason `35F9.1`: `ProcessInfo.systemUptime` times the gaps in a call.

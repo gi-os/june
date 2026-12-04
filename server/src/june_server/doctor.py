@@ -25,7 +25,7 @@ from .brain_watch import SWITCH_FIX, first_words, switch_note
 from .checks import ANTHROPIC_VERSION, Tools, _kind_of, answer, chromium_installed, claude_answers, healthy, playwright_present
 from .config import ConfigError, KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
-from .pair_page import CANT_APPROVE, plain_http_only
+from .pair_page import PLAIN_HTTP_NOTE, plain_http_only
 from .saving import FIX, disk_problem
 from .probe import models_at
 from .sentinel import Sentinel
@@ -243,12 +243,12 @@ class Doctor:
         fix = f"tailscale serve --bg {self.view.port}" if host.endswith(".ts.net") else "june setup"
         return fail("Public URL", f"{address} does not answer", fix)
 
-    def approving(self) -> list[Line]:
-        """A phone that reaches June only over plain http can read June and can't approve: the server takes an
-        approval over https, from this machine or over Tailscale (routes/proposals.py). Said when that is the case."""
+    def phone(self) -> list[Line]:
+        """A phone that reaches June only over plain http can't pair or approve: the server takes both over https,
+        from this machine or over Tailscale (routes/pairing.py, routes/proposals.py). Said when that is the case."""
         view = self.view
         if plain_http_only(view.public_url, view.host, self.t.container):
-            return [warn("Approving", CANT_APPROVE, "run june setup and pick Tailscale")]
+            return [warn("Phone", PLAIN_HTTP_NOTE, "run june setup and pick Tailscale")]
         return []
 
     def tunnel(self) -> list[Line]:
@@ -439,7 +439,7 @@ class Doctor:
             self.key_file(),
             self.service(),
             self.public_address(),
-            *self.approving(),
+            *self.phone(),
             *self.home_wifi(),
             *self.tunnel(),
             self.browser(),

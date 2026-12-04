@@ -27,10 +27,12 @@ over the bytes the server rebuilds from its own intent.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import secrets
 import threading
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,6 +50,12 @@ ALWAYS_SIGNED = frozenset({"device.add", "policy.change"})
 
 
 BEFORE = "before"  # first_app on a server that already had devices when it moved
+
+# What a device that waits for its owner's OK is told (and what its owner reads). A wait nobody answers ends the device.
+WAITING = "Waiting for approval on your other phone."
+NOT_APPROVED = "This device wasn't approved. Pair again."
+REQUEST_TITLE = "A new device is waiting for your OK"
+MOST_NAME = 24  # how much of a stranger's device name goes into the words the owner reads
 
 
 class Moving:
@@ -207,7 +215,7 @@ def check(
         if always_signed:
             raise ApiError(403, "signature_required", "Letting an app in needs Face ID. Update June on your phone to approve it.")
         if not device.get("let_in", True):
-            raise ApiError(403, "signature_required", "This device can't approve yet. Let it in from a device you already use.")
+            raise ApiError(403, "signature_required", WAITING)
         if must_sign(device, devices, intent.kind):
             raise ApiError(403, "signature_required", _why_signed(device, devices, intent.kind))
         if grant != "once" or body.grant_until is not None or body.grant_cap is not None:
@@ -216,7 +224,7 @@ def check(
     if device is None or not device.get("keys"):
         raise ApiError(403, "bad_signature", "This device has no keys to check a signature with. Update June on your phone.")
     if not device.get("let_in"):
-        raise ApiError(403, "signature_required", "This device can't approve yet. Let it in from a device you already use.")
+        raise ApiError(403, "signature_required", WAITING)
     if body.signed_with not in ("tap", "auth"):
         raise ApiError(403, "bad_signature", "Say which key signed: tap or auth.")
     if intent.tier == "auth" and body.signed_with != "auth":
@@ -252,13 +260,30 @@ def _why_signed(device: dict, devices, kind: str) -> str:
 # --- letting a new device in ----------------------------------------------------------------------
 
 
+def check_code(fingerprint: str) -> str:
+    """The six digits a device that waits shows and its owner compares with the request: the first four bytes of its key's
+    fingerprint (the SHA-256 in hex), read as a number, modulo 1,000,000, in two groups of three: ``482 913``."""
+    number = int(fingerprint[:8], 16) % 1_000_000
+    return f"{number // 1000:03d} {number % 1000:03d}"
+
+
+def plain_name(name: object) -> str:
+    """A device's name as it may stand in the words the owner reads, since until the owner approves it, it is a
+    stranger's text: letters, digits, spaces, hyphens, dots and underscores, at most ``MOST_NAME`` of them. Quotes,
+    brackets and anything that isn't plain text are left out."""
+    kept = "".join(char for char in str(name or "") if unicodedata.category(char)[0] in "LN" or char in " -._")
+    return " ".join(kept.split())[:MOST_NAME].strip()
+
+
 def let_in_content(record: dict) -> str:
     keys = record.get("keys") or {}
     lines = [
         f"Device: {record['id']}",
-        f"Name: {record.get('device_name') or ''}",
+        f"Name: {plain_name(record.get('device_name'))}",
         f"Scope: {record.get('scope') or 'app'}",
     ]
+    if record.get("check_code"):
+        lines.append(f"Check code: {record['check_code']}")
     if record.get("client") == "web":
         passkey = record.get("passkey") or {}
         lines.append("Client: web browser")
@@ -272,47 +297,136 @@ def let_in_content(record: dict) -> str:
     return "".join(f"{line}\n" for line in lines)
 
 
-def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
-    """A ``device.add`` proposal (tier ``auth``) on the devices that sign. Approving lets the new device approve;
-    denying unpairs it."""
-    from .devices import proof  # late: devices imports this module
+def _when(record: dict) -> str:
+    """When a device was paired, for the owner to read: "today at 14:30" (a day further back: "Thu Dec 3 at 09:00")."""
+    from .schedule import when_words  # late: schedule imports the whole server
 
-    name = record.get("device_name") or "A new device"
-    keys = proof(record)  # its keys, or a browser's passkey fingerprint: letting it in holds only for these
+    try:
+        moment = dt.datetime.fromisoformat(str(record.get("paired_at")))
+    except ValueError:
+        return "just now"
+    return when_words(moment, clock.now())
+
+
+def ran_out(proposals, record: dict, now: dt.datetime | None = None) -> str:
+    """Whether a device that waits has run out of time with no answer, and why: ``"time"`` (its hour is over) or
+    ``"restart"`` (June restarted before the request was answered, which ends every waiting request), else ``""``.
+
+    A device that waits as a whole (``held``) has one hour from pairing. One that was let in, then asked to approve things
+    with keys it sent later, waits only for that: the day its request has (a device with no request on record has its day
+    from when it began to wait)."""
+    from .devices import is_held, wait_ends  # late: devices imports this module
+    from .proposals import LIFETIME, NOT_DECIDED  # late: proposals imports this module
+
+    now = now or clock.now()
+    asked = record.get("waiting_on")
+    if is_held(record):
+        ends = wait_ends(record)
+        if ends is not None and now >= ends:
+            return "time"
+        if asked and proposals.has(asked):
+            found = proposals.get(asked)
+            if found.status == "expired" and found.result == NOT_DECIDED:
+                return "restart"
+        return ""
+    if record.get("scope") != "app" or record.get("let_in", True):
+        return ""  # a read or tool token is not let in by anyone, and never waits for it
+    if asked and proposals.has(asked):
+        found = proposals.get(asked)  # a waiting one past its time becomes expired here
+        if found.status == "expired":
+            return "restart" if found.result == NOT_DECIDED else "time"
+        return ""
+    try:
+        since = dt.datetime.fromisoformat(str(record.get("waiting_since") or record.get("paired_at")))
+    except ValueError:
+        return ""
+    return "time" if now - since > LIFETIME else ""
+
+
+ACCESS = {"app": "Everything", "mcp": "Tools only", "read": "Look only"}
+
+
+def kind_of(record: dict) -> str:
+    """What a device is, for the owner to read: June's own app, a browser, or an outside app (a tool, or a client that only looks)."""
     if record.get("client") == "web":
-        short = ((record.get("passkey") or {}).get("fingerprint") or "")[:8]
-    else:
-        short = intents.fingerprint(keys["auth"])[:8] if keys else ""
-    check = f" Check its key ends in {short} on that device." if short else ""
+        return "Browser"
+    return "App" if (record.get("scope") or "app") == "app" else "Outside app"
+
+
+def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
+    """The owner's request for a device that waits: a ``device.add`` proposal (tier ``auth``) on the devices that sign.
+    Approving switches the device on, and lets an ``app`` device approve; denying removes it.
+
+    Its words are fixed. The device's name is a stranger's text until the owner approves it, so it stands only inside
+    the summary, cut and with anything that isn't plain text left out, and never as a title or a detail of its own. The
+    details are what the server knows itself: when it paired, how it reached June, what it is, what it may do, and the
+    check code, which the owner compares with the one on the new device."""
+    from .devices import proof, wait_ends  # late: devices imports this module
+
+    name = plain_name(record.get("device_name"))
+    keys = proof(record)  # its keys, or a browser's passkey fingerprint: approving holds only for these
+    code = record.get("check_code") or ""
+    who = f"A device named '{name}'" if name else "A device"
+    check = f" Check that your new device shows {code}." if code else ""
+    details = [
+        ProposalDetail(id="paired", label="Paired", value=_when(record), editable=False),
+        ProposalDetail(id="reached", label="Reached June by", value=record.get("reached") or "unknown", editable=False),
+        ProposalDetail(id="kind", label="Kind", value=kind_of(record), editable=False),
+        ProposalDetail(id="access", label="Access", value=ACCESS.get(record.get("scope") or "app", "Everything"), editable=False),
+    ]
+    if code:
+        details.append(ProposalDetail(id="code", label="Check code", value=code, editable=False))
+    ends = wait_ends(record)
     proposal = Proposal(
         id=f"prop_dev_{record['id'].removeprefix('dev_')}_{secrets.token_hex(3)}",
         kind="other",
-        title=f"Let {name} approve",
-        summary=f"{name} was just paired and wants to approve things for you.{check}",
-        details=[ProposalDetail(id="device", label="Device", value=name, editable=False)]
-        + ([ProposalDetail(id="key", label="Key", value=short, editable=False)] if short else []),
+        title=REQUEST_TITLE,
+        summary=f"{who} is waiting for your OK.{check}",
+        details=details,
         revision=1,
         can_undo=True,
         status="waiting",
+        expires_at=ends,  # an hour from pairing: the request ends with the wait
     )
     device_id = record["id"]
+    added_id = proposal.id
+    devices.wait_on(device_id, added_id)  # before the request is kept, so a look in between never sees it unclaimed
 
     async def let_in() -> tuple[bool, str]:
-        if not devices.let_in(device_id, keys):  # the keys you saw, or none: never ones added after
-            return False, f"{name} isn't paired any more, or its keys changed. Ask again."
-        return True, f"{name} can approve now."
+        who = proposals.get(added_id).approved_by  # the device that said yes, for the gate's log
+        said_yes = {
+            "by": (who.name if who else "") or "", "actor": (who.device_id if who else "") or "",
+            "signed_with": (who.signed_with if who else "") or "",
+        }
+        if not devices.let_in(device_id, keys, **said_yes):  # the keys you saw, or none: never ones added after
+            return False, "That device isn't paired any more, its keys changed, or its hour ran out. It has to pair again."
+        return True, "The device can be used now."
 
     def turn_away() -> None:
-        devices.revoke_id(device_id)  # only on your no; if its keys changed before it ran, it stays, to be asked again
+        devices.revoke_id(device_id, because="denied", by="a no on its card")  # only on your no; if its keys changed before it ran, it stays, to be asked again
 
-    added = proposals.add(
+    return proposals.add(
         proposal, action=let_in, on_deny=turn_away,
         # Written out again just before it runs, from the device as it is then: keys added after you approved
         # change the content, so nothing runs.
         intent=intents.parts("device.add", device_id, lambda: let_in_content(devices.by_id(device_id) or record)),
     )
-    devices.wait_on(device_id, added.id)
-    return added
+
+
+def device_event(sentinel, event: str, record: dict, by: str = "") -> None:
+    """A line in the gate's log for a device that waits: it paired and waits (``waiting``), the owner approved it
+    (``approved``, by which device and key, or at the terminal), turned it down (``denied``) or its hour ran out
+    (``expired``). Only plain facts and the device's id: never the name as sent. Never raises."""
+    by = "the terminal" if by == "terminal" else by  # the other log lines name it ``terminal``; the owner reads it in words
+    web = record.get("client") == "web"
+    what = f"{'browser' if web else 'app'}, {record.get('scope') or 'app'}, reached June by {record.get('reached') or 'an unknown way'}"
+    words = {
+        "waiting": f"paired and is waiting for approval ({what})",
+        "approved": f"approved ({what})",
+        "denied": f"turned down and removed ({what})",
+        "expired": f"not approved within an hour, and removed ({what})",
+    }
+    sentinel.record("device.add", record["id"], event, by=by or None, detail=words.get(event, event))
 
 
 def keys_from(body) -> dict | None:

@@ -35,7 +35,7 @@ from .home import (
     resolve_config,
     write_private,
 )
-from .pair_page import CANT_APPROVE, LOOPBACK, WILDCARD, base_address, pairing_link, plain_http_only
+from .pair_page import LOOPBACK, PLAIN_HTTP_NOTE, WILDCARD, base_address, pairing_link, plain_http_only
 from .probe import Seen, look_at
 from .service import for_this_machine, job_for
 from .tomlwrite import DELETE
@@ -500,8 +500,10 @@ class Wizard:
         self.title(4, "How the phone reaches June")
         self.say("The phone talks to June over the network. How should it get here?")
         options = [
-            "Home network only. Nothing to install. Your phone can read June but can't approve.",
-            "Tailscale. Works anywhere, and your phone can approve. Private and encrypted. Free for personal use.",
+            "Home network only. Nothing to install. Your phone can't pair or approve, and only this machine can use June.\n"
+            "     On plain http anyone on the same Wi-Fi can read what the phone and June say to each other, the phone's token included. "
+            "Use it only on a Wi-Fi you trust.",
+            "Tailscale. Works anywhere, and your phone can pair and approve. Private and encrypted. Free for personal use.",
             "Tailscale or home Wi-Fi for the phone, and a Cloudflare tunnel for the Claude app. Needs a domain.",
         ]
         public = self.view.public_url
@@ -523,9 +525,8 @@ class Wizard:
         return (urlsplit(address).hostname or "").endswith(".ts.net")
 
     def reach_home(self) -> None:
-        self.say("The phone and this machine need to be on the same Wi-Fi.")
-        self.say(CANT_APPROVE)
-        self.say("To change that, run june setup again and pick Tailscale.")
+        self.say(PLAIN_HTTP_NOTE)
+        self.say("To use a phone, run june setup again and pick Tailscale.")
         host = self.view.host
         self.save({"server": {"host": host if host not in LOOPBACK | WILDCARD else "0.0.0.0", "public_url": DELETE, "home_wifi": True}})
         self.say("On your Wi-Fi June uses https with its own key, which the phone checks every time. Browsers aren't")
@@ -734,18 +735,15 @@ class Wizard:
             self.say("Start it with june start (or june serve), then run june pair.")
             return False
         host: str | None = view.host
-        if not view.public_url:
-            if host in LOOPBACK:
-                self.say("June only listens on this machine, so there is no link for a phone.")
-                self.say("Run june setup and pick another way to reach it. Here is the code for a client on this machine:")
-                host = None
-            elif host in WILDCARD:
-                if self.t.container:
-                    self.say("In Docker, compose publishes June on this machine only. For a phone on your network, publish the")
-                    self.say("port on your network address in compose.yaml (see the comments there), or use Tailscale or a tunnel.")
-                    host = self.t.ask("This machine's name or address on your network: ").strip() or None
-                else:
-                    host = self.t.lan_address() or self.t.ask("This machine's name or address on your network: ").strip() or None
+        if plain_http_only(view.public_url, host, self.t.container):
+            # The server refuses a pairing that comes over plain http (routes/pairing.py), so no link would work.
+            self.say(PLAIN_HTTP_NOTE)
+            self.say("To pair a phone, run june setup and pick Tailscale. Here is the code for a client on this machine:")
+            host = None
+        elif not view.public_url and host in LOOPBACK:
+            self.say("June only listens on this machine, so there is no link for a phone.")
+            self.say("Run june setup and pick another way to reach it. Here is the code for a client on this machine:")
+            host = None
         self.say(f"Data folder: {folder}")
         known = set(devices_in(folder))
         window = open_window(folder, WAIT_SECONDS)
@@ -763,8 +761,6 @@ class Wizard:
                 if paired:
                     name = clean_name(next(iter(paired.values())).get("device_name")) or "Your phone"
                     self.say(f"Paired: {name}. Pairing is closed again.")
-                    if plain_http_only(view.public_url, view.host, self.t.container):
-                        self.say(CANT_APPROVE)
                     return True
                 self.t.sleep(1)
         except KeyboardInterrupt:

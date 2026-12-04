@@ -13,7 +13,7 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var store = store
         NavigationStack {
-            Form {
+            SheetForm {
                 if let link = store.pairingLink {
                     Section {
                         LabeledContent("Server", value: link.serverName)
@@ -160,7 +160,7 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                     .disabled(privacy.privacy == nil)
                     ForEach(Privacy.categories, id: \.self) { category in
-                        Toggle("Never send \(category.capitalized)", isOn: Binding(
+                        Toggle("Never send \(category.lowercased())", isOn: Binding(
                             get: { privacy.privacy?.neverSend.contains(category) ?? false },
                             set: { on in Task { await privacy.setNeverSend(category, on) } }))
                             .tint(.clay)
@@ -185,9 +185,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacy")
                 } footer: {
-                    Text(store.runsInTheCloud
-                         ? "June runs on Claude, in the cloud. What you turn off here never leaves home."
-                         : "June answers with models on your machines at home. Cloud agents see only what you allow here.")
+                    Text(PrivacyText.settingsNote(atHome: store.brainAtHome, inTheCloud: store.runsInTheCloud))
                 }
 
                 if let work = privacy.privacy?.spaces?.first(where: { $0.id == "work" }) {

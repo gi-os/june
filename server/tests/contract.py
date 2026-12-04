@@ -85,7 +85,9 @@ def clock(value, path):
 
 ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "expired", "unavailable",
                # Contract 0.10 (PR 124), served ahead of the doc.
-               "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused", "switched_off")
+               "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused", "switched_off",
+               # New in the next contract version: a device that waits for your approval, or was turned down.
+               "not_approved")
 
 
 def code(value, path):
@@ -259,7 +261,8 @@ PROPOSAL = {
     "kind": OneOf("order", "booking", "purchase", "email", "message", "calendar", "reminder", "payment", "other"),
     "title": text,
     "summary": text,
-    "details": [{"id": ident, "label": text, "value": text, "editable": boolean}],
+    "details": [{"id": ident, "label": text, "value": text, "editable": boolean,
+                 "from_note": Opt(OneOf("mail", "messages", "calendar", "web", "claude", "reminders", "notes", "photos", "meetings", "files", "apps"))}],  # new in the next contract version
     "revision": size,
     "cost": Opt(MONEY),
     "pays_from": Opt(text),
@@ -273,6 +276,7 @@ PROPOSAL = {
     "intent": Opt(INTENT),
     "grant_options": Opt([OneOf("once", "task", "until")]),
     "read_outside": Opt(boolean),
+    "outside_note": Opt(OneOf("mail", "messages", "calendar", "web", "claude", "reminders", "notes", "photos", "meetings", "files", "apps")),  # new in the next contract version
     "approved_by": Opt({"device_id": Opt(ident), "name": Opt(text), "signed_with": OneOf("tap", "auth", "none"), "at": iso_time}),
 }
 
@@ -318,10 +322,16 @@ ERROR = {"error": {"code": code, "message": text, "field": Opt(ident)}}
 
 # --- pairing and status -----------------------------------------------------
 
-PAIR = {"token": ident, "device_id": prefixed("dev_"), "scope": OneOf("app", "mcp", "read"), "can_approve": boolean, "proposal_id": Opt(prefixed("prop_"))}
+PAIR = {
+    "token": ident, "device_id": prefixed("dev_"), "scope": OneOf("app", "mcp", "read"), "can_approve": boolean, "proposal_id": Opt(prefixed("prop_")),
+    "waiting": Opt(boolean),  # new in the next contract version
+}
+# GET /pair, the calling device's own status: four things and nothing else (new in the next contract version)
+PAIR_STATUS = {"state": OneOf("waiting", "approved", "denied", "expired"), "ends_at": iso_time, "name": text, "check_code": Opt(text)}
 DEVICE = {
     "id": prefixed("dev_"), "name": text, "scope": OneOf("app", "mcp", "read"), "paired_at": iso_time, "last_seen_at": Opt(iso_time),
     "signs": boolean, "can_approve": boolean, "this_device": Opt(boolean), "proposal_id": Opt(prefixed("prop_")),
+    "waiting": Opt(boolean),  # new in the next contract version
 }
 STATUS = {
     "version": text,
@@ -555,15 +565,41 @@ NIGHT = {
 
 TASK_STATUS = OneOf("working", "needs_you", "done", "failed")
 AGENT = {"id": ident, "name": text, "model": text, "where": OneOf("local", "cloud"), "ready": boolean}
-TASK = {"id": ident, "title": text, "agent_id": ident, "status": TASK_STATUS, "updated_at": iso_time}
+TASK = {
+    "id": ident, "title": text, "agent_id": ident, "status": TASK_STATUS, "updated_at": iso_time,
+    "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time),  # next contract version: a task waiting for you in the browser
+}
 TASK_EVENTS = {
     "step": {"summary": text},
     "message": MESSAGE,
     "approval": {"id": ident, "title": text, "command": text, "explain": text, "proposal_id": Opt(prefixed("prop_"))},
     "change": {"label": text, "before": text, "after": text},
-    "status": {"status": TASK_STATUS},
+    "status": {"status": TASK_STATUS, "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time)},  # next contract version: the two waiting fields
     "steer": STEER,  # 0.11
 }
+
+# --- browser (next contract version: site, host, help and pointer; the rest since 0.5) -
+
+
+def only_true(value, path):
+    assert value is True, f"{path}: expected true (left out otherwise), got {value!r}"
+
+
+BROWSER_STATES = OneOf("idle", "working", "needs_you", "yours")
+BROWSER_HELP = {
+    "reason": OneOf("person_check", "one_time_code", "sign_in", "payment", "other"), "site": Opt(text), "host": Opt(text),
+    "done": Opt(only_true), "warning": Opt(OneOf("password_field", "card_field")),
+}
+BROWSER_STATUS = {
+    "state": BROWSER_STATES, "url": Opt(text), "title": Opt(text), "site": Opt(text), "host": Opt(text), "note": Opt(text),
+    "help": Opt(BROWSER_HELP),
+}
+BROWSER_LIVE_DOWN = {  # the messages /browser/live sends, by type
+    "frame": {"type": OneOf("frame"), "image": text, "width": integer, "height": integer},
+    "page": {"type": OneOf("page"), "url": text, "title": text, "site": Opt(text), "host": Opt(text)},
+    "state": {"type": OneOf("state"), "state": BROWSER_STATES, "note": Opt(text), "help": Opt(BROWSER_HELP)},
+}
+BROWSER_POINTER = {"type": OneOf("pointer"), "phase": OneOf("down", "move", "up"), "x": number, "y": number}
 
 # --- setup ------------------------------------------------------------------
 
@@ -634,6 +670,7 @@ PRIVACY = {
         "keep_action_items": boolean,
         "sources": [prefixed("svc_")],
     }]),
+    "proposal": Opt(PROPOSAL),
 }
 MEETING = {
     "id": ident,
@@ -846,6 +883,11 @@ APP_SUMMARY = {
     "proposal_id": Opt(prefixed("prop_")), "updated_at": iso_time,
     "parts": Opt(APP_PARTS), "publisher": Opt(text), "version": Opt(text), "from": Opt(APP_FROM),
 }
+def sha256_hex(value, path):
+    assert isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value), f"{path}: not a SHA-256 in hex: {value!r}"
+
+
+PACKAGE_FILE = {"path": text, "size": integer, "sha256": sha256_hex, "text": boolean, "change": Opt(OneOf("added", "changed", "removed"))}  # 0.11
 APP_VIEW = {
     "id": prefixed("app_"), "title": text, "pebble": PEBBLE, "status": APP_STATUS, "updated_at": iso_time, "blocks": blocks,
     "problem": Opt(text), "why": Opt(text), "proposal_id": Opt(prefixed("prop_")), "about": Opt(APP_ABOUT),
