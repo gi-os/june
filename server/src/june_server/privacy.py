@@ -35,6 +35,11 @@ CATEGORIES = ("mail", "calendar", "contacts", "photos", "health", "location", "r
 DEFAULT_NEVER_SEND = ["mail", "messages", "health", "money", "location"]
 LEGACY_NEVER_SEND = ["messages", "health", "money", "location"]
 CLOUD_AGENT = "claude"
+# A category in the owner's words (a connector's or an app's id is named by the server: ``PrivacyStore.label_of``).
+CATEGORY_WORDS = {
+    "mail": "Mail", "calendar": "Calendar", "contacts": "Contacts", "photos": "Photos", "health": "Health",
+    "location": "Location", "reminders": "Reminders", "messages": "Messages", "notes": "Notes", "money": "Money",
+}
 
 log = logging.getLogger("june.privacy")
 
@@ -85,6 +90,7 @@ class PrivacyStore:
         self.on_claude = on_claude
         self.connector_ids = tuple(connector_ids)  # the connectors this server knows: more than the fixed list can go in never_send
         self.connector_named: Callable[[str], list[str]] = lambda text: []  # the connector ids a message names
+        self.label_of: Callable[[str], str] = lambda category: CATEGORY_WORDS.get(category, category)  # a category in the owner's words
         self.settings = Privacy(cloud="allowed" if on_claude else "ask", never_send=list(DEFAULT_NEVER_SEND), remembered=[])
         self.consent_seconds = consent_seconds
         self._spaces_file = spaces_file  # the spaces' rules, kept across restarts
@@ -137,7 +143,7 @@ class PrivacyStore:
 
     def _texts(self, settings: Privacy) -> tuple[str, str | None]:
         """What each file would hold for these settings: the settings, and the spaces' rules (None: no spaces file)."""
-        kept = settings.model_dump(mode="json")
+        kept = settings.model_dump(mode="json", exclude={"proposal"})  # the answer to a change carries one: it is not a setting
         if self.on_claude:
             kept["cloud"], kept["remembered"] = self._home_cloud, self._home_remembered
         rules = None
@@ -228,7 +234,9 @@ class PrivacyStore:
         work = self.work()
         return bool(work and work.keep_action_items)
 
-    def patch(self, patch: PrivacyPatch) -> Privacy:
+    def plan(self, patch: PrivacyPatch) -> Privacy:
+        """The settings this patch asks for, checked and worked out, and changed nowhere. ``PrivacyService`` decides which of
+        it applies now and which waits for the owner's key."""
         if self.on_claude and patch.cloud == "never":
             raise ApiError(409, "conflict", "June runs on Claude on this server")  # nothing else in the patch applies
         with self._lock:
@@ -252,9 +260,20 @@ class PrivacyStore:
             if patch.cloud is not None and not self.on_claude and patch.cloud != new.cloud:
                 new.cloud = patch.cloud
                 new.remembered = []  # a new rule replaces every "don't ask again"
-            self._commit(new, spaces=bool(patch.spaces))
-            if patch.spaces:
+            return new
+
+    def commit(self, new: Privacy, *, spaces: bool = False) -> None:
+        """Make ``new`` the settings and save them as saving.py says: ``plan``'s result, once it is decided what applies."""
+        with self._lock:
+            self._commit(new, spaces=spaces)
+            if spaces:
                 self.on_change()
+
+    def patch(self, patch: PrivacyPatch) -> Privacy:
+        """Apply exactly this patch, and ask nobody. The routes don't call it: a change that lets more through needs the
+        owner's key, so they go through ``PrivacyService``, which calls ``commit`` for what may apply."""
+        with self._lock:
+            self.commit(self.plan(patch), spaces=bool(patch.spaces))
             return self.settings
 
     def keep_home(self, category: str) -> None:
@@ -342,24 +361,16 @@ class PrivacyStore:
     def forget(self, consent_id: str) -> None:
         self._asked.pop(consent_id, None)
 
-    def answer(self, consent_id: str, allow: bool, remember: bool) -> None:
+    def answer(self, consent_id: str, allow: bool, remember: bool) -> Remembered | None:
+        """Your answer to a question, for this once. A "don't ask again" is not made here: it lets more through for good, so
+        it is handed back for the owner's key (``PrivacyService``), and the answer for this once stands without it."""
         asked = self._asked.pop(consent_id, None)
         if asked is None:
             raise not_found("Consent")  # never asked, already answered, or timed out
         answer, shares = asked
-        unsaved: NotSaved | None = None
-        if allow and remember:
-            with self._lock:
-                new = self.settings.model_copy(deep=True)
-                new.remembered.append(Remembered(id=consent_id, agent=CLOUD_AGENT, shares=shares, at=clock.now()))
-                try:
-                    self._commit(new)  # lets more through: saved first, and nothing is remembered if it can't be
-                except NotSaved as problem:
-                    unsaved = problem
         if not answer.done():
-            answer.set_result(allow)  # this once is what you said, whether or not "don't ask again" could be saved
-        if unsaved is not None:
-            raise unsaved
+            answer.set_result(allow)
+        return Remembered(id=consent_id, agent=CLOUD_AGENT, shares=shares, at=clock.now()) if allow and remember else None
 
     # --- handing a stuck turn to Claude ---
 

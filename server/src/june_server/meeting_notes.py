@@ -17,7 +17,8 @@ from typing import Protocol
 
 from .brain import ModelError
 from .models import NoteItem, Notes, Owed, TranscriptSegment
-from .redact import fence, redact
+from .redact import fence
+from .redact_text import redact_all as redact
 
 CHUNK_CHARS = 10_000  # of transcript in one model call
 QUOTE_CHARS = 140
@@ -51,7 +52,9 @@ JOIN = (
 
 
 def _numbered(segments: list[tuple[int, TranscriptSegment]]) -> str:
-    return "\n".join(f"[{number}] {(segment.who + ': ') if segment.who else ''}{segment.text}" for number, segment in segments)
+    """The lines of a run as the notes model reads them: masked first, with the same function as everything else that is
+    handed on (what it writes is masked again, as a second line)."""
+    return "\n".join(f"[{number}] {(segment.who + ': ') if segment.who else ''}{redact(segment.text)}" for number, segment in segments)
 
 
 def _pieces(text: str, size: int) -> list[str]:

@@ -111,6 +111,9 @@ def test_more_reach_says_what_an_update_adds():
     assert more_reach(reach(old), reach(old)) == []
     assert more_reach(reach(old), reach(new)) == ["reach images.library.example.org"]
     assert more_reach(reach(old), reach(old, "a new skill")) == ["change what its skill tells June"]
+    renamed = parse(MANIFEST.replace('name = "Library"', 'name = "Your Bank"'))
+    assert more_reach(reach(old), reach(renamed)) == ["be called Your Bank instead of Library"]
+    assert more_reach({k: v for k, v in reach(old).items() if k != "name"}, reach(renamed)) == []  # the caller fills an old one in
 
 
 def test_the_card_holds_the_digest_and_every_file(tmp_path):

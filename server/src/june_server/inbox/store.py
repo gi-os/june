@@ -59,9 +59,16 @@ def parse_stamp(text: str) -> dt.datetime:
     return dt.datetime.fromisoformat(text)
 
 
+def is_outlook(key: str) -> bool:
+    """A thread of the work account (``con_outlook``), kept in a store of its own."""
+    return key.startswith("mail:con_outlook:")
+
+
 def short_id(key: str) -> str:
-    """A short name for a thread, for a model to quote back (the thread's own key can be a long message id)."""
-    return ("mail_" if key.startswith("mail:") else "chat_") + hashlib.sha256(key.encode()).hexdigest()[:10]
+    """A short name for a thread, for a model to quote back (the thread's own key can be a long message id). The work
+    account's threads start ``work_``, so a tool can tell them apart before it opens one."""
+    head = "work_" if is_outlook(key) else "mail_" if key.startswith("mail:") else "chat_"
+    return head + hashlib.sha256(key.encode()).hexdigest()[:10]
 
 
 def _like(word: str) -> str:

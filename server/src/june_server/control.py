@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from .checks import Tools, healthy, playwright_present
 from .config import LOCAL_CONFIG
-from .devices import Devices, DevicesFileError, data_folder
+from .devices import Devices, DevicesFileError, RemovalNotSaved, data_folder
 from .home import DEFAULT_PORT, View, load_view, resolve_config
 from .wizard import Wizard, devices_in, real_tools
 
@@ -69,7 +69,11 @@ def devices_command(argv: list[str], tools: Tools) -> int:
         from .sentinel import Sentinel  # late: only a removal writes to the log
 
         devices.note = Sentinel(folder, repair=False).admin  # the gate's log, as the server writes it
-        removed = devices.revoke_id(args.device, by="terminal")
+        try:
+            removed = devices.revoke_id(args.device, by="terminal")
+        except RemovalNotSaved:  # a full disk: nothing was written, so it is still paired
+            say(f"Could not remove {args.device}: the change could not be saved, so nothing was removed and it is still paired. Free some space and run this again.")
+            return 1
         if removed is None:
             say(f"There is no paired device {args.device}. See june devices.")
             return 1

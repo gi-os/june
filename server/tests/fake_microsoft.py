@@ -17,14 +17,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import datetime as dt
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
+
+from june_keys.microsoft import GRAPH_HOST
 
 CLIENT_ID = "0e0e0e0e-1111-4222-8333-444455556666"
 TENANT = "7a7a7a7a-0000-4000-8000-000000000001"
@@ -71,6 +75,10 @@ class FakeMicrosoft:
         self.reject_next_token = False  # Graph turns down the next token once (401), as after a revoke
         self.graph_answer: tuple | None = None  # (status, json, headers): what Graph answers for /v1.0/me instead
         self.big = b"From: someone\r\nSubject: big\r\n\r\n" + b"x" * 100_000
+        self.mailbox: dict[str, list[tuple[str, dt.datetime, bytes]]] = {}  # folder -> (immutable id, received, MIME)
+        self.page_size = 50  # what a mail listing answers at most, before its @odata.nextLink
+        self.next_host = GRAPH_HOST  # the host a @odata.nextLink names (another one: June must not follow it)
+        self.throttle = 0  # mail requests answered 429 with Retry-After first
         self.codes: dict[str, dict] = {}
         self.refresh_tokens: dict[str, tuple[str, str]] = {}  # still good -> (tenant, user)
         self.issued: list[str] = []  # every token handed out: none may reach a log
@@ -198,9 +206,48 @@ class FakeMicrosoft:
                 status, body, headers = self.graph_answer
                 return httpx2.Response(status, json=body, headers=headers)
             return httpx2.Response(200, json={"id": "me", "displayName": "Sam Example"})
+        if self.throttle and path.startswith(("/v1.0/me/mailFolders/", "/v1.0/me/messages/")):
+            self.throttle -= 1
+            return httpx2.Response(429, json={"error": {"code": "TooManyRequests"}}, headers={"retry-after": "2"})
+        if path.startswith("/v1.0/me/mailFolders/") and path.endswith("/messages"):
+            return self._listing(request)
         if path.startswith("/v1.0/me/messages/") and path.endswith("/$value"):
+            wanted = path.removeprefix("/v1.0/me/messages/").removesuffix("/$value")
+            for kept in self.mailbox.values():
+                for message_id, _, raw in kept:
+                    if message_id == wanted:
+                        return httpx2.Response(200, content=raw, headers={"content-type": "message/rfc822"})
+            if self.mailbox:
+                return httpx2.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
             return httpx2.Response(200, content=self.big, headers={"content-type": "message/rfc822"})
         return httpx2.Response(404, json={"error": {"code": "ResourceNotFound"}})
+
+
+    def _listing(self, request: httpx2.Request) -> httpx2.Response:
+        """A folder's messages received in the window ``$filter`` names, ``page_size`` at a time, newest first."""
+        folder = request.url.path.split("/")[4]
+        params = dict(request.url.params)
+        found = re.findall(r"receivedDateTime (ge|lt) (\S+)", params.get("$filter", ""))
+        since = before = None
+        for op, value in found:
+            at = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            since, before = (at, before) if op == "ge" else (since, at)
+        items = [
+            (i, at) for i, at, _ in self.mailbox.get(folder, [])
+            if (since is None or at >= since) and (before is None or at < before)
+        ]
+        items.sort(key=lambda item: item[1], reverse=True)
+        skip = int(params.get("$skip", "0"))
+        page = items[skip : skip + self.page_size]
+        body: dict = {"value": [{"id": i, "receivedDateTime": at.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")} for i, at in page]}
+        if skip + self.page_size < len(items):
+            raw = request.url.raw_path.decode().split("?", 1)
+            query = "&".join(part for part in raw[1].split("&") if not part.startswith("$skip=")) if len(raw) > 1 else ""
+            body["@odata.nextLink"] = f"https://{self.next_host}{raw[0]}?{query}&$skip={skip + self.page_size}"
+        return httpx2.Response(200, json=body)
+
+    def put(self, folder: str, message_id: str, received: dt.datetime, raw: bytes) -> None:
+        self.mailbox.setdefault(folder, []).append((message_id, received, raw))
 
 
 class FakeConnection:

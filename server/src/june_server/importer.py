@@ -68,7 +68,7 @@ def take_out_secrets(text: str) -> str:
     The redactor reads text folded to look-alikes (full-width letters, invisible marks) so a disguised secret is
     found, and hands that folded text back. Text with no secret in it is returned as it was written: names are
     keys of the wiki ("Ａｎｎｅ" and "Anne" are two pages), and a sync must find the page it made."""
-    from .inbox.redact import redact_all
+    from .redact_text import redact_all
 
     masked = redact_all(text)
     return text if masked == _folded(text) else masked
