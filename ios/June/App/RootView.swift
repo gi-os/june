@@ -59,10 +59,16 @@ struct RootView: View {
         return nil
     }
 
+    /// The sheet on screen, as far as it has appeared. A sheet that closes itself (`dismiss()` after it cleared its own
+    /// flag, as Setup does) asks to close after the next sheet has already taken its place in `activeSheet`; this keeps
+    /// that request from closing the new one.
+    @State private var shown: RootSheet?
+
     private func dismissSheet(wide: Bool) {
         // A notification tapped over a wiki page or draft waits until the person closes that sheet (not when something else
         // clears it, such as a draft's Send).
-        let current = activeSheet(wide: wide)
+        let current = shown ?? activeSheet(wide: wide)
+        shown = nil
         let closing: PendingWait? = switch current {
         case .draft: .draft
         case .wiki: .wiki
@@ -120,6 +126,7 @@ struct RootView: View {
                 .sheet(item: Binding(get: { activeSheet(wide: wide) },
                                      set: { if $0 == nil { dismissSheet(wide: wide) } })) { sheet in
                     sheetContent(sheet).consentSheet(wide: sheetsWide).sized(sheetsWide)
+                        .onAppear { shown = sheet }
                 }
                 // Only while no other sheet is up; every sheet above carries its own, so a cloud question
                 // is always reachable.
