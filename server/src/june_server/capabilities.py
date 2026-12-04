@@ -32,7 +32,7 @@ GROUPS = (
     ("memory", {"search_memory", "remember"}),
     ("home server", {"run_command", "read_file", "write_file", "list_files"}),
     ("skills", {"read_skill", "save_skill"}),
-    ("mail, Messages, calendar, drafts, reminders and the schedule", AGENT_TOOL_NAMES),
+    ("mail, Messages, calendar, their day, what June did, drafts, reminders and the schedule", AGENT_TOOL_NAMES),
     ("browser (the public web only, never the home network)", BROWSER_TOOL_NAMES),
 )
 _FROM_SERVER = re.compile(r"^From the (\S+) tool server\.")

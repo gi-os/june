@@ -44,7 +44,7 @@ from typing import Any
 log = logging.getLogger("june.taint")
 
 # Taint that a tool's answer set in this very turn, against taint the turn started with (what is in its prompt).
-READ_NOW = frozenset({"page", "tool", "command", "read", "mail", "messages", "calendar", "file", "lookup", "skill_opened", "research"})
+READ_NOW = frozenset({"page", "tool", "command", "read", "mail", "messages", "calendar", "file", "lookup", "skill_opened", "research", "activity"})
 STANDING = frozenset({"earlier", "memory", "skill", "checkin", "schedule"})
 CHECKIN_PREFIX = "msg_checkin_"
 OWN_ORIGIN = "yours"
