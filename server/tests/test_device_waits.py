@@ -201,7 +201,7 @@ def test_the_details_say_what_the_server_knows_about_a_tool_and_a_read_device(se
     ("scheme", "host", "words"),
     [
         ("http", "127.0.0.1", "this machine"), ("https", "127.0.0.1", "https"), ("https", None, "this machine"),
-        ("http", "198.51.100.20", "home Wi-Fi"), ("https", "203.0.113.9", "https"),
+        ("http", "203.0.113.7", "home Wi-Fi"), ("https", "203.0.113.7", "https"),
         ("http", str(ipaddress.ip_address(0x01010101)), "the internet"),  # a global address, made here rather than written out
     ],
 )
