@@ -159,6 +159,18 @@ def test_with_two_totals_the_model_may_name_the_one_the_page_shows(browsing, mon
     assert proposal is not None and proposal.cost.amount == "42.50"
     result, _, _, nobody = tool(client, june, "browser_click", ref=ref, amount="7.00", currency="USD")  # but not one it made up
     assert nobody is None and "not 7.00 USD" in result
+    result, _, _, smaller = tool(client, june, "browser_click", ref=ref, amount="0.00", currency="USD")  # nor the smaller: the larger may be charged
+    assert smaller is None and result == "The page's total is 42.50 USD or 0.00 USD, not 0.00 USD, so June didn't click. Read the page again."
+
+
+def test_a_page_whose_total_is_written_a_way_that_cannot_be_read_is_handed_over(browsing, monkeypatch):
+    client, june, fake = browsing
+    fake.card_field = True
+    ref = add(monkeypatch, "Place order")
+    fake.total, fake.note = None, "Total $12.5"  # half of this would be 12: a figure on a card must be the whole of it
+    tool(client, june, "browser_open", url="https://shop.example/page")
+    result, _, _, proposal = tool(client, june, "browser_click", ref=ref)
+    assert proposal is None and "shows no total" in result and june.browser.state == "needs_you" and fake.clicked == []
 
 
 # --- a form send is the same --------------------------------------------------------------------------------------
@@ -228,6 +240,15 @@ def test_the_total_is_read_from_the_page_the_way_the_approval_checks_it():
     assert page_totals("Subtotal $40.00 Shipping $2.50") == [] and page_totals("Total items: 3") == []
     assert set(page_totals("Total $42.50 and then Total due today $0.00")) == {("42.50", "USD"), ("0.00", "USD")}
     assert page_totals("Total $42.50", home="CAD") == [("42.50", "CAD")]  # the owner's own dollars, when the sign says dollars
+
+
+def test_a_number_that_cannot_be_read_whole_is_not_read_at_all_but_still_looks_like_money():
+    for text in ("Total $12.5", "Total $1'299.00", "Total 1 299 USD", "Total CA$25.00", "Total $1,299.5", "Total $1e3"):
+        assert page_totals(text) == [], text  # half of a figure on a card is worse than none
+        assert money_beside_total(text), text  # and the click is still a spending step, which is then handed over
+    assert page_totals("Total $42.50 for 2 items") == [("42.50", "USD")]
+    assert page_totals("Total $1,299.00.") == [("1299.00", "USD")]
+    assert page_totals("Total due: 12USD") == [("12", "USD")]
 
 
 def test_an_amount_beside_total_due_or_charge_looks_like_a_checkout():

@@ -902,9 +902,30 @@ def _plain(number: str) -> str | None:
     return None
 
 
-def _money_in(text: str):
-    """Each amount of money in the text, with its place: one with a currency symbol or code, or with cents."""
+_RUNS_ON = re.compile(r"[.,]\d|[A-Za-z]|[   '’]\d{3}(?!\d)")
+_RUNS_BEFORE = re.compile(r"\d[   '’.,]$")
+_FOREIGN_DOLLAR = re.compile(r"[A-Za-z][$€£¥₹₩]\s?$")
+
+
+def _exact(text: str, found: re.Match) -> bool:
+    """Whether the number in ``found`` is read whole: it does not run on into more of itself (12.5, 1'299.00, 1 299) and is
+    not written a way the reader does not know (CA$25). Such a number is not read at all, because a wrong total on a card is
+    worse than none: June hands the page over instead."""
+    start, end = found.span("number")
+    if _RUNS_BEFORE.search(text[max(0, start - 2) : start]) or _FOREIGN_DOLLAR.search(text[max(0, found.start() - 4) : found.start()]):
+        return False
+    after = _RUNS_ON.match(text, end)
+    if after is None:
+        return True
+    return after.group()[0].isalpha() and bool(found.group("post"))  # letters right after the number are its currency code
+
+
+def _money_in(text: str, exact: bool = False):
+    """Each amount of money in the text, with its place: one with a currency symbol or code, or with cents. With ``exact`` only
+    the ones read whole (``_exact``): that is for taking a figure from the page, not for noticing that the page talks money."""
     for found in _AMOUNT.finditer(text):
+        if exact and not _exact(text, found):
+            continue
         amount = _plain(found.group("number"))
         marked = found.group("symbol") or found.group("psym") or found.group("pre") or found.group("post")
         if amount is not None and (marked or "." in amount):  # a bare whole number is a count, not money
@@ -924,7 +945,7 @@ def page_totals(text: str, home: str = "USD") -> list[tuple[str, str]]:
     The same reading ``shows_total`` makes of an amount it is given: after a word like Total, Amount due or Pay, never
     after Subtotal. A dollar sign is the owner's own dollars (``home``) if it can be, else USD."""
     found: list[tuple[str, str]] = []
-    for match, amount in _money_in(text):
+    for match, amount in _money_in(text, exact=True):
         symbol, code = match.group("symbol") or match.group("psym"), match.group("pre") or match.group("post")
         currency = code or (None if not symbol else next(iter(_SYMBOLS[symbol])) if len(_SYMBOLS[symbol]) == 1 else home if home in _SYMBOLS[symbol] else "USD")
         currency = currency or home

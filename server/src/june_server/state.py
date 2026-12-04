@@ -2463,8 +2463,10 @@ class State:
         given = amount if re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) else ""
         if given:  # the model's amount is only compared with what the page shows
             total = next((t for t in totals if Decimal(t[0]) == Decimal(given) and (not currency or t[1] == currency)), None)
+            if total is not None and any(Decimal(other[0]) > Decimal(total[0]) for other in totals):
+                total = None  # the page shows a larger figure, and that is the one that may be approved
             if total is None and totals:
-                shown = " or ".join(f"{found} {unit}" for found, unit in totals[:3])
+                shown = " or ".join(f"{found} {unit}" for found, unit in sorted(totals, key=lambda t: Decimal(t[0]), reverse=True)[:3])
                 return None, False, f"The page's total is {shown}, not {given}{' ' + currency if currency else ''}, so June didn't click. Read the page again."
         else:
             total = totals[0] if len(set(totals)) == 1 else None
