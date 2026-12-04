@@ -320,7 +320,8 @@ _PASSWORD = re.compile(
 # "password hunter2": the word and one token, nothing joining them. A word that is only ordinary talk about passwords ("password
 # manager", "password from the app") is left alone; anything else after the word is masked, and so is any token with a digit or a
 # symbol in it: a question can't be told apart by shape alone, and this would rather mask too much than too little.
-_PASSWORD_BARE = re.compile(rf"(?i)\b(?:password|passwd|pwd|passphrase)s?\b[ \t]+([^\s\"'`<>]{{3,}})")
+_A_MASK = re.compile(r"\[[a-z -]{3,30} removed\]")  # a mask already there: its own word "password" is not a password
+_PASSWORD_BARE = re.compile(rf"(?i)(?<!\[)\b(?:password|passwd|pwd|passphrase)s?\b[ \t]+([^\s\"'`<>]{{3,}})")
 _ABOUT_PASSWORDS = frozenset(
     """
     a about above across after again against all also always am an and any are as at back based be because been before being both box but by
@@ -346,7 +347,7 @@ _NAMED_VALUE = re.compile(r"[\"']?[ \t]*[:=][ \t]*[\"']?([^\s\"'<>,;)\]}]{8,})")
 _NOT_SECRET_VALUE = re.compile(r"(?i)^(?:true|false|none|null|nil|undefined|required|optional|hidden|empty|redacted|string|\$\{?\w+\}?|\$\(.*|<.*>|\*+|•+|x{3,}|\.{3,}|os\.environ.*|env\(.*|getenv.*)$")
 _BACKUP_CUE = re.compile(r"(?i)\b(?:backup|recovery) codes?\b")
 _BACKUP_CODE = re.compile(r"(?=[A-Za-z0-9-]*\d)[A-Za-z0-9]{4,10}(?:-[A-Za-z0-9]{3,10})?")
-_SEED_CUE = re.compile(r"(?i)\b(?:seed|recovery|secret recovery|mnemonic)(?: phrase| words)\b\s*[:\-—]?\s*")
+_SEED_CUE = re.compile(r"(?i)\b(?:seed|recovery|secret recovery|mnemonic)(?: phrase| words)\b\s*(?:(?:is|are|=)\b\s*)?[:\-—]?\s*")
 _SEED_WORDS = re.compile(r"(?:[a-z]{3,8}[ \t]+){11,23}[a-z]{3,8}\b")
 
 
@@ -381,7 +382,7 @@ def _secret_spans(text: str) -> list[_Span]:
     spans += [_Span(*found.span(1), "credentials") for found in _URL_CREDENTIALS.finditer(text)]
     for found in _PASSWORD.finditer(text):
         group = next(index for index in range(1, 5) if found.group(index) is not None)
-        if not _NOT_SECRET_VALUE.match(found.group(group)):
+        if not _NOT_SECRET_VALUE.match(found.group(group)) and not _A_MASK.match(text, found.start(group)):
             spans.append(_trimmed(text, found.span(group), "password"))
     for found in _PASSWORD_BARE.finditer(text):
         token = found.group(1).rstrip(".,!?;:)")

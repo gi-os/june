@@ -57,6 +57,7 @@ LINK = "[sign-in link removed]"
 PASSWORD = "[password removed]"
 WITHHELD = "[message withheld: too long to check]"
 
+_OWN_MARKERS = ("[sign-in code removed]", "[sign-in link removed]", "[password removed]")
 _MARKERS = re.compile("(" + "|".join(re.escape(marker) for marker in (CODE, LINK, PASSWORD)) + ")")
 
 INLINE = 1500  # characters: a text this short is masked right here, its worst case is small whatever the patterns do
@@ -71,9 +72,9 @@ _BIG_FALLBACK = 20_000  # without a helper process, a text longer than this is w
 
 # What a password is called.
 PASSWORDS = (
-    r"passwords?|passphrases?|passwd|pwd|pw",  # English
-    r"[\wäöüß]*(?:passwort|kennwort)(?:e|er|s)?",  # German, and its compounds (Einmalpasswort)
-    r"mots? de passe",  # French
+    r"passwords?|passphrases?|passwd|pwd|pw|credentials?|login details|login information|log-in details|sign-in details",  # English
+    r"[\wäöüß]*(?:passwort|kennwort)(?:e|er|s)?|zugangsdaten|anmeldedaten",  # German, and its compounds (Einmalpasswort)
+    r"mots? de passe|identifiants?",  # French
     r"contrase[ñn]as?|clave de acceso",  # Spanish
     r"senhas?",  # Portuguese
     r"parola d'ordine",  # Italian (it also says "password")
@@ -81,7 +82,7 @@ PASSWORDS = (
     r"hasł[oa]",  # Polish
     r"пароль|пароли|пароля|парол[ьяю]",  # Russian
     r"lösenord(?:et)?",  # Swedish
-    r"şifre(?:si)?|parola",  # Turkish
+    r"şifre\w{0,8}|parola\w{0,6}",  # Turkish (it adds the owner: Şifreniz)
     r"كلمة (?:المرور|السر)|كلمة مرور",  # Arabic
 )
 PASSWORDS_NO_SPACES = ("密码", "密碼", "口令", "パスワード", "비밀번호", "암호")  # Chinese, Japanese, Korean
@@ -99,7 +100,7 @@ QUALIFIERS = (
     r"временный|начальный|новый|одноразовый",
     r"tillfälligt|nytt|engångs",
     r"geçici|yeni",
-    r"مؤقتة|مؤقت|جديدة",
+    r"المؤقتة|المؤقت|الجديدة|مؤقتة|مؤقت|جديدة|الخاصة بك|الخاص بك",
 )
 
 # What a one-time code is called, when digits follow it ("verification code is 482913", "Ihr Bestätigungscode lautet 482913").
@@ -107,7 +108,8 @@ CODES = (
     r"code|passcode|pin|otp|verification|one[- ]time|2fa|mfa",  # English (a postal code, an error code... are not, see _OTHER_CODES)
     r"(?:bestätigungs|bestaetigungs|verifizierungs|verifikations|sicherheits|einmal|zugangs|anmelde|login|aktivierungs|freischalt"
     r"|authentifizierungs|wiederherstellungs|sicherungs|entsperr|registrierungs|sms-?)(?:code|kode)",  # German compounds
-    r"codice|c[oó]digo|codigo|kod|kode|код",  # Italian, Spanish, Portuguese, Polish, Turkish, Scandinavian, Russian
+    r"codice|c[oó]digo|codigo|kod\w{0,5}|kode|код",  # Italian, Spanish, Portuguese, Polish, Turkish, Scandinavian, Russian
+    r"(?:verifierings|engångs|säkerhets|bekräftelse|inloggnings)kod\w{0,3}",  # Swedish
     r"(?:verificatie|bevestigings|beveiligings|eenmalige)code",  # Dutch
     r"رمز(?: التحقق| الأمان| التأكيد)?",  # Arabic
 )
@@ -159,6 +161,10 @@ _MORE_DIGITS = re.compile(r"(?<![\w-])" + _NOT_A_DATE + _DIGITS)
 _WORDS = "|".join(PASSWORDS)
 _SPACED = r"(?<!\w)(?:" + _WORDS + r")(?!\w)"
 _PASSWORD_WORD = r"(?:" + _SPACED + "|" + "|".join(PASSWORDS_NO_SPACES) + r")"
+_PREPS = r"for|to|of|on|at|with|von|für|fur|zu|zum|zur|pour|de|du|para|per|di|voor|van|dla|do|för|для|от"
+_PHRASE = (  # "password for the portal is", "Passwort für Ihr Konto lautet", "the password you asked for:"
+    r"(?:[ \t]+(?:" + _PREPS + r")(?:[ \t]+[^\s:=]{1,25}){1,5}?|[ \t]+(?:you|i|we)[ \t]+(?:asked|requested|wanted|needed|need)[ \t]+for)?"
+)
 _QUALIFIER = r"(?:[ \t]+(?:" + "|".join(QUALIFIERS) + r")(?!\w)|[ \t]*\([^)\n]{1,24}\))?"  # "temporary", "(temporary)"
 _IS = r"(?:" + "|".join(JOINERS[:1]) + r")"
 # The joiners, each one a non-space token with the spaces after it, so no space can be matched two ways (the run of spaces
@@ -196,22 +202,38 @@ _GAP = (
     r")){0,40}?"
 )
 _CODE_AFTER = re.compile(
-    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)" + _GAP + r")(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")" + _SAME_SENTENCE
+    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)" + _GAP + r")[\[(<]?(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")" + _SAME_SENTENCE
 )
 # "482913 is your verification code", "G-482913 is your Google code"
 _CODE_BEFORE = re.compile(
     r"(?i)(?:\b[A-Z]-)?" + _NOT_A_DATE + r"\b" + _DIGITS + r"(?=[^\n]{0,30}\b(?:is|as)\b[^\n]{0,25}\b(?:code|passcode|pin|otp|verification)\b)"
 )
 
+# "Use 482913 to confirm your sign-in", "Enter 482913 manually", "Gebruik 482913 als bevestigingscode": a verb for giving a code, the
+# digits, and what they are given to.
+_USE_CODE = re.compile(
+    r"(?i)(?<!\w)(?:use|enter|type|input|submit|paste|gebruik|utilisez|usa|nutze|benutze)[ \t]+(?:the[ \t]+)?(?:[A-Z]-)?(" + _DIGITS + r")"
+    r"(?=[ \t]+(?:to[ \t]+(?:verify|confirm|sign|log|continue|activate|complete|unlock|authenticate|reset|proceed|finish|access|approve)"
+    r"|manually|below|here|in[ \t]+the|into|as[ \t]+(?:your[ \t]+|uw[ \t]+)?(?:\w+[ \t]+)?(?:code|bevestigingscode)|als[ \t]+\w+|pour|para|zum))"
+)
+# One digit to a line, a code split over table cells or list items: "Your code:" then 4, 8, 2... each by itself.
+_SPREAD = re.compile(
+    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)(?:\s*[:：=-])?\s*)((?:\d\s+){3,9}\d)(?!\d)"
+)
+# A link that carries a short code of its own: ?c=482913
+_CODE_PARAM = re.compile(r"(?i)[?&](?:c|cd|code|otp|pin|passcode|v|vc|vcode)=\d{4,10}(?![\w])")
+
 # --- passwords --------------------------------------------------------------------------------------------------------
 
 # The word, what joins it to the value, then the rest of the paragraph. "password-protected" and "Reset your password from the
 # settings" join nothing.
-_PASSWORD = re.compile(r"(?i)(" + _PASSWORD_WORD + _QUALIFIER + _JOIN + r")(" + _TO_PARAGRAPH_END + r")")
+_PASSWORD = re.compile(r"(?i)(" + _PASSWORD_WORD + _QUALIFIER + _PHRASE + _JOIN + r")(" + _TO_PARAGRAPH_END + r")")
+# "pass: x" (and only with a colon: "pass" alone is a boarding pass, a mountain pass...)
+_PASS_COLON = re.compile(r"(?i)((?<![\w-])pass[ \t]*[:=][ \t]*)(" + _TO_PARAGRAPH_END + r")")
 # The value on the next line: the word ends a line after something that joins it ("Your password:"), or stands alone on one.
-_LABEL_WORDS = r"(?:(?:your|the|new|temporary|temp|initial|one[- ]time|wi-?fi|account|login|ihr|ihre|votre|su|tu)\s+)*"
+_LABEL_WORDS = r"(?:(?:your|the|new|temporary|temp|initial|one[- ]time|wi-?fi|account|login|ihr|ihre|votre|su|tu)[ \t]+)*"
 _PASSWORD_NEXT = re.compile(
-    r"(?im)^(?P<head>(?:[^\r\n]*?" + _PASSWORD_WORD + _QUALIFIER + _JOIN + r"|[ \t>*•·-]*" + _LABEL_WORDS + _PASSWORD_WORD + _QUALIFIER + r"[ \t:：]*))$"
+    r"(?im)^(?P<head>(?:[^\r\n]*?" + _PASSWORD_WORD + _QUALIFIER + _PHRASE + _JOIN + r"|[ \t>*•·-]*" + _LABEL_WORDS + _PASSWORD_WORD + _QUALIFIER + r"[ \t:：]*))$"
     r"(?P<gap>(?:[ \t]*\r?\n)+)(?P<next>[ \t]*[^\s](?:[^\r\n]|\r?\n(?![ \t]*(?:\r?\n|$)))*)"
 )
 
@@ -250,7 +272,7 @@ def _link(match: re.Match) -> str:
     while url and url[-1] in ".,;:!?":
         url, trail = url[:-1], url[-1] + trail
     rest = url.split("://", 1)[1]
-    return (LINK if _LINK_WORDS.search(rest) or _OPAQUE.search(rest) else url) + trail
+    return (LINK if _LINK_WORDS.search(rest) or _OPAQUE.search(rest) or _CODE_PARAM.search(rest) else url) + trail
 
 
 def _code_words(match: re.Match) -> str:
@@ -267,20 +289,20 @@ def _after(match: re.Match) -> str:
 
 def _password(match: re.Match) -> str:
     rest = match.group(2).strip()
-    if not rest or rest.startswith("["):
+    if not rest or rest.startswith(_OWN_MARKERS):
         return match.group(0)  # nothing there, or already masked
     lead = match.group(2)[: len(match.group(2)) - len(match.group(2).lstrip("\r\n"))]  # a value that starts on the next line
     return match.group(1) + lead + PASSWORD
 
 
 def _password_next(match: re.Match) -> str:
-    return match.group(0) if match.group("next").lstrip().startswith("[") else match.group("head") + match.group("gap") + PASSWORD
+    return match.group(0) if match.group("next").lstrip().startswith(_OWN_MARKERS) else match.group("head") + match.group("gap") + PASSWORD
 
 
 def _password_before(match: re.Match) -> str:
     token = match.group(1)
     word = token.strip(".,;:!?()\"'").casefold()
-    if not word or token.endswith("]") or token.startswith("[") or word in _NOT_A_VALUE:
+    if not word or token in ("[password", "[sign-in", "removed]") or word in _NOT_A_VALUE:
         return match.group(0)
     return PASSWORD + match.group(2)
 
@@ -365,11 +387,14 @@ def _redact(text: str) -> str:
     text = _TOTP.sub(LINK, text)
     text = _URL.sub(_link, text)
     text = _PASSWORD.sub(_password, text)
+    text = _PASS_COLON.sub(_password, text)
     text = _PASSWORD_NEXT.sub(_password_next, text)
     text = _PASSWORD_BEFORE.sub(_password_before, text)
     text = _backup_codes(text)
     text = _CODE_WORDS.sub(_code_words, text)
     text = _CODE_AFTER.sub(_after, text)
+    text = _USE_CODE.sub(lambda m: m.group(0).replace(m.group(1), CODE, 1), text)
+    text = _SPREAD.sub(lambda m: m.group(1) + CODE, text)
     text = _CJK_AFTER.sub(lambda m: m.group(1) + m.group(2) + CODE, text)
     text = _CODE_BEFORE.sub(CODE, text)
     text = _CJK_BEFORE.sub(CODE, text)

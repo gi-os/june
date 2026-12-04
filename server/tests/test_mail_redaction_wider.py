@@ -67,6 +67,32 @@ MASKED = [
     ("tango-61-lemon is your new password", ["tango-61-lemon"]),
     ("Use Sunflower-42 as your password.", ["Sunflower-42"]),
     ("pw: hunter2x", ["hunter2x"]),
+    # words between the word and its value; credentials and the like; a pass with a colon
+    ("Your password for the portal is tango-61-lemon", ["tango-61-lemon"]),
+    ("Login: sam.example / pass: Sunflower-42", ["Sunflower-42"]),
+    ("Your credentials are sam.example / Sunflower-42", ["Sunflower-42"]),
+    ("Das Passwort für Ihr Konto lautet Sonnenblume42", ["Sonnenblume42"]),
+    ("The password to the Wi-Fi is Sunflower-42", ["Sunflower-42"]),
+    ("Here is the password you asked for: Sunflower-42", ["Sunflower-42"]),
+    ("Your login details: robin / Sunflower-42", ["Sunflower-42"]),
+    ("Password for the portal: Sunflower-42", ["Sunflower-42"]),
+    ("Şifreniz: Sunflower42", ["Sunflower42"]),
+    ("كلمة المرور المؤقتة: Sunflower42", ["Sunflower42"]),
+    ("Doğrulama kodunuz: 482913", ["482913"]),
+    ("Din verifieringskod är 482913", ["482913"]),
+    ("Engångskod: 482913", ["482913"]),
+    # a code given with a verb, and a link that carries one
+    ("Enter 482913 to verify your account.", ["482913"]),
+    ("Use 482913 to confirm your sign-in.", ["482913"]),
+    ("Click https://example.test/v?c=482913 or enter 482913 manually", ["482913"]),
+    ("Gebruik 482913 als bevestigingscode", ["482913"]),
+    # a recovery phrase with a label word
+    ("Your recovery phrase is: apple river stone cloud mango table violin water pepper ocean bridge candle", ["river stone", "pepper ocean"]),
+    # a value in brackets is a value
+    ("Your password is: [Sunflower-42]", ["Sunflower-42"]),
+    ("Your password:\n[Sunflower-42]", ["Sunflower-42"]),
+    ("[Sunflower-42] is your new password", ["Sunflower-42"]),
+    ("Code: [482913]", ["482913"]),
     # a value that wraps over two lines is one value
     ("Your password is correct horse battery\nstaple orchard sunrise\n\nSee you soon", ["staple", "sunrise", "horse"]),
     ("Password:\ncorrect horse battery\nstaple orchard sunrise\n\nSee you soon", ["staple", "sunrise", "horse"]),
@@ -119,6 +145,9 @@ LEFT_ALONE = [
     "Dinner on 2026-12-05 at 19:30 with Robin",
     "Postal code: 94107 and ZIP code 94107",
     "Recovery of the old files starts Monday. The key point is that nothing is lost.",
+    "How to change your password to something stronger",
+    "The password manager is great",
+    "A boarding pass is attached, and you may pass the test.",
     "That is your password manager's job.",
     "It is the password policy that changed.",
 ]
@@ -261,7 +290,10 @@ TRIGGERS = [
     "验证码", "验证码是", "582913 是", "Ihr Bestätigungscode lautet", "인증번호는", "https://example.test/reset?token=", "key=", "password hunter2 ",
     "password ", "set to ", "has been set to ", "Recovery codes\n\n", "Backup codes\n\nA1B2-C3D4\n\n", "tango-61 is your",
 ]
-FILLERS = [" ", "\t", ".", "a", "1 ", "-", "\n", " \n", "\n ", "\r\n", "\u00a0", "\n\n", "A1B2-C3D4\n\n"]
+FILLERS = [
+    " ", "\t", ".", "a", "1 ", "-", "\n", " \n", "\n ", "\r\n", "\u00a0", "\n\n", "A1B2-C3D4\n\n",
+    "su\n", "the\n", "new\n", "your\n", "password\n", "Password:\n", "code\n", "4\n\n",  # lines that are only one of the words a rule knows
+]
 
 
 def grows_with_the_square(mask, trigger: str, filler: str) -> bool:
@@ -371,3 +403,22 @@ def test_the_server_keeps_running_while_a_long_text_is_checked():
     masked, longest = asyncio.run(go())
     assert masked == rt.WITHHELD or "hunter2" not in masked
     assert longest < 0.4, longest  # the loop was never held up for long: the checking was elsewhere
+
+
+def test_the_cells_of_a_table_are_not_one_word_and_a_code_split_over_cells_is_masked():
+    from june_server.inbox.mailparse import html_text
+
+    table = "<table><tr><td>Password</td><td>tango-61-lemon</td></tr><tr><td>Code</td><td>482913</td></tr></table><p>Thanks</p>"
+    text = html_text(table)
+    assert "Password tango-61-lemon" in text.replace("\n", " ") or "Password" in text.split("\n")[1]
+    masked = redact(text)
+    assert "tango-61-lemon" not in masked and "482913" not in masked
+    digits = redact("Your code:\n\n4\n\n8\n\n2\n\n9\n\n1\n\n3\n\nThanks")
+    assert not any(c.isdigit() for c in digits) and "Thanks" in digits
+
+
+def test_a_mask_is_not_read_as_a_password_by_the_next_redactor():
+    from june_server.redact import fence
+
+    said = f"Password is: {PASSWORD}"
+    assert PASSWORD in fence(said, "memory") and "[password [password" not in fence(said, "memory")
