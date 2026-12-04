@@ -108,6 +108,26 @@ def test_three_dots_or_an_abbreviation_do_not_end_a_sentence(june, said, fact):
 
 
 @pytest.mark.parametrize(
+    "said, fact",
+    [
+        ("it is not true that\nSam is my lawyer", "Sam is my lawyer"),  # text wrapped at a fixed width, as pasted from a mail
+        ("I do not want you to\nshare my address with Sam", "share my address with Sam"),
+    ],
+)
+def test_a_line_wrapped_mid_sentence_does_not_end_it(june, said, fact):
+    assert not in_owners_sentences(fact, said)
+    home(june)
+    approve(june, told(june, fact, said=said))
+    assert kept(june).origin == "outside"
+
+
+def test_a_colon_and_a_new_line_still_end_a_sentence(june):
+    home(june)
+    approve(june, told(june, "Sam is my lawyer", said="Remember this:\nSam is my lawyer"))
+    assert (kept(june).text, kept(june).origin) == ("Sam is my lawyer", "yours")
+
+
+@pytest.mark.parametrize(
     "fact",
     [
         "Spare key: under the blue pot",  # reworded
@@ -171,7 +191,7 @@ def test_a_fact_kept_as_outside_before_stays_as_it_is(june):
 
 
 def test_whole_sentences_only_for_a_fact_and_a_run_for_a_name():
-    said = "Note this for me. The spare key is under the blue flowerpot\nNever share my address with Sam."
+    said = "Note this for me. The spare key is under the blue flowerpot.\nNever share my address with Sam."
     for theirs in ("the spare key is under the blue flowerpot", "The spare key is under the blue flowerpot.", "Never share my address with Sam.",
                    "Note this for me. The spare key is under the blue flowerpot"):
         assert in_owners_sentences(theirs, said), theirs
@@ -180,6 +200,13 @@ def test_whole_sentences_only_for_a_fact_and_a_run_for_a_name():
     # A full stop before a word in lower case doesn't end a sentence: less counts as theirs, the safe way round.
     assert not in_owners_sentences("the spare key is under the blue flowerpot", "Note this for me. the spare key is under the blue flowerpot")
     assert in_owners_words("Sam", said) and in_owners_words("Flowerpot", said) and not in_owners_words("Home", said)
+    # A single line break ends a sentence only after its marks or a colon; a blank line always does.
+    wrapped = "I do not want you to\nshare my address with Sam"
+    assert not in_owners_sentences("share my address with Sam", wrapped)
+    assert in_owners_sentences("I do not want you to share my address with Sam", wrapped)  # one sentence, as it was wrapped
+    assert in_owners_sentences("Sam is my lawyer", "Remember this:\nSam is my lawyer")
+    assert in_owners_sentences("Sam is my lawyer", "Notes for June\n\nSam is my lawyer")
+    assert not in_owners_sentences("never mind", "Give Sam the code...\nnever mind")  # three dots end no line either
 
 
 def test_in_a_desk_task_their_sentence_approved_with_their_phone_is_theirs_and_a_later_task_does_not_ask(real_with_model, fake_model):

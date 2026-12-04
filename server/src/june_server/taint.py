@@ -395,20 +395,26 @@ def _a_run_of(text: str, said: str, typed: list[str]) -> bool:
 
 
 # Where a sentence of theirs may end: a line break, or marks with space after them (``_sentences`` decides which).
+# Text pasted from a mail or a note is often wrapped at a fixed width, so a single line break may fall mid-sentence.
 _MAYBE_AN_END = re.compile(r"[ \t]*\n\s*|([.!?\u2026]+)[ \t]+")
 MOST_SENTENCES = 200  # a message longer than this in sentences is looked at only this far
 
 
 def _sentences(words: str) -> list[str]:
-    """Their message cut into sentences: at a line break, after a question or exclamation mark with space after it, and
-    after a full stop with space after it when the next word starts with a capital letter or a digit. Three dots or "…"
-    never end a sentence ("Give Sam the code... never"), and neither does a full stop before a word in lower case ("I
-    never said e.g. share it"): in doubt it is one sentence, so less counts as theirs."""
+    """Their message cut into sentences: at a blank line, after a question or exclamation mark with space after it, and
+    after a full stop with space after it when the next word starts with a capital letter or a digit. A single line
+    break ends a sentence only after one of those marks or a colon ("Remember this:" and a new line); anywhere else it
+    is a space, since wrapped text breaks lines mid-sentence ("I do not want you to" / "share my address with Sam").
+    Three dots or "…" never end a sentence ("Give Sam the code... never"), and neither does a full stop before a word
+    in lower case ("I never said e.g. share it"): in doubt it is one sentence, so less counts as theirs."""
     text = (words or "").strip()
     parts, start = [], 0
     for found in _MAYBE_AN_END.finditer(text):
         marks = found.group(1)
         if marks is None:
+            following = text[found.end() : found.end() + 1]
+            if found.group().count("\n") < 2 and not _ends_a_line(text[: found.start()], following):
+                continue  # a line wrapped mid-sentence: the break is a space
             cut = found.start()
         else:
             following = text[found.end() : found.end() + 1]
@@ -423,6 +429,17 @@ def _sentences(words: str) -> list[str]:
     return [part.strip() for part in parts if part.strip()][:MOST_SENTENCES]
 
 
+def _ends_a_line(before: str, following: str) -> bool:
+    """Whether a single line break after ``before`` ends a sentence: after "!", "?" or a colon, and after a full stop by
+    the same rule as within a line (a capital letter or a digit next, never three dots or "…")."""
+    before = before.rstrip()
+    if before.endswith((":", "!", "?")):
+        return True
+    if before.endswith("..") or before.endswith("\u2026") or not before.endswith("."):
+        return False
+    return following.isupper() or following.isdigit()
+
+
 def _as_noted(text: str) -> str:
     """Words as a note-taker writes them down: one space between words, the first letter in lower case and no full stop
     at the end, so a sentence and its note compare equal."""
@@ -434,7 +451,7 @@ def _as_noted(text: str) -> str:
 
 def in_owners_sentences(fact: str, words: str) -> bool:
     """Whether a fact is one or more whole sentences of what the owner wrote, in order and as they wrote them: it starts
-    at the start of their message or after a sentence end (or a line break), and stops at a sentence end or the end of
+    at the start of their message or after a sentence end (a blank line, or a line break after one), and stops at a sentence end or the end of
     their message (``_sentences`` says where those are). Only the spaces between words, a capital first letter and a
     full stop at the end may differ.
 
