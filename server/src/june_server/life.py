@@ -249,7 +249,7 @@ class Life:
 
     def _meetings_kept_card(self) -> list[Card]:
         """Once, on a server set up before meetings joined never_send: they stay home now. It stays until it is answered,
-        and no answer keeps them home. The way out asks with Face ID (``State.ask_to_send_meetings``)."""
+        and no answer keeps them home. The way out asks for the owner's key (``PrivacyService.ask_to_send``)."""
         if not self.state.privacy.meetings_card_open():
             return []
         return [self._card(

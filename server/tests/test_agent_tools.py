@@ -548,7 +548,7 @@ def test_claude_gets_no_work_meetings_and_never_a_meeting_s_notes(on_claude):
     said = use(on_claude, state, "calendar", on_cloud(state), **{"from": "2026-12-01"})
     assert "Lunch with Sam" not in said and "Budget review" not in said and SECRET not in said  # meetings stay home (#763)
     assert "(Work meetings are kept at home, so left out, and so are events at the same time.)" in said
-    state.privacy.let_out("meetings")  # taken out of never_send, with Face ID in the app: the work space's rule still holds
+    set_privacy(on_claude, {"never_send": [c for c in state.privacy.settings.never_send if c != "meetings"]})  # out, with the key: the work space's rule still holds
     said = use(on_claude, state, "calendar", on_cloud(state), **{"from": "2026-12-01"})
     assert "Lunch with Sam" in said and "Budget review" not in said and SECRET not in said
     home_said = use(on_claude, state, "calendar", {"withheld": frozenset()}, **{"from": "2026-12-01"})

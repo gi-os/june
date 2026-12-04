@@ -43,8 +43,12 @@ CLOUD_AGENT = "claude"
 # A category in the owner's words (a connector's or an app's id is named by the server: ``PrivacyStore.label_of``).
 CATEGORY_WORDS = {
     "mail": "Mail", "calendar": "Calendar", "contacts": "Contacts", "photos": "Photos", "health": "Health",
-    "location": "Location", "reminders": "Reminders", "messages": "Messages", "notes": "Notes", "money": "Money",
+    "location": "Location", "reminders": "Reminders", "messages": "Messages", "notes": "Notes",
+    "meetings": "Meeting notes and transcripts", "money": "Money",
 }
+# What taking a category out of never_send lets happen, where "no longer kept at home" would say less: the key signs
+# these words, so an approval to send meetings names their transcripts (issue 763).
+LET_OUT_WORDS = {"meetings": "may be sent to Claude"}
 
 log = logging.getLogger("june.privacy")
 
@@ -162,7 +166,8 @@ class PrivacyStore:
     def _keep_meetings_home(self) -> None:
         """Meetings in never_send on a server set up before they joined the list. It only keeps more at home, so it needs
         nobody's OK: in effect at once, then saved, and tried again if the disk won't take it (saving.py). A card on
-        Today says so, once, and offers the way out, which asks with Face ID. No answer keeps them home."""
+        Today says so, once, and offers the way out, which asks for the owner's key (``PrivacyService.ask_to_send``). No
+        answer keeps them home."""
         self.meetings_card = "due"
         new = self.settings.model_copy(deep=True)
         if "meetings" not in new.never_send:
@@ -341,15 +346,6 @@ class PrivacyStore:
                 self.saver.write(self._path, self._texts(self.settings)[0], takes=True)
             except NotSaved:
                 pass
-
-    def let_out(self, category: str) -> None:
-        """Take a category out of never_send. The caller has your OK for it (a ``policy.change`` approved with Face ID).
-        Raises ``NotSaved`` when it can't be saved, and then nothing changes."""
-        with self._lock:
-            if category in self.settings.never_send:
-                new = self.settings.model_copy(deep=True)
-                new.never_send = [c for c in new.never_send if c != category]
-                self._commit(new)
 
     def keep_home(self, category: str) -> None:
         """Put a category in never_send now. It only keeps more at home, so it needs nobody's OK (taking it out does)."""

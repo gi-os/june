@@ -61,8 +61,6 @@ from .models import (
     PaymentCard,
     PaymentReceipt,
     ProposalDetail,
-    Privacy,
-    PrivacyPatch,
     Agent,
     Task,
     dump,
@@ -162,7 +160,7 @@ from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .taint import LinkFilter, Outside, in_owners_sentences, in_owners_words, pages_outside, said_by_owner
-from .saving import NotSaved, Saver
+from .saving import Saver
 from .threads import MAIN, Chat
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -278,8 +276,6 @@ class Halted(Exception):
     """A Desk task is stopped from outside its own loop: a click placed an order that nothing had held as a purchase."""
 
 log = logging.getLogger("june.state")
-# What the phone signs to let meetings out of never_send (issue 763): it names transcripts, so the approval is for that.
-MEETINGS_TO_CLAUDE = "Meeting notes and transcripts may be sent to Claude."
 
 
 @contextlib.asynccontextmanager
@@ -1063,48 +1059,13 @@ class State:
             self.proposals.acknowledge(card.proposal_id)
             return card.model_copy(update={"actions": []})
         if action_id in (MEETINGS_KEEP, MEETINGS_LET_CLAUDE):
-            # Keep at home changes nothing: they are already in never_send. The other asks with Face ID first.
+            # Keep at home changes nothing: they are already in never_send. The other is a request for the owner's key,
+            # the one a change on the phone makes: what the key signs names transcripts.
             self.privacy.meetings_card_answered()
             if action_id == MEETINGS_LET_CLAUDE:
-                self.ask_to_send_meetings()
+                self.privacy_service.ask_to_send("meetings")
             return card.model_copy(update={"actions": []})
         raise ApiError(422, "invalid_request", "That action isn't one the server does")
-
-    def ask_to_send_meetings(self) -> Proposal:
-        """The way out of keeping meetings home: a ``policy.change`` proposal, so Face ID. What the phone signs names
-        transcripts, so the approval is for exactly that. Once approved, meetings leave never_send; the audio still never
-        goes to a model, and a model at home still writes the notes wherever there is one (issue 763)."""
-        waiting = next((p for p in self.proposals.all("waiting") if p.id.startswith("prop_meetings_")), None)
-        if waiting is not None:
-            return waiting  # asked already: one card, not two
-        proposal = Proposal(
-            id=f"prop_meetings_{secrets.token_hex(6)}", kind="other", title="Let Claude read meeting notes and transcripts?",
-            summary=MEETINGS_TO_CLAUDE,
-            details=[
-                ProposalDetail(id="what", label="What", value="Meeting notes and transcripts", editable=False),
-                ProposalDetail(id="who", label="Sent to", value="Claude", editable=False),
-            ],
-            revision=1, can_undo=False, status="waiting",
-        )
-
-        async def run() -> tuple[bool, str]:
-            try:
-                self.privacy.let_out("meetings")
-            except NotSaved:
-                return False, "This couldn't be saved, so meetings still stay home."
-            return True, "Claude may read meeting notes and transcripts now."
-
-        self.proposals.add(proposal, outcome="Allowed", action=run, intent=intents.parts("policy.change", "meetings", MEETINGS_TO_CLAUDE + "\n"))
-        return proposal
-
-    def change_privacy(self, patch: PrivacyPatch) -> Privacy:
-        """``PATCH /settings/privacy``. Taking meetings out of never_send never applies here: it comes back as the
-        ``policy.change`` proposal that names transcripts, and the rest of the change applies as it always has."""
-        asked = patch.never_send is not None and "meetings" in self.privacy.settings.never_send and "meetings" not in patch.never_send
-        if asked:
-            patch = patch.model_copy(update={"never_send": [*patch.never_send, "meetings"]})
-        settings = self.privacy.patch(patch)
-        return settings.model_copy(update={"proposal": self.ask_to_send_meetings()}) if asked else settings
 
     # --- feedback ---
 
