@@ -25,6 +25,7 @@ from .checks import ANTHROPIC_VERSION, Tools, _kind_of, answer, chromium_install
 from .config import ConfigError, KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
 from .pair_page import PLAIN_HTTP_NOTE, plain_http_only
+from .saving import FIX, disk_problem
 from .probe import models_at
 from .sentinel import Sentinel
 from .tunnel import CONFIG_FILE, CONNECT_PATHS, is_public_tunnel, read_routes, restart_hint, running_tunnel
@@ -90,6 +91,15 @@ class Doctor:
         except OSError as problem:
             return fail("Data folder", f"{folder} cannot be written: {problem.strerror or problem}", "june setup")
         return ok("Data folder", f"{folder} can be written")
+
+    def disk(self) -> Line:
+        """Whether the disk has room to save what you change. June keeps a reserve there for the changes that make her safer
+        (saving.py): a full disk with no reserve left means a pause or a "never send" could be lost in a restart."""
+        found = disk_problem(self.view.data_dir)  # the words of the gate's `problem` and of the card on Today, in two halves
+        if found is None:
+            return ok("Disk", "there is room to save changes")
+        what, full = found
+        return fail("Disk", what, f"{FIX} Then restart June.") if full else warn("Disk", what, FIX)
 
     @staticmethod
     def loose(path: Path) -> int | None:
@@ -384,6 +394,7 @@ class Doctor:
     def lines(self) -> list[Line]:
         return [
             self.data_folder(),
+            self.disk(),
             self.brain(),
             *self.model_speed(),
             self.key_file(),
