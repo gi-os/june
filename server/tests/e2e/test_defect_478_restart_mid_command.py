@@ -3,6 +3,9 @@
 On restart the server marks a card that was waiting `expired` and one that was approved but not finished `failed`, with
 honest words, and only `GET /v1/proposals/{id}` shows them: no line from June in the chat the card came from, no card on
 Today, nothing in What June Did. The owner approved something, June restarted, and the owner never learns what happened.
+
+On main now June says in the chat that the command did not finish and the card stays on Today; What June Did still has no
+entry, so that test is still marked.
 """
 
 from __future__ import annotations
@@ -42,13 +45,11 @@ def test_what_the_server_wrote_on_the_cards_is_there_and_nothing_ran_again(resta
     assert "finished" not in (workspace(restarted.server) / "run1.txt").read_text()  # it was not run again
 
 
-@known_defect(478, "no line from June in the chat after a restart that cut a command short")
 def test_june_says_in_the_chat_that_a_command_did_not_finish(restarted):
     new = restarted.phone.messages()[restarted.before:]
     assert any(m["role"] == "june" and "restart" in m["text"].lower() for m in new), [m["text"] for m in new]
 
 
-@known_defect(478, "a failed card is not kept on Today")
 def test_the_card_that_did_not_finish_stays_on_today(restarted):
     cards = restarted.phone.get("/today").json()["cards"]
     assert any(c.get("proposal_id") == restarted.running["id"] or "restart" in (c["title"] + c.get("body", "")).lower() for c in cards), cards
