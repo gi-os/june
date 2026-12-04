@@ -42,8 +42,11 @@ class StateHooks(Hooks):
         # the owner approved on the install card), not something the items could hold.
         when = clock.now()
         things = [stream.evidence("app", f"{record.install_id}:{item.id}", item.title, " ".join(item.words()), when, outside=True) for item in note.items]
+        # Same words, same card: a note that says again what a card on Today says is that card, whatever key the app gave it. An
+        # app whose daily note has the date in its key ("water-fern-2026-12-05") would put a new card up each day.
+        same_words = f"{record.install_id}:{note.account}:{stream.normal(text)}"
         raised = self.state.stream.offer(
-            from_="app", id=card_id, title=record.name, body=text, check_text=text, evidence=things, priority=note.priority, subject=f"{record.install_id}:{note.account}:{note.key}", exact_subject=True, identity=note.id, update=True,
+            from_="app", id=card_id, title=record.name, body=text, check_text=text, evidence=things, priority=note.priority, subject=f"{record.install_id}:{note.account}:{note.key}", exact_subject=True, identity=same_words, update=True,
             kind_key=f"app:{record.install_id}", actions=actions, tag=record.name, pebble=pebble, checked=None if note.checked else False,
             trusted_priority=True, links_vetted=True, app={"id": record.install_id, "title": record.name, "pebble": pebble}, note_id=note.id,
             stale_at=dt.datetime.fromisoformat(note.expires_at),

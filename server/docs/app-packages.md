@@ -234,7 +234,7 @@ June checks every note:
   `…-12-04`) in its text is in those items; its act names one of the app's tools, and every value in the act is in
   the items (an id or a part of one, a title, a field), the tool's own list of values, or a money tool's fixed
   currency. A note that fails is kept with `checked: false`, without its act, and nothing acts on it.
-- **Repeats**: the same key in the last 7 days replaces the old note: the same card, and no new push.
+- **Repeats**: the same key in the last 7 days replaces the old note: the same card, and no new push. A note with a new key but the same words, from the same account, is not a new card while the card of the first is on Today.
 - **Expiry**: 7 days unless the app says less, at most 30. Notes are kept 30 days in the app's `notes.json`.
 
 A note is outside text: it reaches a prompt only fenced as from its app. `normal` and `high` notes make a Today card

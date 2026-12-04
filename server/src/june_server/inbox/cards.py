@@ -185,6 +185,8 @@ def _ahead(threads: list[Thread], now: dt.datetime) -> list[tuple[int, dt.dateti
         if thread.kind == "bulk":
             continue
         for item in thread.verdict.get("promises", []):
+            if item.get("done"):
+                continue  # kept: a later mail showed it was done
             by = item.get("by")
             if by:
                 day = _moment(by, tz)[0]

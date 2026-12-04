@@ -268,7 +268,7 @@ class AgentTools:
             for item in known.get(key, []):
                 if isinstance(item, dict) and item.get("what"):
                     when = clean(item.get("when") or item.get("by"), 20)
-                    notes.append(f"{verb}: {clean(item['what'], 120)}" + (f" ({when})" if when else ""))
+                    notes.append(f"{'Done' if item.get('done') else verb}: {clean(item['what'], 120)}" + (f" ({when})" if when else ""))
         return ["What June noted when she read it:", *[f"- {n}" for n in notes if n]] if any(notes) else []
 
     # --- the calendar ---

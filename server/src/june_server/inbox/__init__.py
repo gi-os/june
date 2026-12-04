@@ -853,6 +853,8 @@ class Inbox:
         for item in verdict.deliveries:
             facts.append(("Orders", "project", f"{item['what']} should arrive {item['when'][:10]}", day, source, thread.last_at))
         for item in verdict.promises:
+            if item.get("done"):
+                continue  # a promise that is kept is not noted as one to keep
             to = item.get("to") or ""
             page = to if to and to.casefold() != owner.casefold() and "@" not in to else owner
             by = f", by {item['by'][:10]}" if item.get("by") else ""
