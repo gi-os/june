@@ -4,7 +4,10 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 ## Unreleased
 
-Nothing yet.
+- **The server raises its own limit of open files.** macOS gives a background service 256, and at that limit the server answered with errors, could not write its log and turned new connections away. It now asks for up to 4096 when it starts, and says so at start if the limit stays low.
+- **The meetings sweep goes on after an error.** A full disk or a permission error no longer ends the loop that deletes the parts of an unfinished upload and the audio of a failed recording after its day. A meeting waiting for notes while June is paused no longer writes a line in her log every minute.
+- **The server's log is kept to a size.** In the background the log is moved aside at 5 MB (`june-server.log.1` to `.3` are kept), so it takes at most about 20 MB, and `june logs` goes on across the move. The Docker example asks Docker for three files of 10 MB.
+- **A reminder or a job starts within a second of its minute,** not up to 30 seconds after it.
 
 ## 0.7.0 (2026-12-03)
 
