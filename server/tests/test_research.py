@@ -56,6 +56,7 @@ class Web:
         return self
 
     async def read(self, url: str) -> Page:
+        await asyncio.sleep(0)  # a real read waits on a room: this is where a stop or a pause can reach the run
         self.asked.append(url)
         if url.startswith(SEARCH):
             links = [[title, "//duckduckgo.com/l/?uddg=" + quote(address, safe="")] for title, address in self.results]
@@ -733,8 +734,8 @@ def test_a_steer_note_to_a_running_run_is_read_before_its_next_round(tmp_path):
         if call_number == 1:
             state.tasks.get(max(state.tasks._runs)).steer("Please also look for noise levels.")
 
-    brain = Scripted(call("open_page", url=HEAT), "They work well in the cold [1].", on_call=steer)
-    run = research(state, brain, Web(PAGES), "how do heat pumps work in cold climates")
+    brain = Scripted(call("search", query="heat pumps"), call("open_page", url=HEAT), "They work well in the cold [1].", on_call=steer)
+    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "how do heat pumps work in cold climates")
     assert run.task.status == "done"
     second = brain.seen[1][0]
     assert {"role": "user", "content": "Please also look for noise levels."} in second  # the owner's words, read before the next round
@@ -746,11 +747,11 @@ def test_stopping_a_research_run_ends_it_failed_and_it_reads_nothing_more(tmp_pa
     state = make_state(tmp_path)
 
     def stop(call_number):
-        if call_number == 1:
-            state.stop_task(max(state.tasks._runs))
+        if call_number == 2:  # after the search, before the page is opened: the owner's request arrives from outside the run
+            asyncio.get_running_loop().call_soon(state.stop_task, max(state.tasks._runs))
 
-    brain = Scripted(call("open_page", url=HEAT), call("open_page", url=COLD), "They work [1].", on_call=stop)
-    web = Web(PAGES)
+    brain = Scripted(call("search", query="heat pumps"), call("open_page", url=HEAT), "They work [1].", on_call=stop)
+    web = Web(PAGES, results=[("Heat pumps", HEAT)])
     run = research(state, brain, web, "how do heat pumps work in cold climates")
     assert run.task.status == "failed" and steps(run)[-1] == "You stopped this."
-    assert len(web.asked) <= 1  # nothing was read after the stop
+    assert web.asked and all(address.startswith(SEARCH) for address in web.asked)  # the search was read, no page after the stop
