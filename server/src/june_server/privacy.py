@@ -139,33 +139,44 @@ class PrivacyStore:
     # --- keeping them ---
 
     def _load(self) -> None:
+        """The saved settings, each read by itself: an entry that can't be read never changes another one, and it falls to
+        the stricter value. A cloud rule falls to ``never``, a "don't ask again" is dropped, a never-send list keeps what it
+        holds and the careful defaults with it, nothing counts as added by an update, and meetings stay home with their
+        card (issue 763)."""
         try:
             saved = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return  # nothing kept yet, or unreadable: the careful defaults stay
-        if isinstance(saved, dict):
-            # Decided before any entry below can fail to read: a file saved before meetings joined the list gets them kept
-            # home (``_keep_meetings_home``), even when a consent or another entry in it can't be read (issue 763).
-            self._saved_before_meetings = "meetings_card" not in saved
-            if saved.get("meetings_card") in MEETINGS_CARD:
-                self.meetings_card = saved["meetings_card"]
-        try:
-            never = saved["never_send"]
-            if isinstance(never, list) and all(category in CATEGORIES or _is_connector(category) for category in never):
+            return  # nothing kept yet, or unreadable as a whole: the careful defaults stay
+        if not isinstance(saved, dict):
+            return  # not settings at all: the careful defaults stay
+        card = saved.get("meetings_card")
+        if isinstance(card, str) and card in MEETINGS_CARD:
+            self.meetings_card = card
+        else:
+            self._saved_before_meetings = True  # saved before meetings joined the list, or a card that can't be read
+        never = saved.get("never_send")
+        if isinstance(never, list):
+            readable = [category for category in never if category in CATEGORIES or _is_connector(category)]
+            if len(readable) == len(never):
                 # A connector that isn't in the config any more stays in the list: if it comes back, it is still kept home.
-                self.settings.never_send = self._ordered(never)
-            if saved.get("cloud") in ("never", "ask", "allowed"):
-                self._home_cloud = saved["cloud"]
-            remembered = [Remembered.model_validate(entry) for entry in saved.get("remembered", [])]
-            self._home_remembered = [entry.model_dump(mode="json") for entry in remembered]
-            if not self.on_claude:
-                self.settings.cloud = self._home_cloud
-                self.settings.remembered = remembered
-            added = saved.get("added_by_update", [])
-            if isinstance(added, list):
-                self.added_by_update = frozenset(c for c in added if c in self.settings.never_send)
-        except (OSError, ValueError, KeyError, TypeError):
-            return  # an entry that can't be read: the careful defaults stay for it and what follows it
+                self.settings.never_send = self._ordered(readable)
+            else:  # an entry that can't be read: what the list does hold, and the careful defaults with it
+                self.settings.never_send = list(dict.fromkeys([*self.settings.never_send, *readable]))
+        cloud = saved.get("cloud")
+        self._home_cloud = cloud if cloud in ("never", "ask", "allowed") else "never"
+        remembered = []
+        for entry in saved.get("remembered") if isinstance(saved.get("remembered"), list) else []:
+            try:
+                remembered.append(Remembered.model_validate(entry))
+            except ValueError:
+                continue  # it only ever let more through
+        self._home_remembered = [entry.model_dump(mode="json") for entry in remembered]
+        if not self.on_claude:
+            self.settings.cloud = self._home_cloud
+            self.settings.remembered = remembered
+        added = saved.get("added_by_update")
+        if isinstance(added, list):
+            self.added_by_update = frozenset(category for category in added if isinstance(category, str) and category in self.settings.never_send)
 
     def _keep_meetings_home(self) -> None:
         """Meetings in never_send on a server set up before they joined the list. It only keeps more at home, so it needs
@@ -263,16 +274,20 @@ class PrivacyStore:
         return [*(category for category in known if category in never), *(category for category in never if category not in known)]
 
     def add_work_space(self, sources: list[str]) -> None:
-        """A work meeting service keeps its own rules: no cloud and nothing kept, unless you change them."""
+        """A work meeting service keeps its own rules: no cloud and nothing kept, unless you change them. Each saved rule
+        is read by itself: one that can't be read is the default, and the other stays as saved."""
         if not sources:
             return
         rules = {"cloud": "never", "keep_action_items": False}
         try:
             saved = json.loads(self._spaces_file.read_text()).get("work", {}) if self._spaces_file else {}
-            Space(id="work", label="Work", sources=sources, **{**rules, **{k: saved[k] for k in rules if k in saved}})
-            rules.update({k: saved[k] for k in rules if k in saved})
-        except (OSError, ValueError, AttributeError, TypeError):
-            pass  # no file yet, or one June can't read: the defaults
+        except (OSError, ValueError, AttributeError):
+            saved = {}  # no file yet, or one June can't read: the defaults
+        if isinstance(saved, dict):
+            if saved.get("cloud") in ("never", "ask", "allowed"):
+                rules["cloud"] = saved["cloud"]
+            if isinstance(saved.get("keep_action_items"), bool):
+                rules["keep_action_items"] = saved["keep_action_items"]
         self.settings.spaces = [Space(id="work", label="Work", sources=sources, **rules)]
 
     def work(self) -> Space | None:
