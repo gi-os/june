@@ -537,6 +537,7 @@ class Drafts:
         # Whether sending mail is switched on (Autonomy ``send_mail``). Off, an email can't be sent at all (``409 switched_off``).
         self.mail_on: Callable[[], bool] = mail_on or (lambda: True)
         self._copies: dict[str, dict] = {}  # draft id -> where its copy in the owner's Drafts folder is (inbox/drafts_folder.py)
+        self._saving: dict[str, str] = {}  # draft id -> the card that asks to save it in the owner's Drafts folder (not kept: a card waits only until a restart)
         self.sends = sends  # False on a real server for now: nothing delivers mail or texts yet, so an approval says so
         self._items = {draft.id: draft for draft in drafts}
         self._originals = {draft.id: draft.text for draft in drafts}
@@ -595,9 +596,38 @@ class Drafts:
     def all(self) -> list[Draft]:
         return list(self._items.values())
 
+    def yours(self, draft_id: str) -> bool:
+        """You edited or opened this draft, or it is being sent (or was): it is yours now, not June's to put away."""
+        return draft_id in self._mine or draft_id in self._sending
+
     def _kept(self, draft_id: str) -> bool:
-        """A draft that must stay: you edited or opened it, or it is being sent (or was)."""
-        return draft_id in self._mine or draft_id in self._sending or draft_id in self._copies  # a copy in the mailbox keeps its undo
+        """A draft that must stay: yours, or with a copy in the mailbox (that copy keeps its undo)."""
+        return self.yours(draft_id) or draft_id in self._copies
+
+    def offer_save(self, draft_id: str, proposal_id: str) -> None:
+        """This card asks to save the draft in the owner's Drafts folder. An edit of the draft, a save by hand or taking the draft
+        away withdraws it (``settle_save``), so what they say yes to is what is filed."""
+        self._saving[draft_id] = proposal_id
+
+    def saving(self, draft_id: str) -> str | None:
+        """The card that asks to save this draft in the Drafts folder, while it is still waiting."""
+        card = self._saving.get(draft_id)
+        if card is None:
+            return None
+        try:
+            if self._proposals.get(card).status == "waiting":
+                return card
+        except ApiError:
+            pass
+        self._saving.pop(draft_id, None)
+        return None
+
+    def settle_save(self, draft_id: str) -> None:
+        """Withdraw the card that asks to save this draft, if one waits: it was saved another way, or what it showed changed."""
+        card = self.saving(draft_id)
+        self._saving.pop(draft_id, None)
+        if card is not None:
+            self._proposals.expire(card)
 
     def create(self, kind: str, to: list[str] | None, subject: str | None, text: str) -> Draft:
         """A new draft, written by June. It is only a draft: sending it is ``send``, which needs your approval."""
@@ -606,7 +636,7 @@ class Drafts:
         )
         self._items[draft.id] = draft
         self._originals[draft.id] = text  # what you change in it is measured against this
-        loose = [i for i in self._items if not self._kept(i)]  # oldest first
+        loose = [i for i in self._items if not self._kept(i) and self.saving(i) is None]  # oldest first: not one a card waits to save
         for oldest in loose[: max(len(loose) - MOST_DRAFTS, 0)]:
             self._items.pop(oldest)
             self._originals.pop(oldest, None)
@@ -631,6 +661,7 @@ class Drafts:
             raise ApiError(409, "conflict", "This draft is yours now")
         self._items.pop(draft_id)
         self._originals.pop(draft_id, None)
+        self.settle_save(draft_id)
         self._save()
         if self._on_evicted:
             self._on_evicted(draft_id)
@@ -694,10 +725,11 @@ class Drafts:
         if patch.to is not None:
             draft.to = patch.to or None
         draft.updated_at = clock.now()
-        # A proposal to send the old words must not send the new ones unseen.
+        # A proposal to send the old words must not send the new ones unseen, nor a card to save them in the Drafts folder.
         waiting = self._sending.pop(draft_id, None)
         if waiting:
             self._proposals.expire(waiting)
+        self.settle_save(draft_id)
         self._save()
         return draft
 
