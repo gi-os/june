@@ -133,6 +133,15 @@ def test_a_page_that_shows_a_way_to_sign_out_is_a_signed_in_site(browsing, monke
     assert proposal is None and "shows no total" in result and fake.clicked == []
 
 
+def test_signed_in_covers_a_site_and_its_parts_but_not_a_look_alike(browsing):
+    client, june, fake = browsing
+    june._signed_in.add("shop.example")
+    assert june._signed_in_here("https://shop.example/page") and june._signed_in_here("https://pay.shop.example/page")
+    assert not june._signed_in_here("https://shop.example.other.test/page")
+    assert not june._signed_in_here("https://notshop.example/page")
+    assert not june._signed_in_here("about:blank")
+
+
 # --- what a page calls a control cannot lower what the page says -----------------------------------------------
 
 
@@ -231,6 +240,9 @@ def test_a_form_send_on_a_page_with_a_total_is_a_spending_step_too(browsing):
     _, _, _, proposal = tool(client, june, "browser_type", ref="e4", text="leave it at the door", submit=True)
     assert (proposal.kind, proposal.title, proposal.cost.amount, proposal.tier) == ("purchase", "Send on shop.example", "42.50", "auth")
     assert {d.label: d.value for d in proposal.details}["Text"] == "leave it at the door" and fake.typed == []
+    done = approve(client, proposal)
+    assert done["status"] == "done" and done["result"] == "Sent." and fake.typed == [("e4", "leave it at the door", True)]
+    assert str(june.proposals.spent_today()) == "42.50"  # counted, as a click that spends is
     fake.total, fake.card_field = None, False
     _, _, _, plain = tool(client, june, "browser_type", ref="e4", text="leave it at the door", submit=True)
     assert plain.kind == "other" and plain.cost is None  # with no total and no card field on the page it is an ordinary send

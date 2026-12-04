@@ -246,6 +246,17 @@ def test_amounts_kept_before_they_named_their_proposal_still_count(tmp_path, pin
     assert [entry[1:] for entry in saved] == [["6.50", ""], ["3.00", "prop_a"]]  # old ones keep no id and can't be given back
 
 
+def test_a_kept_amount_whose_id_is_not_text_counts_and_cannot_be_given_back(tmp_path, pinned_day):
+    today = clock.today().isoformat()
+    (tmp_path / "proposals.json").write_text(
+        json.dumps({"proposals": [], "approved": [[today, "6.50", 7], [today, "2.00", None]], "nonces": []}), encoding="utf-8"
+    )
+    proposals = keeper(tmp_path)
+    assert proposals.spent_today() == Decimal("8.50")
+    assert proposals.not_spent("7") is False
+    assert proposals.spent_today() == Decimal("8.50")
+
+
 # --- the three ways June buys, end to end ----------------------------------------------------------
 
 
