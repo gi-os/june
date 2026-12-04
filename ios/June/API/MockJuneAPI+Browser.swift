@@ -20,6 +20,12 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     /// Whether the box on the person check is ticked.
     private var verified = false
     private var lastInput = Date.distantPast
+    /// Which person check the first page shows: a box to tick, or a slider to drag across (`-JuneCheck slider`).
+    private enum Check { case box, slider }
+    private let check: Check = LaunchFlags.string("JuneCheck") == "slider" ? .slider : .box
+    /// How far along its track the slider's handle is, 0 to 1, and whether a finger holds it.
+    private var handle: CGFloat = 0
+    private var holding = false
     /// What June asked, from her asking until the browser is hers again (the server's `help`).
     private var help: BrowserHelp? = MockBrowserLive.checkHelp
     private var continuation: Continuation?
@@ -36,6 +42,8 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     static let checkRow = CGRect(x: 364, y: 372, width: 520, height: 96)
     /// The checkout's button, in page pixels. It takes you on once the box is ticked.
     static let continueButton = CGRect(x: 384, y: 524, width: 260, height: 76)
+    /// The slider's track, in page pixels. Its handle is a square as high as the track.
+    static let track = CGRect(x: 384, y: 392, width: 520, height: 64)
 
     private static let pages: [(url: String, title: String, tint: UIColor)] = [
         (checkURL, "Checkout", UIColor(red: 0.96, green: 0.92, blue: 0.85, alpha: 1)),
@@ -75,10 +83,12 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
             lock.withLock { help?.warning = .passwordField }
             took()
             push(page: 2)
+        case .pointer(let phase, let x, let y):
+            slide(phase, CGPoint(x: x, y: y))
         case .tap(let x, let y):
             // Ticking the box clears the check: the server then says it looks done.
             let ticked = lock.withLock { () -> Bool in
-                guard page == 0, !verified, Self.checkRow.contains(CGPoint(x: x, y: y)) else { return false }
+                guard check == .box, page == 0, !verified, Self.checkRow.contains(CGPoint(x: x, y: y)) else { return false }
                 verified = true
                 help?.done = true
                 return true
@@ -107,6 +117,35 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
         if current == .yours, Date.now.timeIntervalSince(last) >= BrowserIdle.limit { set(.idle, note: nil) }
     }
 
+    /// A press on the slider: it takes hold of the handle, follows the finger, and clears the check if it is let go
+    /// at the far end (else the handle goes back).
+    private func slide(_ phase: BrowserPointerPhase, _ at: CGPoint) {
+        guard check == .slider else { took(); return }
+        let changed = lock.withLock { () -> Bool in
+            guard page == 0, !verified else { return false }
+            let travel = Self.track.width - Self.track.height
+            switch phase {
+            case .down:
+                let handleRect = CGRect(x: Self.track.minX + handle * travel, y: Self.track.minY,
+                                        width: Self.track.height, height: Self.track.height).insetBy(dx: -30, dy: -30)
+                holding = handleRect.contains(at)
+                return holding
+            case .move:
+                guard holding else { return false }
+                handle = min(max((at.x - Self.track.minX - Self.track.height / 2) / travel, 0), 1)
+                lastInput = .now
+                return true
+            case .up:
+                guard holding else { return false }
+                holding = false
+                if handle >= 0.95 { verified = true; help?.done = true } else { handle = 0 }
+                return true
+            }
+        }
+        if phase != .move { took() }
+        if changed { push(page: 0) }
+    }
+
     /// Any input takes the browser.
     private func took() {
         lock.withLock { lastInput = .now }
@@ -124,15 +163,16 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     }
 
     private func push(page index: Int) {
-        let (c, ticked) = lock.withLock { () -> (Continuation?, Bool) in
+        let (c, ticked, along) = lock.withLock { () -> (Continuation?, Bool, CGFloat) in
             page = index
-            return (continuation, verified)
+            return (continuation, verified, handle)
         }
         let info = Self.pages[index]
         // A page that has been checked says so in its title, which is how a test sees where a tap landed.
         let title = index == 0 && ticked ? "\(info.title), verified" : info.title
         c?.yield(.page(url: info.url, title: title, site: "example.com", host: "example.com"))
-        let jpeg = index == 0 ? Self.renderCheck(verified: ticked) : Self.render(title: info.title, url: info.url, tint: info.tint)
+        let jpeg = index == 0 ? Self.renderCheck(verified: ticked, slider: check == .slider, handle: along)
+                              : Self.render(title: info.title, url: info.url, tint: info.tint)
         if let jpeg {
             c?.yield(.frame(image: jpeg, width: Int(Self.size.width), height: Int(Self.size.height)))
         }
@@ -168,7 +208,7 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
 
     /// The checkout page with a person check in the middle: a card, a small box with its words, and a button that
     /// only works once the box is ticked.
-    private static func renderCheck(verified: Bool) -> Data? {
+    private static func renderCheck(verified: Bool, slider: Bool, handle: CGFloat) -> Data? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let clay = UIColor(red: 0.72, green: 0.38, blue: 0.25, alpha: 1)
@@ -189,10 +229,16 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
             "Quick check".draw(at: CGPoint(x: 384, y: 240), withAttributes: headStyle)
             let sub: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 28),
                                                       .foregroundColor: UIColor(white: 0.4, alpha: 1)]
-            "Confirm you are a person to go on.".draw(at: CGPoint(x: 384, y: 306), withAttributes: sub)
+            (slider ? "Slide to the end to go on." : "Confirm you are a person to go on.")
+                .draw(at: CGPoint(x: 384, y: 306), withAttributes: sub)
 
+            if slider {
+                drawSlider(verified: verified, handle: handle, sage: sage, clay: clay)
+            }
             let box = UIBezierPath(roundedRect: checkBox, cornerRadius: 12)
-            if verified {
+            if slider {
+                // no box on this one
+            } else if verified {
                 sage.setFill()
                 box.fill()
                 let tick = UIBezierPath()
@@ -213,7 +259,7 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
             }
             let label: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 34),
                                                         .foregroundColor: UIColor(white: 0.15, alpha: 1)]
-            "I am a person".draw(at: CGPoint(x: checkBox.maxX + 28, y: checkBox.minY + 10), withAttributes: label)
+            if !slider { "I am a person".draw(at: CGPoint(x: checkBox.maxX + 28, y: checkBox.minY + 10), withAttributes: label) }
 
             (verified ? clay : UIColor(white: 0.82, alpha: 1)).setFill()
             UIBezierPath(roundedRect: CGRect(x: 384, y: 524, width: 260, height: 76), cornerRadius: 38).fill()
@@ -222,5 +268,28 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
             "Continue".draw(at: CGPoint(x: 450, y: 545), withAttributes: button)
         }
         return image.jpegData(compressionQuality: 0.8)
+    }
+
+    /// The slider: a track, a handle that is as high as the track, and what it has covered.
+    private static func drawSlider(verified: Bool, handle: CGFloat, sage: UIColor, clay: UIColor) {
+        let travel = track.width - track.height
+        let handleX = track.minX + (verified ? 1 : handle) * travel
+        UIColor(white: 0.9, alpha: 1).setFill()
+        UIBezierPath(roundedRect: track, cornerRadius: track.height / 2).fill()
+        (verified ? sage : clay.withAlphaComponent(0.35)).setFill()
+        UIBezierPath(roundedRect: CGRect(x: track.minX, y: track.minY, width: handleX - track.minX + track.height,
+                                         height: track.height), cornerRadius: track.height / 2).fill()
+        let knob = CGRect(x: handleX, y: track.minY, width: track.height, height: track.height).insetBy(dx: 4, dy: 4)
+        UIColor.white.setFill()
+        UIBezierPath(roundedRect: knob, cornerRadius: knob.height / 2).fill()
+        UIColor(white: 0.5, alpha: 1).setStroke()
+        let arrow = UIBezierPath()
+        arrow.move(to: CGPoint(x: knob.midX - 8, y: knob.midY - 12))
+        arrow.addLine(to: CGPoint(x: knob.midX + 8, y: knob.midY))
+        arrow.addLine(to: CGPoint(x: knob.midX - 8, y: knob.midY + 12))
+        arrow.lineWidth = 5
+        arrow.lineCapStyle = .round
+        arrow.lineJoinStyle = .round
+        arrow.stroke()
     }
 }

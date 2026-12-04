@@ -106,6 +106,13 @@ struct BrowserBanner: Equatable, Sendable {
         }
     }
 
+    /// How to slide or drag something on a person check: a finger that stays down. Only where the server said it asked
+    /// for a check, so a server that can't take a drag doesn't promise one.
+    var dragHint: String? {
+        guard kind != .carryingOn, help?.reason == .personCheck else { return nil }
+        return "To slide something, press and hold, then drag."
+    }
+
     /// "The check looks done": the server sees the check is gone, so the browser can go back to her at once.
     var doneLine: String? {
         guard kind != .carryingOn, let help, help.done == true else { return nil }
