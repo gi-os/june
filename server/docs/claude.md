@@ -42,7 +42,7 @@ A relative path is under `data_dir`. June refuses a key file that other users ca
 
 ## What never goes to Claude
 
-Whatever is in `never_send` stays home, always. Recordings do too. On a cloud brain June:
+Whatever is in `never_send` stays home, always: meetings are in it by default (their notes, transcripts and titles), and taking them out asks with Face ID. The audio of a recording stays home whatever the list says. On a cloud brain June:
 
 - leaves out the wiki facts that came from those categories, and a page's summary when one of its facts was left out. A page with nothing left is left out whole, in the prompt, in her lookups and in what the app is told she used. A person page whose summary reads like a contact (a birthday, an employer) counts as contacts even if it was brought in before pages were marked, unless you wrote the summary. A fact June noted goes to Claude only if Claude was answering when she noted it (in chat or in a Desk task; kept across restarts, and for any age of chat);
 - leaves out the matching parts of check-ins and day lines (calendar, reminders, birthdays, photos, places, and Desk results from the model at home), and says nothing about them instead of saying "nothing";
