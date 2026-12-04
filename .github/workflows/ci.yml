@@ -6,8 +6,9 @@ on:
   push:
     branches: [main]
   schedule:
-    # Every night at 04:17 UTC, on main: only the end-to-end tests, with the known defects (see `e2e` below). The
-    # minute is not 00, when GitHub's queue is longest.
+    # Every night at 04:17 UTC, on main: the end-to-end tests with the known defects (see `e2e` below), the iPhone UI
+    # tests without the accessibility audits (`ios-ui-nightly`) and the accessibility audits, each on a simulator of its
+    # own (`ios-audits-nightly`). The minute is not 00, when GitHub's queue is longest.
     - cron: '17 4 * * *'
 
 concurrency:
@@ -29,6 +30,8 @@ jobs:
       ios_matrix: ${{ steps.projects.outputs.ios_matrix }}
       server: ${{ steps.projects.outputs.server }}
       e2e: ${{ steps.projects.outputs.e2e }}
+      ios_nightly: ${{ steps.projects.outputs.ios_nightly }}
+      ios_audits: ${{ steps.projects.outputs.ios_audits }}
     steps:
       - uses: actions/checkout@v6
       - name: Detect projects
@@ -53,14 +56,21 @@ jobs:
           else
             echo "ios_matrix={\"include\":[$ios]}" >> "$GITHUB_OUTPUT"
           fi
-          # The nightly run has no change to look at. It runs the end-to-end tests and nothing else: the iPhone jobs
-          # and the server job run on pushes and pull requests, not at night.
+          # The nightly run has no change to look at. It runs the end-to-end tests, the iPhone UI tests without the
+          # audits and the audits, and nothing else: the `ios`, `ios-smoke` and server jobs run on pushes and pull
+          # requests, not at night.
           if [[ $EVENT == schedule ]]; then
-            echo '::notice::Skipping ios and server: the nightly run only runs the end-to-end tests.'
+            echo '::notice::Skipping ios and server: the nightly run only runs the end-to-end tests and the UI tests.'
             if [[ -d server/tests/e2e ]]; then
               echo 'e2e=true' >> "$GITHUB_OUTPUT"
             else
               echo '::notice::Skipping e2e: server/tests/e2e is missing.'
+            fi
+            if [[ -f ios/project.yml && -x ios/Scripts/ui-tests.sh ]]; then
+              echo 'ios_nightly=true' >> "$GITHUB_OUTPUT"
+              echo 'ios_audits=true' >> "$GITHUB_OUTPUT"
+            else
+              echo '::notice::Skipping the nightly UI tests: ios/project.yml or ios/Scripts/ui-tests.sh is missing.'
             fi
             exit 0
           fi
@@ -186,6 +196,198 @@ jobs:
           print(next(device["udid"] for runtime in newest_first for device in runtimes[runtime] if device["name"].startswith("iPhone ")))
           ')
           xcodebuild -scheme June -destination "platform=iOS Simulator,id=$simulator" "$TEST_FILTER" build test
+
+  # The iPhone UI smoke set: nine tests on a fresh simulator, about five minutes of tests. They cover the first run, a first
+  # message, a message taken back, a tap on a place on the map, approving a proposal with a cost, a signed approval after
+  # the device check, a mismatched digest being refused, a pairing link that asks first, and Settings opening from Today.
+  # It runs on every pull request and every push to main that changes the app (`detect`: `ios`), and no label skips it.
+  #
+  # The three tests under SMOKE_REQUIRED are the security tests (the two signed-approval ones and the pairing-link one).
+  # They stay in the set whatever else is cut to save time, and the check step fails the job if one of them is not in
+  # the list or did not pass; so does a test that was renamed and silently stopped running.
+  #
+  # Not blocking yet. `continue-on-error` keeps a failure here from failing the workflow or holding up a merge, and the job
+  # summary says what failed. To make it blocking, after ten clean runs in a row (pull requests and pushes): delete the
+  # `continue-on-error` line below, and add `ios-smoke` to the required checks in the branch rules and the merge queue (a
+  # skipped job counts as passing there).
+  ios-smoke:
+    needs: detect
+    if: needs.detect.outputs.ios == 'true'
+    runs-on: macos-26
+    continue-on-error: true
+    timeout-minutes: 15
+    # On main only the newest app change gets a smoke run, as for `ios`; every pull request has its own group.
+    concurrency:
+      group: ${{ github.event_name == 'push' && 'ios-smoke-main' || format('ios-smoke-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
+    env:
+      # JuneUITests/<class>/<test>, one per line.
+      SMOKE_TESTS: |
+        FirstRunUITests/testWelcomeExplainsJuneThenShowsTheSampleData
+        JourneysUITests/testFromTheWelcomeToTheFirstMessage
+        JourneysUITests/testAMessageSentWhileJuneIsAnsweringIsTakenBack
+        JourneysUITests/testTappingAPlaceOpensItsCardAndCloseClearsIt
+        JuneUITests/testApproveAProposalWithACost
+        SignedApprovalUITests/testAnAuthProposalSignsAfterTheDeviceCheck
+        SignedApprovalUITests/testAMismatchedDigestRefusesUntilLoadedAgain
+        PairingLinkUITests/testALinkAsksBeforePairing
+        TodayGearUITests/testSettingsButtonIsHittableAndOpensSettings
+      # Never dropped from the list above (see the comment on this job).
+      SMOKE_REQUIRED: |
+        SignedApprovalUITests/testAnAuthProposalSignsAfterTheDeviceCheck
+        SignedApprovalUITests/testAMismatchedDigestRefusesUntilLoadedAgain
+        PairingLinkUITests/testALinkAsksBeforePairing
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Smoke tests
+        timeout-minutes: 13
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          device=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          ios = (runtime for runtime in runtimes if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
+          newest_first = sorted(ios, key=lambda runtime: tuple(map(int, runtime.split("-")[1:])), reverse=True)
+          print(next(device["name"] for runtime in newest_first for device in runtimes[runtime] if device["name"].startswith("iPhone ")))
+          ')
+          args=()
+          while IFS= read -r test; do
+            [[ -n $test ]] && args+=("-only-testing:JuneUITests/$test")
+          done <<< "$SMOKE_TESTS"
+          # A fresh simulator, no reruns: a smoke test that fails is a failure.
+          RERUNS=0 ios/Scripts/ui-tests.sh "$device" "${args[@]}" 2>&1 | tee smoke.log
+      - name: Check that all nine ran and passed
+        if: always()
+        run: |
+          failed=0
+          while IFS= read -r required; do
+            [[ -z $required ]] && continue
+            if ! grep -qxF "$required" <<< "$SMOKE_TESTS"; then
+              echo "::error title=Smoke set::$required was dropped from the smoke set. It must stay."
+              failed=1
+            fi
+          done <<< "$SMOKE_REQUIRED"
+          passed=0
+          while IFS= read -r test; do
+            [[ -z $test ]] && continue
+            class=${test%%/*}
+            name=${test##*/}
+            if grep -qE "^Test Case '-\[JuneUITests\.$class $name\]' passed" smoke.log 2>/dev/null; then
+              passed=$((passed + 1))
+            else
+              echo "::error title=Smoke set::$test did not pass (or did not run)."
+              failed=1
+            fi
+          done <<< "$SMOKE_TESTS"
+          {
+            echo '## UI smoke set'
+            echo
+            echo "$passed of $(grep -c . <<< "$SMOKE_TESTS") smoke tests passed."
+            if [[ $failed != 0 ]]; then
+              echo
+              echo 'The tests that failed or did not run are in the annotations above. They do not block merging yet.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
+
+  # Every night on main: all the iPhone UI tests except the accessibility audits (those have a job of their own, below).
+  # `ios/Scripts/ui-tests.sh` runs them on a fresh simulator and runs a test that failed again, alone, on a new simulator,
+  # up to two more times (RERUNS, two by default): two retries on failure. A test that passes only on a retry is listed in the
+  # job summary. Two hours at most. The same run with the audits is `ios-ui` (on pushes to main and on a pull request
+  # labeled ui-tests).
+  #
+  # Not blocking yet: `continue-on-error`, as for `ios-smoke`. Ten clean nights in a row first.
+  ios-ui-nightly:
+    needs: detect
+    if: needs.detect.outputs.ios_nightly == 'true'
+    runs-on: macos-26
+    continue-on-error: true
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: UI tests without the audits
+        timeout-minutes: 110
+        run: |
+          set -o pipefail
+          device=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          ios = (runtime for runtime in runtimes if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
+          newest_first = sorted(ios, key=lambda runtime: tuple(map(int, runtime.split("-")[1:])), reverse=True)
+          print(next(device["name"] for runtime in newest_first for device in runtimes[runtime] if device["name"].startswith("iPhone ")))
+          ')
+          ios/Scripts/ui-tests.sh "$device" -only-testing:JuneUITests -skip-testing:JuneUITests/AccessibilityAuditTests 2>&1 | tee ui-nightly.log
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '## UI tests without the audits'
+            echo
+            runs=$(grep -E '^ui-tests: run [0-9]+:' ui-nightly.log 2>/dev/null | tail -n 5 || true)
+            if [[ -n $runs ]]; then echo "$runs"; else echo 'The tests did not start. See the steps above.'; fi
+            failed=$(grep -E "^Test Case .* failed" ui-nightly.log 2>/dev/null | sort -u | cut -c1-200 || true)
+            if [[ -n $failed ]]; then
+              echo
+              echo 'Failed in at least one run:'
+              echo
+              echo '```'
+              echo "$failed"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Every night on main: the accessibility audits (AccessibilityAuditTests), each test on a simulator of its own. An audit
+  # that times out keeps running inside the simulator and slows every later one down, so 17 audits in one simulator poison
+  # each other (that is what happened in the first UI run in CI). `ios/Scripts/ui-tests.sh` makes a new simulator for each
+  # call and runs a failed test again on a new one, up to two more times. About 40 minutes; 90 at most.
+  #
+  # Not blocking yet: `continue-on-error`, as for `ios-smoke`. Ten clean nights in a row first.
+  ios-audits-nightly:
+    needs: detect
+    if: needs.detect.outputs.ios_audits == 'true'
+    runs-on: macos-26
+    continue-on-error: true
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Accessibility audits, one simulator each
+        timeout-minutes: 85
+        run: |
+          device=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          ios = (runtime for runtime in runtimes if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
+          newest_first = sorted(ios, key=lambda runtime: tuple(map(int, runtime.split("-")[1:])), reverse=True)
+          print(next(device["name"] for runtime in newest_first for device in runtimes[runtime] if device["name"].startswith("iPhone ")))
+          ')
+          # The audits are the tests of ios/JuneUITests/AccessibilityAuditTests.swift: a new one is picked up by itself.
+          names=$(grep -oE 'func test[A-Za-z0-9_]+' ios/JuneUITests/AccessibilityAuditTests.swift | awk '{print $2}')
+          [[ -n $names ]] || { echo '::error::No audit tests found in AccessibilityAuditTests.swift.'; exit 1; }
+          : > audits.log
+          failed=()
+          for name in $names; do
+            echo "=== $name"
+            ios/Scripts/ui-tests.sh "$device" "-only-testing:JuneUITests/AccessibilityAuditTests/$name" 2>&1 | tee -a audits.log || true
+            if ! grep -qE "^Test Case '-\[JuneUITests\.AccessibilityAuditTests $name\]' passed" audits.log; then
+              failed+=("$name")
+            fi
+          done
+          {
+            echo '## Accessibility audits'
+            echo
+            echo "$(grep -cE '^Test Case .* passed' audits.log) passed, ${#failed[@]} failed in the last try of each: ${failed[*]:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ ${#failed[@]} -gt 0 ]]; then
+            echo "::warning title=Accessibility audits::Failed: ${failed[*]}. They do not block merging yet."
+            exit 1
+          fi
 
   server:
     needs: detect
