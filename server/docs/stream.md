@@ -41,7 +41,7 @@ When a card offers something (an app, a connector), Keep is that offer: an `appr
 - **Three at a time.** At most three cards that are not kept. The rest wait (a day at most) and take a seat as one goes.
 - **Low.** A `low` item makes no card. It goes into the next check-in as something to mention (`Stream.low_lines`), or the evening recap.
 - **The check-in limits hold:** `most_per_day`, `min_gap_minutes` and `most_looks_per_day` in `[checkins]`, and no check-in while you're chatting.
-- **Kept cards sort after** what needs you now (a reminder, the browser), so they can't push it off the first screen.
+- **Kept cards sort after** what needs you now (a reminder, the browser), so they can't push it off the first screen. They hold places on it too: Today shows eight cards, and up to three of the eight go to the cards you kept last, even when there are more new cards than places left. Places the new cards leave empty go to more kept ones. The rest of what you kept is still on Today, past the eight, until you remove it.
 - **Gone by itself.** A card nobody touched is gone after three days (a check-in at the end of its day) and teaches nothing.
 
 ## What feeds it

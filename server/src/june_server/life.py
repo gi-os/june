@@ -46,6 +46,8 @@ from .models import (
 log = logging.getLogger("june.life")
 
 CARD_LIMIT = 8
+EPOCH = dt.datetime.min.replace(tzinfo=dt.timezone.utc)  # "kept before it was written down" sorts as the oldest
+KEPT_PLACES = 3  # of those places, the most that cards you kept hold when there are more cards than places
 SOON = dt.timedelta(hours=3)
 BIRTHDAYS_AHEAD = 7
 MOST_REMINDER_CARDS = 3
@@ -144,7 +146,7 @@ class Life:
 
     def today(self) -> Today:
         now = clock.now()
-        cards = self._cards(now)[:CARD_LIMIT]
+        cards = self._first_screen(self._cards(now))
         self.state.stream.mark_seen(cards)  # a follow-up's three days start when it is really sent, not when it is cut off
         if any(action.id == MEETINGS_KEEP for card in cards for action in card.actions):
             self.state.privacy.meetings_card_shown()  # really on Today now, not only made
@@ -152,6 +154,20 @@ class Life:
         part = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"
         greeting = f"Good {part}, {name}." if name else f"Good {part}."
         return Today(date=now.date(), greeting=greeting, summary=self._summary(now), cards=cards)
+
+    def _first_screen(self, cards: list[Card]) -> list[Card]:
+        """The few cards Today shows, out of ``_cards`` (new ones first, kept ones last). Cards you kept hold places: up to
+        ``KEPT_PLACES`` of the ``CARD_LIMIT``, the ones you kept last, so a card you kept is not out of view just because
+        Today has many new ones, and however many you keep they still can't push a due reminder or what is coming up off the
+        screen. Places new cards leave empty go to more kept ones; the rest are on Today, past the limit, until you remove them."""
+        if len(cards) <= CARD_LIMIT:
+            return cards
+        kept = [c for c in cards if c.stream and c.stream.kept]
+        new = [c for c in cards if not (c.stream and c.stream.kept)]
+        shown = new[: CARD_LIMIT - min(len(kept), KEPT_PLACES)]
+        last = sorted(kept, key=lambda c: self.state.stream.kept_since(c.id) or EPOCH, reverse=True)[: CARD_LIMIT - len(shown)]
+        held = {c.id for c in last}
+        return shown + [c for c in kept if c.id in held]
 
     def all_cards(self) -> list[Card]:
         """Every card Today has right now, past the few it shows."""
