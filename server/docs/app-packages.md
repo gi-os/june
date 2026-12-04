@@ -93,7 +93,9 @@ App rooms get their own, which reads inside https:
   further, and every update of an app from outside the catalog, is an `app.install` proposal whose content shows only
   what is new. A lower version is refused.
 - **Remove** is `app.remove`. The owner's own delete is the approval. Its rooms stop, its keys are deleted, its grants
-  end, and the folder waits in `.removed/` for 7 days.
+  end, and the folder waits in `.removed/` for 7 days. Its note cards leave Today, a kept one too, and what still waits
+  to act on it (a call of its tools, a link, an update, a mode change) is withdrawn, with its card. Put back brings its
+  note cards again, a kept one kept; June asks again for a tool call it still needs.
 - **Through the 0.9 routes.** `GET /apps` lists installed packages beside the apps June made, most recently updated
   first, each with `parts`, `publisher`, `version` and `from`. `GET /apps/{id}`, `refresh` and `actions` run a
   package's view as `app.run` (like a 0.9 app, also while June is paused) and answer with `about`. A paused package,

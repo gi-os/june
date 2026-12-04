@@ -164,6 +164,9 @@ class Hooks:
     def uncard(self, card_id: str) -> None:
         """Take a note's card off Today."""
 
+    def keep_again(self, card_id: str) -> None:
+        """A note's card that was kept comes back kept (its app put back), without counting as a new Keep."""
+
     def push(self, kind: str, text: str, record: Record, note: Note | None) -> None:
         """A notification. Pushes wait until quiet hours end (``Packages.push``)."""
 
@@ -755,9 +758,37 @@ class Packages:
         if self.store.taken(folder):
             raise ApiError(409, "conflict", "It's installed again")
         try:
-            return self.store.put_back(folder)
+            record = self.store.put_back(folder)
         except FileExistsError:
             raise ApiError(409, "conflict", "It's installed again") from None
+        self._card_again(record)
+        return record
+
+    def _card_again(self, record: Record) -> None:
+        """After Put back: the note cards the app had on Today when it was removed come back, a kept one kept. The cards
+        that asked to use its tools don't: those proposals ended with the remove, and June asks again if it still needs to."""
+        book, now = self.notebook(record.install_id), self._now()
+        for note in book.all(now):
+            if note.card_id and note.status in ("new", "shown", "kept") and note.priority != "low":
+                with contextlib.suppress(Exception):  # the app is back either way; a card that won't come is only a card
+                    self.hooks.card(record, note.text, note)
+                    if note.status == "kept":
+                        self.hooks.keep_again(note.card_id)
+
+    def _cards_of(self, install_id: str) -> list[str]:
+        """The cards an app has on Today: each note's, and the one that says its links paused."""
+        with contextlib.suppress(Exception):
+            book, now = self.notebook(install_id), self._now()
+            return [note.card_id for note in book.all(now) if note.card_id] + [f"card_{install_id}_links"]
+        return [f"card_{install_id}_links"]
+
+    def _let_go(self, install_id: str) -> None:
+        """Withdraw what still waits to act on a removed app: a call of its tools, a link, an update, a mode change.
+        Their cards leave Today with them, and none of them can run."""
+        for proposal in self.proposals.all("waiting"):
+            target = proposal.intent.target if proposal.intent is not None else ""
+            if target == install_id or (target.startswith(install_id) and target[len(install_id) : len(install_id) + 1] in ("/", ":", "@")):
+                self.proposals.expire(proposal.id)
 
     # --- remove ---------------------------------------------------------------------------------------
 
@@ -770,6 +801,7 @@ class Packages:
         if decision.denied:
             raise ApiError(403, "forbidden", decision.reason or "June may not remove apps now")
         holder: dict = {}
+        cards = self._cards_of(install_id)  # read before its notes are put aside
 
         async def go() -> None:
             await self.runtime.stop(install_id)
@@ -783,6 +815,9 @@ class Packages:
             for grant in self.grants.active():
                 if grant.target.startswith(f"{install_id}/"):
                     self.grants.revoke(grant.id, by="app removed")
+        for card_id in cards:  # its note cards leave Today, a kept one too (Put back brings them again)
+            self.hooks.uncard(card_id)
+        self._let_go(install_id)
         until = (self._now() + dt.timedelta(days=7)).isoformat()
         return self.store.did("removed", f"Removed {record.name}", install_id=install_id, undo="Put back", until=until,
                               undo_args={"aside": holder["aside"].name})
