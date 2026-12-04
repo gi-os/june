@@ -93,7 +93,7 @@ On a home network without Tailscale, the server serves `https` with a key of its
 
 - On the network the server answers only `https`: TLS 1.3, or TLS 1.2 with forward-secret suites only. There is no plain `http` on the network at all. Plain `http` stays on `127.0.0.1`, for `june` on the server itself.
 - **It serves the app's API only.** Pairing a browser (`POST /pair` with `client: web`), every `/web/…` route and the web client's pages are refused there: the API answers `403 forbidden`, and a browser that opens the address gets a short page saying to use the June app at home, or Tailscale for a browser. `GET <base>/pair` is that page too, so `june pair` shows the app link (with `pin`) for this listener, never the web link.
-- A request that reaches this listener counts as private for the app's API: pairing, approving and sending an app's key. The server decides that from which listener took the connection, never from a header: `X-Forwarded-Proto` and `X-Forwarded-For` change nothing there.
+- A request that reaches this listener counts as private for the app's API: pairing, approving and sending an app's key. The server decides that from which listener took the connection, never from a header: `X-Forwarded-Proto` and `X-Forwarded-For` change nothing there. Plain `http` on the network still never counts.
 
 **The pairing link.**
 
@@ -117,7 +117,7 @@ The string depends on the one-time code, so it can't be worked out ahead of time
 
 - It keeps, for each server, the base, the last address that worked and the full `pin`, in the Keychain next to the device token (this device only, shared with its widgets and extensions, never in a backup).
 - It finds the server by its `.local` name, then by the last address that worked, and waits longer between tries while neither answers. A name answered by someone else fails the pin: finding the server and trusting it stay separate.
-- **Every connection to a pinned server is checked:** requests and uploads (background uploads too), images, the Today, chat and stream event streams, the browser's live socket, the widgets, Siri and Live Activities, media, link and file previews, and the mail sign-in page (`/connect/mail`). A loader that can't be checked doesn't load the server's addresses.
+- **Every connection to a pinned server is checked:** requests and uploads (background uploads too), images, the Today, chat and stream event streams, the browser's live socket, the widgets, Siri and Live Activities, media, link and file previews, the web view's subresources, and the mail sign-in page (`/connect/mail`). A loader that can't be checked (a default-session image loader, say) doesn't load the server's addresses.
 - The check accepts a connection only when the SHA-256 of the leaf certificate's SubjectPublicKeyInfo equals `pin`. Names, chain and dates are ignored. Anything else is refused.
 - A redirect that leaves the server (another scheme, host or port) isn't followed. Plain `http` to a pinned server is refused.
 - The mail sign-in page opens in the app's own web view, with the same check, and loads nothing but the server's own origin.
@@ -125,7 +125,7 @@ The string depends on the one-time code, so it can't be worked out ahead of time
 
 **When the key changes.**
 
-- **Any change of key means pairing again.** There is no next pin and no route that names one: a copied key must not be able to name its own successor. `june tls rotate` makes a new key, and every phone pairs again.
+- **Any change of key means pairing again.** There is no next pin and no route that names one: a copied key must not be able to name its own successor. `june tls rotate` makes a new key, and every phone pairs again. A server set up again without its secrets has a new key too, with the same result. A phone restored from a backup has no pin and no device keys (both are this-device-only), so it pairs again, as since 0.10.
 - A pairing link or QR for a server the app already has, with another `pin`, or a server that answers with another key, never changes the pin by itself: the app says "This isn't the June you paired with", and offers to pair again from the QR, or Cancel.
 - A pairing link that didn't come from the camera (tapped in a message or on a web page) asks before it does anything, as since 0.3.2, and names the server.
 
