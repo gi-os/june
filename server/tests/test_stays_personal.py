@@ -112,8 +112,24 @@ def test_only_the_store_writes_pages_and_every_way_in_for_new_words_checks_them(
     page), and each store method that brings new words asks ``_check_words`` first."""
     package = Path(june_server.__file__).parent
     assert [path.name for path in package.rglob("*.py") if "pagefile.render(" in path.read_text() and path.name != "store.py"] == []
-    for name in ("add_fact", "replace_fact", "set_summary", "create", "rename", "put"):
+    for name in ("add_fact", "add_facts", "replace_fact", "set_summary", "create", "rename", "put"):
         assert "self._check_words(" in inspect.getsource(getattr(WikiStore, name)), name
+
+
+def test_facts_written_together_leave_out_only_what_stays_personal(tmp_path, caplog):
+    """An import writes each page's facts in one go (``add_facts``): what stays personal is left out and counted, and the
+    page's other facts go in."""
+    caplog.set_level(logging.INFO)
+    store = WikiStore(tmp_path / "wiki")
+    page = store.create("person", "Robin")
+    source = Source(kind="calendar", id="src_cal", title="Appointment")
+    made = store.add_facts(page.id, [{"text": IN[0], "source": source}, {"text": OUT["health"], "source": source}])
+    assert made[0] is not None and made[0].text == IN[0] and made[1] is None
+    assert [fact.text for fact in store.get(page.id).facts] == [IN[0]]
+    assert "asthma" not in caplog.text and "Notes left out today because they stay personal" in caplog.text
+    before = store.head()
+    assert store.add_facts(page.id, [{"text": OUT["trouble"], "source": source}]) == [None]
+    assert store.head() == before  # nothing left to write: no change at all
 
 
 # --- chat: when you ask her to remember it -----------------------------------------------------------------------
