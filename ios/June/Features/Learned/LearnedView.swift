@@ -57,7 +57,8 @@ struct LearnedView: View {
         let count = selected?.changes.count ?? 0
         return VStack(alignment: .leading, spacing: 6) {
             Text("Learned").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
-            Text("While you slept").font(.footnote).foregroundStyle(Color.ink3)
+            // Small text on the wash over the painting: ink, so it stays readable where the painting shows through.
+            Text("While you slept").font(.footnote).foregroundStyle(Color.ink)
             ChangesRow(line: Self.changesLine(count),
                        retry: nights.isEmpty && store.nightsLoadFailed ? { Task { await store.refreshNights() } } : nil)
         }
@@ -219,7 +220,7 @@ struct ChangesRow: View {
         if let retry {
             LoadFailedLine(text: "Could not load changes", retry: retry)
         } else {
-            Text(line).font(.footnote).foregroundStyle(Color.ink3)
+            Text(line).font(.footnote).foregroundStyle(Color.ink)
         }
     }
 
