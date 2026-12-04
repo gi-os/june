@@ -553,6 +553,15 @@ def test_only_reads_on_the_read_paths_are_made(account, ms, target):
     assert ms.graph == []
 
 
+def test_an_address_httpx_wont_build_is_refused_not_a_crash(account, ms, monkeypatch):
+    from june_server.outlook import service
+
+    monkeypatch.setattr(service, "graph_path", lambda target: target)  # as if a bad target got past the check
+    with pytest.raises(ValueError):
+        asyncio.run(account.get("/v1.0/me?x=\n"))
+    assert ms.graph == []
+
+
 def test_a_token_graph_turns_down_is_refreshed_once(account, ms):
     ms.reject_next_token = True
     status, _, _ = asyncio.run(account.get("/v1.0/me"))
