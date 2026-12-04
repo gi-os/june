@@ -77,6 +77,11 @@ class Sessions:
             self._save()
         return value
 
+    def digests_of(self, device_id: str) -> list[str]:
+        """The hashes of the cookies this device's browser signed in with, to remember them when it is removed."""
+        with self._lock:
+            return [key for key, found in self._sessions.items() if found.get("device_id") == device_id]
+
     def device_of(self, value: str | None) -> str | None:
         """The device a cookie belongs to, or None when it is unknown or ran out. Notes that it was used."""
         found = self.session(value)

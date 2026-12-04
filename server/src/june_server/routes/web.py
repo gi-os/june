@@ -12,6 +12,7 @@ from ..devices import TOO_LATE
 from ..errors import ApiError
 from ..intents import b64url
 from ..models import Device, PasskeyBody, SessionBody
+from .. import signing
 from ..web import access, webauthn
 from ..web.approve import COPIED, refusal
 from .devices import shown
@@ -58,8 +59,6 @@ def passkey_options(request: Request) -> dict:
 def passkey(body: PasskeyBody, request: Request) -> Device:
     """Keep this browser's passkey, once it passes the contract's checks. If a device that signs is already paired,
     this browser waits for it to let it in (a ``device.add`` proposal)."""
-    from .. import signing
-
     device = access.signed_in(request)
     where = access.needs_place(request)
     registry = request.app.state.devices
@@ -80,7 +79,7 @@ def passkey(body: PasskeyBody, request: Request) -> Device:
     except webauthn.Refused as problem:
         raise refusal(problem) from None
     record = registry.set_passkey(device["id"], made.kept())
-    if record["scope"] == "app" and not record["let_in"]:
+    if record["held"] or (record["scope"] == "app" and not record["let_in"]):
         signing.ask_to_let_in(request.app.state.june.proposals, registry, record)
         record = registry.by_id(device["id"]) or record
     return shown(registry, record, record)
@@ -117,6 +116,8 @@ def sign_in(body: SessionBody, request: Request, response: Response) -> Device:
         raise ApiError(403, "bad_signature", "That passkey isn't one of June's browsers. Pair this browser first.")
     if device["passkey"].get("stopped"):
         raise ApiError(403, "bad_signature", COPIED)
+    if device["held"]:  # waiting for the owner's OK: nothing to sign in to
+        raise ApiError(403, "not_approved", signing.WAITING)
     try:
         count = webauthn.check_assertion(
             assertion, device["passkey"], challenge=challenge, origin=where.origin, rp_id=where.rp_id, user_verified=True,

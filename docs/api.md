@@ -5,13 +5,13 @@
 ## Basics
 
 - Base URL: `http://<home-server>:8787/v1`, reached over Tailscale. Behind `tailscale serve` it is `https://<home-server>.<tailnet>.ts.net/v1`, with a path in front if June is served under one.
-- Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain. A token says which device is asking, not that you agreed: since 0.10 an approval also carries a signature from the phone's own key (see Signed approvals), and each token has a scope (see Devices). A browser (the web client, new in 0.11) holds no token: it has a session cookie and approves with a passkey (see Web client).
+- Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain. A token says which device is asking, not that you agreed: since 0.10 an approval also carries a signature from the phone's own key (see Signed approvals), and each token has a scope (see Devices). A device that pairs while a phone that signs is already paired waits: its token opens nothing but its own status until you approve it on a phone that signs (see Waiting for approval, new in the next contract version). A browser (the web client, new in 0.11) holds no token: it has a session cookie and approves with a passkey (see Web client).
 - JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items, `app_` apps, `con_` connectors, `atv_` activity items, `ptk_` phone tasks, `dev_` devices, `grt_` grants, `ntf_` notifications, `job_` jobs June runs on a schedule, and since 0.11 `thr_` side threads, `stn_` steer notes, `nte_` notes from apps, `lnk_` links from an app's notes, `upl_` recording uploads.
 - Binary values (keys, signatures, nonces) are base64url without padding (RFC 4648 section 5). SHA-256 digests are 64 lowercase hex characters.
 - Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too. Dates (a day, no time) are `YYYY-MM-DD`. Every field below named `at`, `when`, `eta`, `*_at` or `starts_at`/`ends_at` is a time; `date` is a date.
 - Optional fields (marked `?`) are left out when empty, never sent as `null`. The exceptions are `rating` in `POST /feedback`, where `null` clears a rating, and the money caps in `PATCH /settings/autonomy`, where `null` clears a cap.
 - Status codes: `200` for any response with a body (including `POST /tasks`), `202` where this document says so (recording upload), `204` where this document says so.
-- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `forbidden` 403 (approving or pairing over plain `http`, below), `wrong_scope` 403 (the token's scope doesn't cover the route, see Devices), `signature_required` 403 and `bad_signature` 403 (see Signed approvals), `over_limit` 403 (a spending cap, see Autonomy), `conflict` 409, `expired` 409 (a proposal past its `expires_at`), `paused` 409 (June is paused, see The gate), `switched_off` 409 (a switch you control is off, such as sending mail; new in 0.11), `invalid_request` 422, `unavailable` 503 (a machine June needs, such as the model server on the GPU box, doesn't answer; also sent as a chat stream `error` event).
+- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `forbidden` 403 (approving or pairing over plain `http`, below), `wrong_scope` 403 (the token's scope doesn't cover the route, see Devices), `not_approved` 403 (the device waits for your approval, or was turned down, see Waiting for approval; new in the next contract version), `signature_required` 403 and `bad_signature` 403 (see Signed approvals), `over_limit` 403 (a spending cap, see Autonomy), `conflict` 409, `expired` 409 (a proposal past its `expires_at`), `paused` 409 (June is paused, see The gate), `switched_off` 409 (a switch you control is off, such as sending mail; new in 0.11), `invalid_request` 422, `unavailable` 503 (a machine June needs, such as the model server on the GPU box, doesn't answer; also sent as a chat stream `error` event).
 - Plain `http` is fine on the home network and over Tailscale, except for approving and pairing. Those need Tailscale, `https` or this machine (since 0.10; before, only approving a `cost` did), and so does sending an app's key (since 0.11, see App packages). Otherwise the server answers `403 forbidden`. On a home network without Tailscale, serve `https` and pin its certificate with the pairing link. The web client needs `https` with a certificate the browser trusts (see Web client).
 - Streams use Server-Sent Events (`text/event-stream`). Each event has an `event:` name and a one-line JSON `data:` line. Lines starting with `:` are keep-alive comments (about every 15 s) and are ignored.
 
@@ -43,7 +43,8 @@ What an action's `target` means, by `kind`:
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| POST | `/pair` | `{ "code": "123456", "device_name": "iPhone", "scope": "app|mcp|read"?, "keys": DeviceKeys?, "client": "ios|web"? }` (code shown by the server; no auth) | `{ "token": "…", "device_id": "dev_…", "scope": "app", "can_approve": true, "proposal_id": "prop_…"? }` |
+| POST | `/pair` | `{ "code": "123456", "device_name": "iPhone", "scope": "app|mcp|read"?, "keys": DeviceKeys?, "client": "ios|web"? }` (code shown by the server; no auth) | `{ "token": "…", "device_id": "dev_…", "scope": "app", "can_approve": true, "proposal_id": "prop_…"?, "waiting": true? }` (a device that waits gets `waiting: true` and no `proposal_id`) |
+| GET | `/pair` | (auth: the calling token) | `PairStatus`: this device's own status, and the only route a device that waits may use (see Waiting for approval; new in the next contract version) |
 | DELETE | `/pair` | (auth: the token to revoke) | `204`. The token stops working at once. The app calls this from "Forget this phone" before deleting its own copy |
 | GET | `/status` | | `{ "version", "contract": "0.12"?, "brain": { "where": "local|cloud", "model" }, "machines": [Machine], "models": [Model] }` (both types in The box) |
 
@@ -65,8 +66,32 @@ DeviceKeys { "tap": "<public key>", "auth": "<public key>" }
 - The private halves never leave the Secure Enclave and aren't in backups. A phone restored from a backup pairs again.
 - The server can't see how the app made its keys. It trusts the app you paired. Not in 0.10: an optional App Attest check may come later. It won't be required, since pairing already needs you at the server while it is open (ten minutes), and App Attest depends on Apple's service and on one build's app ID, which gets in the way of people building their own copy.
 - `keys` is optional, so older apps keep pairing. An `app` device without keys, once let in (below), approves unsigned, the 0.9 way, until signed only is on (see Moving to 0.10). A device with keys signs every approval.
-- **New approvers.** If a device that signs is already paired, a new `app` device can't approve until one of them lets it, whether or not it sends keys: `POST /pair` answers `can_approve: false` and a `proposal_id`, a `device.add` proposal (tier `auth`) on the devices that sign. Approving it lets the new device approve. Denying it unpairs the new device. With no device that signs yet (the first phone, or only phones without keys), the pairing code is the proof, as before, and the new device can approve at once.
+- **New approvers.** While a phone that signs is already paired, a new device, of any kind, waits until you approve it on a phone that signs, whether or not it sends keys (see Waiting for approval). Before the next contract version only a new `app` device was held back from approving. With no phone that signs yet (the first phone, or only phones without keys), the pairing code is the proof, as before, and the new device can approve at once.
 - `scope` is `app` unless the body says otherwise. Only `app` devices approve. See Devices for what each scope can do.
+
+### Waiting for approval (new in the next contract version)
+
+While a phone that signs is paired, a new device is *waiting*. Its token is issued at pairing, and your approval, on a phone that signs, switches it on. Until then it opens nothing but its own status.
+
+- **A phone that signs** is a paired `app` device with keys on record that has been let in, so it can approve. When the last one is removed (at the server's terminal, below) the server is back to the first-device rule: a new device pairs with the pairing code alone, as it did before this version.
+- **Every kind of device waits:** an `app`, `mcp` or `read` device, and a browser's session. An outside app that signs in through the sign-in pages has no token until you approve it, with Face ID, on the `device.add` request its sign-in already makes (see Outside apps): that approval stands in for this wait, so it never holds a waiting token.
+- **Pairing.** `POST /pair` answers with the token and `waiting: true`, and gives the device nothing to follow: no `proposal_id`. The device sends its keys in the pairing request. A browser makes its passkey after it pairs, so while it waits it may also call `POST /web/passkey/options` and `POST /web/passkey`, and nothing else but removing itself (signing in again with that passkey, `POST /web/session`, is refused like the rest). At most three devices wait at once. A fourth pairing is `409 conflict` with "Three devices are already waiting for approval. Approve or remove one first.", and the pairing code isn't used up.
+- **Its own status.** `GET /pair` answers four things and nothing else: no version, no owner's name, no model and no other device.
+
+```jsonc
+PairStatus { "state": "waiting|approved|denied|expired", "ends_at": "…", "name": "iPad", "check_code": "482 913"? }
+```
+
+  `state` is `waiting` until you decide. `ends_at` is when the wait ends: the deadline while it waits, and the time it ended after. `name` is the name the device sent when it paired, as it sent it. `check_code` is below; a browser has none until it has made its passkey. The status also answers for a device that was turned down or let its wait run out (`denied`, `expired`; the last fifty are kept), so the device can say what happened.
+- **A device asks for its status** while its waiting screen is open and when its app comes to the front. A waiting device may not register for a push.
+- **Everything else answers `403` with the code `not_approved`:** every other route, stream and socket, `GET /status` included, whether the device waits or was turned down. What needs no token at all answers a waiting device as it answers anyone: the health check, the web client's own files, the sign-in pages for outside apps, pairing itself (`POST /pair`) and the sign-in challenge. The `message` is "Waiting for approval on your other phone." while it waits, and "This device wasn't approved. Pair again." after it was denied or ran out. Nothing is read, started, changed or opened. The one exception is `PUT /devices/keys` with the keys the device paired with: it changes nothing, makes no second request and answers with the status. Other keys are refused like any other route. A waiting device may also remove itself with `DELETE /pair`, since that only takes power away: it is removed as a denial is (its status says `denied`, the request on your phones is withdrawn, and the gate's log has the denial's line, marked as the device's own doing). It can remove no other device.
+- **The check code** lets you approve the right device. The pairing code works once, so if someone else used it first, your own device fails to pair, and the request in front of you is for theirs, perhaps under the same name. The waiting device shows six digits made from its own key, and the request shows the same six with "Check that your new device shows 482 913". The code is the first four bytes of the key's fingerprint, read as a number, modulo 1,000,000, written with six digits in two groups of three. The fingerprint is the SHA-256 shown when a device is added: of an `auth` key's 65 bytes, of a passkey's public key in COSE form, or, for a device with no keys, of its token. Your approval binds to that key.
+- **The request** is a `device.add` proposal (tier `auth`) on the devices that sign, made when the device pairs (a browser's, when it has made its passkey). Its `title` is "A new device is waiting for your OK" and its `summary` is "A device named '<name>' is waiting for your OK. Check that your new device shows 482 913." The name is a stranger's text until you approve: it appears only inside those words, cut to 24 characters with anything that isn't plain text left out, never as a title and never in a detail of its own. The `details` say what the server knows itself: when it paired, how it reached June (`this machine`, `Tailscale`, `https`, `home Wi-Fi` or `the internet`: a request that came in through the server's public address, a tunnel or a proxy on this machine that forwards an outside address, whatever the scheme, or one whose way in the server can't tell; `https` is only for an address that isn't public), what it is (`App`: June's own app; `Browser`; or `Outside app`: a tool or a client that only looks), what it may do (`everything`, `tools only` or `look only`), and the check code. One push goes to your phones when a device starts waiting, in the same fixed words, and it is one that needs you.
+- **How long.** One hour from pairing. After it the device is removed, having seen nothing. Deny removes it at once. A restart of June ends every waiting request and removes the devices that waited on them.
+- **Where it ends.** *Approved:* `state` is `approved`, and the same token works as any token of its scope. *Denied* or *expired* (a restart counts): the device is removed, `state` says which, and its token answers as above. When the hour runs out, What June Did says "A device named '<name>' wasn't approved within an hour and was removed", with nothing to undo (after a restart: "A device named '<name>' was removed because June restarted before it was approved"). A denial is the owner's own act and has no entry there.
+- **The terminal**, for an owner whose phone isn't at hand: `june devices` lists the devices and says which wait and for how long, `june devices approve <id>` approves one, and `june devices revoke <id>` removes one. An approval there is logged as made at the terminal. A browser that hasn't made its passkey yet can't be approved, since it has no check code to compare. Removing the last phone that signs is also the way back for an owner who lost it: the next device then pairs as the first.
+- **The gate's log** has a line each for a device that paired and is waiting, one approved (which device and key, or the terminal), one denied and one that ran out.
+- **Older apps.** An app that doesn't know `not_approved` shows the `message`, which says what to do.
 
 ### Pairing link (new in 0.3.2)
 
@@ -335,13 +360,14 @@ PinnedText { "text": "…", "max": 2000, "origin": "yours", "updated_at"? }
 | POST | `/tasks/{id}/stop` | `{}` | `Task` (new in 0.11) |
 
 ```jsonc
-Task { "id", "title", "agent_id", "status": "working|needs_you|done|failed", "updated_at" }
+Task { "id", "title", "agent_id", "status": "working|needs_you|done|failed", "updated_at", "waiting_for": "browser"?, "until"? }
 ```
 
-Task events: `step {"summary"}` · `message {Message}` · `approval {"id","title","command","explain","proposal_id"?}` · `change {"label","before","after"}` · `steer {Steer}` (new in 0.11, see Threads) · `status {"status"}`.
+Task events: `step {"summary"}` · `message {Message}` · `approval {"id","title","command","explain","proposal_id"?}` · `change {"label","before","after"}` · `steer {Steer}` (new in 0.11, see Threads) · `status {"status", "waiting_for"?, "until"?}` (`waiting_for` and `until` new in the next contract version).
 
 - The stream replays the task's events from the start, then stays open until the status is `done` or `failed`.
 - Agent ids: `local`, `local_fast`, `claude`, `claude_hard`, and since 0.11 `research` (see Research).
+- **Waiting for you in the browser (new in the next contract version).** A task that needs you in June's browser (a person check, a one-time code; see Browser) waits with status `needs_you`, `waiting_for: "browser"` and `until`: when it stops waiting and finishes without you. It goes on the moment you hand the browser back. One reminder push goes out before `until` (see Notifications). Read an unknown `waiting_for` as plain `needs_you`. The next `status`, `working`, has neither field. A task that waited comes back cold: an approval or a grant for the task from before the wait is not used after it (the next step that would have asked asks again, and spending or sending always asks), and the rest of the task counts as having read outside text.
 - `POST /tasks/{id}/stop` (new in 0.11) stops a task before its next step. It ends `failed`, with a last `step` that says you stopped it. A task that has already ended is returned as it is.
 - **Approvals are proposals (new in 0.10).** Each `approval` event carries `proposal_id`, a proposal whose intent is the command (`command.run`, tier `auth`). The app approves it with `POST /proposals/{id}`, signed, like any proposal. `POST /tasks/{id}/approvals/{approval_id}` stays for older apps: it takes `{ "decision" }` alone and follows the rule for unsigned approvals (see Moving to 0.10). Denying works on both.
 
@@ -712,7 +738,7 @@ The server keeps a record of what you change: wiki edits, draft edits, proposal 
 | DELETE | `/consents/{id}` | Takes back a remembered consent | `204` |
 
 ```jsonc
-Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","mail","health","money","location"], "remembered": [ { "id": "cns_…", "agent": "claude", "shares": ["…"], "at": "…" } ],
+Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","mail","meetings","health","money","location"], "remembered": [ { "id": "cns_…", "agent": "claude", "shares": ["…"], "at": "…" } ],
           "spaces": [Space]?, "proposal": Proposal? }
 Space   { "id": "work", "label": "Work", "cloud": "never|ask|allowed", "keep_action_items": false, "sources": ["svc_…"] }
 ```
@@ -720,10 +746,12 @@ Space   { "id": "work", "label": "Work", "cloud": "never|ask|allowed", "keep_act
 - **Spaces (new in 0.6).** A space keeps one part of your life apart, with its own rules. This version has one, `work`, listed when the server's config has a work meeting service. Its `cloud` replaces the top-level `cloud` for anything from the space, and defaults to `never`. `keep_action_items` (default `false`) lets the server save your own action items from the space's meetings; otherwise nothing from them is saved (see Meetings). `sources` lists the space's source ids.
 - `PATCH /settings/privacy` takes `"spaces": [ { "id": "work", "cloud"?, "keep_action_items"? } ]` and changes only the fields given. An unknown space id is `422`. `label` and `sources` are read-only.
 
-- Defaults: `cloud` is `ask`; `never_send` is `messages`, `mail`, `health`, `money`, `location`. `mail` joined in 0.10: it mixes your private life with other people's words more than anything else June reads. A server that already has a saved list keeps it, and the app may suggest adding `mail`.
+- Defaults: `cloud` is `ask`; `never_send` is `messages`, `mail`, `meetings`, `health`, `money`, `location`. `mail` joined in 0.10: it mixes your private life with other people's words more than anything else June reads. A server that already has a saved list keeps it, and the app may suggest adding `mail`. `meetings` joined in the next contract version. A server set up before it gets `meetings` added at its first start, since that only keeps more at home, and Today shows a card that says so, once (see Meetings now stay home below).
 - **Loosening needs your OK (new in 0.10).** A change that sends more to the cloud (`cloud` toward `allowed`, a source taken out of `never_send`, a space's `cloud` loosened, `keep_action_items` turned on) is a `policy.change` proposal (tier `auth`). `PATCH` applies the stricter part of a change at once and answers with the rest waiting in `proposal`. It applies when you approve. Older apps see the setting unchanged and the proposal on Today.
 - **A server that runs on Claude** (`/status` `brain.where` is `cloud`) has no model at home, so `cloud` is `allowed` and can't be set to `never` (`409 conflict`). No consent questions are asked. `never_send`, and a space whose `cloud` is `never`, still win: that content never goes to the cloud, and June answers without it.
-- `never_send` takes the source ids (see Setup), connector ids (`con_…`), `money`, and since 0.11 app ids (`app_…`), so what an app returns and its notes stay home; anything else is `422`. Recordings are always in it, and are not listed, and so are meeting transcripts (since 0.11).
+- `never_send` takes the source ids (see Setup), `meetings` (new in the next contract version), connector ids (`con_…`), `money`, and since 0.11 app ids (`app_…`), so what an app returns and its notes stay home; anything else is `422`. The audio of a recording always stays home, whatever the list says, and is not listed.
+- **Meetings (new in the next contract version).** `meetings` covers meetings June records (their notes, transcript and title, and facts kept from them) and meetings from a notes service. While it is in `never_send`, nothing of a meeting goes to a cloud agent: not its title in the calendar June reads, not a fact that came from it, not its notes or words. A push about a meeting carries only the generic words whatever the list says: taking meetings out lets Claude read them, not the push service. Taking it out waits for your OK like any source taken out of `never_send` (see Loosening needs your OK). Its line in the signed content names meeting notes and transcripts and says Claude may read them. Even with `meetings` out, a model at home writes the notes wherever there is one: Claude writes them only on a server with no model at home, from a transcript that is masked and fenced as outside text first.
+- **Meetings now stay home (new in the next contract version).** On a server set up before `meetings` joined the list, Today shows one card that says so (`kind` `other`, `tag` `Privacy`), with two `server` actions: `act_meetings_keep` ("Keep at home") and `act_meetings_let_claude` ("Let Claude read meeting notes and transcripts"). Keep at home changes nothing. The other asks for the same change as taking `meetings` out of the list, in the same request for your OK. No answer keeps meetings home. The card stays until one is pressed, and doesn't come back.
 - `remembered` is read-only: `PATCH` ignores it. Use `DELETE /consents/{id}` to take one back; an unknown id is `404`.
 - With `agent: "auto"`, the server picks local or cloud per message. It stays local when the message touches anything in `never_send`, or when `cloud` is `never`.
 - An image counts as content. With `auto`, it goes to the cloud only when `shares` lists it (for example `"1 photo"`).
@@ -751,7 +779,7 @@ Owed    { "text": "Send the quote", "due": "2026-12-04"?, "to": "Sam"? }
 
 - Recording happens on the phone, with everyone's knowledge; the app says so on screen. Notes go to the wiki and the day page.
 - Upload is one request, up to 500 MB. A failed upload is sent again from the start; a second recording while one is `processing` is `409 conflict`. Since 0.11 a recording can be sent in parts instead (below).
-- The server deletes the audio once the notes exist. Recordings never go to a cloud agent (they are always in `never_send`).
+- The server deletes the audio once the notes exist. The audio never goes to a cloud agent. The notes and the transcript follow `meetings` in `never_send` (see Privacy).
 - June joining video calls by itself is not in this version.
 
 ### Recording in parts, notes at home (new in 0.11)
@@ -786,6 +814,7 @@ Transcript { "meeting_id": "mtg_…", "segments": [ { "at_s": 0, "until_s": 12, 
 - **A recording from a device you removed (new in the next contract version).** A recording the phone sent in full, from a device that was removed before the notes were written, is not transcribed on its own: the server cannot tell a lost phone's own audio from a stranger's. It is held, with its audio, and Today gets a `kind` `other` card, tag `Held`, titled "A recording from '<device name>', which you removed, wasn't transcribed". The name is the one the device gave when it paired, shown cut to letters, digits, spaces, hyphens, dots and underscores. The card has two `server` actions: "Transcribe" (`act_transcribe`) goes on as `POST …/recording/retry` would, and "Delete" (`act_delete_recording`) deletes the audio and leaves one line in What June Did. The card goes with either. A held recording that is left is deleted after 24 hours, as a failed one is. The card is not raised for an upload that was only partly received when the device was removed: the server stops reading it and drops everything of it, and What June Did says an upload from a removed device was dropped.
 - **States.** `progress.stage` is `uploading` while parts arrive (no `percent` while it's still recording), then `transcribing` (with `percent`), `writing` (the notes), and `done` or `failed` (`detail` says why). `recording` stays `processing` through all of them and becomes `done` at the end, so older apps keep working.
 - The transcript stays at home with the meeting. What others said is outside text: facts from it go to the wiki with `origin` `outside`.
+- **No model at home (new in the next contract version).** On a server with no model at home, while `meetings` is in `never_send`, the notes wait: `progress.stage` stays `writing` and `detail` says so. They are written once a model may read the transcript.
 
 ### Meetings from a notes service (new in 0.6)
 
@@ -1075,7 +1104,8 @@ NotificationSettings { "on": true,
 - The payload's `june` object tells the app what to open: `{ "card_id"?, "proposal_id"?, "revision"?, "read_outside": true?, "notification_id"?, "link": "june://…" }`. A proposal can be denied from the notification. Since 0.10 only a `tap` proposal can be approved there: the action needs the phone unlocked, fetches the proposal, checks its `revision` against the payload's, and signs the intent with the `tap` key (`POST /proposals/{id}`, as usual). An `auth` proposal opens the app, for Face ID.
 - **After outside text, open the app.** A proposal with `read_outside` (June raised it because the task read outside text) can't be approved from the notification, even a `tap` one: the notification offers Deny and Open only, and the app's card shows the full address, text or arguments. The server can't tell a notification approval from one given in the app, so this is a rule the app keeps. For a device that doesn't sign (an older app, which doesn't know the field), the server leaves `proposal_id` and `revision` out of such a push, so the notification can only open the app.
 - **Private notifications (new in 0.10).** With `private` on, a push carries no words: the alert says "June has something for you", and `june` carries the same ids as always and `notification_id`, with a `link` of `june://today`. It carries no `revision`, and its category is the one that only opens the app, so a notification with no words never offers Approve or Deny. The app's notification extension fetches the words with `GET /notifications/{id}` from the home server and puts them in, and with them the real `category`, the `revision` and the `june` object with the real `link`. So Approve and Deny appear on the lock screen only once the words have been fetched and are showing, and Approve checks the fetched `revision` as above. If the extension can't reach the server in time, the plain alert stays and only opens the app. Apple sees ids, nothing else. Only a paired device with a push registration (`PUT /devices/push`) may fetch; for anything else, an unknown id or one older than 24 hours, the answer is `404`. `fetches: true` in `PUT /devices/push` says the app can do this; a device whose app didn't send it gets the plain alert, with no words and no `notification_id`, while `private` is on. `private` is on for a new setup. A server set up before 0.10 keeps its current setting (off). Turn it off in the app's notification settings (`PATCH /notifications` with `"private": false`).
-- The server sends at most one notification per card. A card that changes doesn't notify again, except when it starts needing you.
+- The server sends at most one notification per card. A card that changes doesn't notify again, except when it starts needing you, and except for one reminder while a Desk task waits for you in the browser (new in the next contract version): a `needs_you` push with the same `june` object as the first, before the task stops waiting.
+- **Person checks (new in the next contract version).** At most three requests for a person check in an hour reach you as a push, across all sites; more wait on the Today card with no push. A site's push names its registered domain only (see Browser).
 
 ## Siri, widgets and Live Activities (new in 0.11)
 
@@ -1151,13 +1181,14 @@ JobRun { "id", "at", "result": "running|done|failed|skipped|asked", "summary": "
          "activity_ids": ["atv_…"]?, "proposal_ids": ["prop_…"]? }
 ```
 
-- **What's listed.** Everything June will do without you asking at the time: a reminder or a Desk task you or she scheduled, once or on a repeat (`reminder`, `task`); her check-ins (`check_in`); each app's background part (`app`, with `app_id`); and the nightly work (`nightly`: learning and the memory test). Not proposals waiting for you, and not tasks already running.
+- **What's listed.** Everything June will do without you asking at the time: a reminder or a Desk task you or she scheduled, once or on a repeat (`reminder`, `task`); her check-ins (`check_in`); each app's background part (`app`, with `app_id`); and the nightly work (`nightly`: learning and the memory test). Not proposals waiting for you, and not tasks already running. The `app` and `nightly` rows are for reading: `can_change` and `can_delete` are `false`, and what each can do is below. A `nightly` row is listed once a night has run.
 - `when` says when it runs, in words. `at` and `repeat` are the same for one you can change: `at` is its next time, and `repeat` is `once`, `daily`, `weekdays` or `weekly`. `next_at` is left out when it's paused or won't run again. `last` is the newest run; `GET /jobs/{id}/runs` has the rest, for 30 days.
 - `acts` says what a run may do: `tells` (it only tells you, as a reminder or a check-in does), `asks` (it may propose, and you approve), or `acts` (it may act on its own, under its grants or a Just do it setting). `grant_ids` are the grants whose `source` is this job: they cover its runs (see Grants).
 - **Result.** `done`, `failed` (with `summary`), `skipped` (June was paused, or a machine was down), or `asked`: something needed you, and `proposal_ids` names the proposals. `task_id` is the Desk task a run made, and `activity_ids` what it changed.
-- **Pause** stops its runs until you resume, and a run in progress stops before its next step. **Resume** (`paused: false`) and pause apply at once. Pausing an app's job pauses its background part only.
-- **Run now** starts a run as if its time had come, with the same trigger and grants. A job already running is `409 conflict`.
-- **Delete** removes it and ends its grants. App jobs, check-ins and the nightly work can't be deleted (`can_delete: false`, `409 conflict`): pause them, or remove the app.
+- **Pause** stops its runs until you resume, and a run in progress stops before its next step. **Resume** (`paused: false`) and pause apply at once. **An app's job is paused on the app, not here:** `PATCH /jobs/{id}` on an `app` or `nightly` row is `409 conflict`, and an app's background part is paused and resumed with `PATCH /apps/{app_id}` and `{ "paused": true }` (resuming an app June paused waits for your OK there, see App packages). The row's `paused` follows the app, and pausing the app pauses its background part only. The nightly work has no pause: it is set up on the home server, outside the app.
+- **Run now** starts a run as if its time had come, with the same trigger and grants. A job already running is `409 conflict`. An `app` or `nightly` row can't be run from here (`409 conflict`).
+- **Delete** removes it and ends its grants. App jobs, check-ins and the nightly work can't be deleted (`can_delete: false`, `409 conflict`): pause a check-in here, pause an app's on the app, or remove the app.
+- **What an `app` or `nightly` row holds.** `when` is the app's own words for its schedule (`Every 15 minutes`) and `acts` is `tells`; the nightly row's `acts` is `acts`. They have no `next_at` and no `last`, and `GET /jobs/{id}/runs` is an empty list for them (an app's runs are in its own log). An `app` row carries `app_id`, and its `id` is `job_app_` and the app's id.
 - **Changing what or when.** On a job that `tells` or `asks`, `PATCH` with `at`, `repeat` or `prompt` applies at once. On a job that `acts`, it's signed like what the job does: a `job.change` proposal, tier `auth` when any of its grants was signed with `auth` and `tap` otherwise, whose content is the job as it will be. It applies once you approve it. June changing a job herself is always a proposal. Jobs with `can_change: false` (apps, check-ins, the nightly work) change where they're made: the app's settings, the server's config. A bad `at` or `repeat` is `422`.
 - Making a job stays in chat ("every weekday at 7:30, file my newsletters"), as `job.create` (0.10).
 - Each run's decisions are in the gate's log with `trigger` `schedule` and `source` the job id (an app's runs: `trigger` `app` and the app's id). What it changed is in What June Did.
@@ -1218,17 +1249,17 @@ Every phone, tablet or program that holds a token, and what it may do.
 
 ```jsonc
 Device { "id": "dev_…", "name": "iPhone", "scope": "app|mcp|read", "paired_at", "last_seen_at"?,
-         "signs": true, "can_approve": true, "this_device": true?, "proposal_id": "prop_…"?,
+         "signs": true, "can_approve": true, "waiting": true?, "this_device": true?, "proposal_id": "prop_…"?,
          "via": "pairing|sign_in"?, "returns_to": "https://claude.ai"?, "access": Access?,
          "client": "ios|web"?, "passkey": { "fingerprint": "<hex>", "provider": "Windows Hello"? }? }
 Access { "read": "all|some|none", "kinds": ["person", "project"]?, "write": true }
 ```
 
-- `signs`: the server has its keys (for a web device, its passkey). `can_approve`: it can approve now, as an `app` device that was let in and either signs or, while signed only is off, has no keys (never a web device). `proposal_id`: the `device.add` proposal it is waiting on, if any.
+- `signs`: the server has its keys (for a web device, its passkey). `can_approve`: it can approve now, as an `app` device that was let in and either signs or, while signed only is off, has no keys (never a web device). `proposal_id`: the `device.add` proposal it is waiting on, if any. `waiting` (new in the next contract version) is `true` on a device that hasn't been approved yet, and left out otherwise (see Waiting for approval); its token opens nothing but its status, and you remove it with `DELETE /devices/{id}` or by denying its request.
 - `this_device` marks the device asking. `last_seen_at` is its last request, within five minutes.
 - `client` and `passkey` are new in 0.11 (see Web client). Left out on an `app` or `read` device, `client` is `ios`. An `mcp` device has none.
 - In `/devices/push` and `/devices/keys`, `push` and `keys` mean the calling device; they aren't ids. Device ids start with `dev_`.
-- Unpairing needs only an `app` token, since it only takes power away, and any `app` device can unpair any other. To unpair the calling device, use `DELETE /pair`. For a lost phone with no other device at hand, the server's command line lists and unpairs devices too.
+- Unpairing needs only an `app` token, since it only takes power away, and any `app` device can unpair any other (a device that is still waiting for approval can unpair only itself: see Waiting for approval). To unpair the calling device, use `DELETE /pair`. For a lost phone with no other device at hand, the server's command line lists and unpairs devices too.
 - New devices and unpairings go in the gate's log. A device not seen for 90 days, or an `mcp` or `read` device not seen for 30, gets a Today card offering to unpair it, with a `link` to `june://devices` and a `server` action Keep that asks again after the same time.
 
 | Scope | May use | Made by |
@@ -1275,7 +1306,7 @@ The `…JSON` types are WebAuthn Level 3's JSON forms (what `PublicKeyCredential
 1. During a pairing window, the browser sends `POST /pair` with `client: web`. The answer has no `token`: it sets the session cookie. `can_approve` is `false` until the device has a passkey. A web device never approves unsigned, even while signed only is off, and never counts in the gate's `unsigned_approvers`.
 2. `POST /web/passkey/options` returns options for `navigator.credentials.create()`: `rp.id` is the host of the base address and `rp.name` is `June`; `user.id` is 16 random bytes this server keeps for you; `challenge` is 32 random bytes, good once and for 5 minutes; `pubKeyCredParams` are ES256 (-7), Ed25519 (-8) and RS256 (-257); `authenticatorSelection` is `{ "residentKey": "required", "userVerification": "required" }`; `attestation` is `none`; and `excludeCredentials` lists the passkeys already registered.
 3. `POST /web/passkey` sends the result. The server checks `type` `webauthn.create`, the challenge, the origin, the rp id hash, and that user present and user verified are set, and keeps the public key, the credential id, the sign count and the authenticator's AAGUID. One passkey per web device: a second is `409 conflict`. The passkey is the device's keys: `PUT /devices/keys` is `409 conflict` for a web device, and on a new server whose first `app` device is a web one, signed only turns on when it registers its passkey (as 0.10 does for a phone that pairs with keys).
-4. As for a phone (0.10), if a device that signs is already paired, a `device.add` proposal (tier `auth`) goes to it, and `can_approve` stays `false` until it's approved. Its content names the browser, its scope, the passkey's fingerprint (SHA-256 of its public key in COSE form) and, when the AAGUID says, the passkey's provider ("iCloud Keychain", "Windows Hello").
+4. While a phone that signs is paired, the browser waits (see Waiting for approval): its session is switched on by your approval, and until then it may call only `GET /pair` and the two passkey routes (steps 2 and 3). A `device.add` proposal (tier `auth`) goes to the devices that sign when it has made its passkey, and its check code is made from that passkey. Its content names the browser, its scope, the passkey's fingerprint (SHA-256 of its public key in COSE form) and, when the AAGUID says, the passkey's provider ("iCloud Keychain", "Windows Hello").
 
 **The session.**
 
@@ -1306,7 +1337,7 @@ The web client signs the same bytes the phone does (see Signed approvals). The W
 
 **What else.**
 
-- A web device is `app` (it approves once let in) or `read` (it only looks, like a screen on the wall). A `read` web device makes a passkey too, only to sign in again, and may use the `/web/…` routes for that; it never approves, so it needs no `device.add`. `mcp` doesn't pair from a browser.
+- A web device is `app` (it approves once let in) or `read` (it only looks, like a screen on the wall). A `read` web device makes a passkey too, only to sign in again, and may use the `/web/…` routes for that; it never approves, but while a phone that signs is paired it waits for your approval like any other device (new in the next contract version). `mcp` doesn't pair from a browser.
 - Where this document asks for Face ID, a web device's `auth` assertion (user verified set) counts the same. So an `app` web device can let in a new device or an outside app's sign-in (see Outside apps).
 - It gets no pushes and no phone tasks in this version, and calls stay on the phone.
 - A passkey saved in a password manager that syncs (iCloud Keychain, Google Password Manager, 1Password) can approve from any device that opens that manager. `passkey.provider` says which, so you can tell.
@@ -1456,16 +1487,43 @@ June has its own web browser on the home server. You can watch it and take it ov
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/browser` | `{ "state": "idle|working|needs_you|yours", "url"?, "title"?, "note"? }` |
+| GET | `/browser` | `{ "state": "idle|working|needs_you|yours", "url"?, "title"?, "site"?, "host"?, "note"?, "help": BrowserHelp? }` |
 | GET | `/browser/live` | WebSocket (below) |
 
 - `working`: June is using it. `needs_you`: June stopped and needs you to do something (a captcha, a one-time code, a check it can't do); `note` says what, in a few words. `yours`: you have it, and June waits until you hand it back.
 - `/browser/live` upgrades to a WebSocket. Send the same `Authorization` header with the handshake. If the device is forgotten while connected, the server closes the socket with code 1008.
-  - Down: `{"type":"frame","image":"<base64 JPEG>","width":1280,"height":800}` whenever the page changes, at most about ten a second; `{"type":"page","url","title"}`; `{"type":"state","state","note"?}`.
-  - Up: `{"type":"tap","x","y"}` and `{"type":"scroll","x","y","dx","dy"}` in frame pixels; `{"type":"text","text"}` types at the focus; `{"type":"key","key":"Enter|Tab|Backspace|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight"}`; `{"type":"go","url"}`; `{"type":"back"}`; `{"type":"hand_back"}`.
+  - Down: `{"type":"frame","image":"<base64 JPEG>","width":1280,"height":800}` whenever the page changes, at most about ten a second, and about twenty while your finger is down (`pointer`); `{"type":"page","url","title","site"?,"host"?}`; `{"type":"state","state","note"?,"help"?}` (`site`, `host` and `help` new in the next contract version).
+  - Up: `{"type":"tap","x","y"}` and `{"type":"scroll","x","y","dx","dy"}` in frame pixels; `{"type":"text","text"}` types at the focus (while `help` is `person_check`, never into a password or card field: see `warning`); `{"type":"key","key":"Enter|Tab|Backspace|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight"}`; `{"type":"pointer","phase":"down|move|up","x","y"}` in frame pixels (new in the next contract version, below); `{"type":"go","url"}`; `{"type":"back"}`; `{"type":"hand_back"}`.
   - Any input from you makes the state `yours`: June stops using the browser until `hand_back`, or until two minutes pass with no input from you.
 - When June needs you, the browser's state is `needs_you`, and a Today card (with a `link` action to `june://browser`) and a chat message say so.
 - Sign-ins use your password manager. Each one is a proposal (`kind: other`, "Sign in to example.com", with the account name, never the password) and happens only when you approve it. The password goes from the password manager into the page; June's model never sees it.
+- `site` and `host` (new in the next contract version) say where the page is: `host` is its full host, and `site` its registered domain (`shop.example` for `pay.shop.example`), from the server's own list of public suffixes. Both are there whenever `url` is. Show both, all the time you have the browser: a page that pretends to be a check must not hide where it is. Both are plain ASCII: a name in another script comes as punycode (`xn--…`), as the browser's address has it. Show it as it is, never turned back into letters, and inside fixed words, never as a title on its own: a registered name is the site owner's choice, and a sentence fits in one.
+
+### What June asks you for (new in the next contract version)
+
+```jsonc
+BrowserHelp { "reason": "person_check|one_time_code|sign_in|payment|other", "site"?: "shop.example", "host"?: "pay.shop.example",
+               "done"?: true, "warning"?: "password_field|card_field" }
+```
+
+```json
+{"state": "needs_you", "url": "https://pay.shop.example/cart", "title": "Just a moment...", "site": "shop.example", "host": "pay.shop.example", "note": "shop.example is checking for a person", "help": {"reason": "person_check", "site": "shop.example", "host": "pay.shop.example"}}
+{"state": "yours", "url": "https://pay.shop.example/cart", "title": "Your cart", "site": "shop.example", "host": "pay.shop.example", "help": {"reason": "person_check", "site": "shop.example", "host": "pay.shop.example", "done": true}}
+{"state": "yours", "url": "https://login.shop.example/", "title": "Sign in", "site": "shop.example", "host": "login.shop.example", "help": {"reason": "person_check", "site": "shop.example", "host": "pay.shop.example", "warning": "password_field"}}
+```
+
+- `help` is on `GET /browser` and on the `state` message from the moment June asks until you hand the browser back: while `needs_you`, and while `yours`. It goes when you hand back, after two minutes without input, or when June stops waiting. `note` stays as it is.
+- `reason` is what June needs: `person_check` (a captcha, a "verify you are human" page), `one_time_code`, `sign_in` (the end of a sign-in), `payment` (checking out by hand, see Buying) or `other`. Read an unknown value as `other`. `site` and `host` say where June asked (the top-level `site` and `host` say where the page is now), and are left out on a blank page. The Today card and the push name the `site` only, in words such as "shop.example is checking for a person", so a long made-up host can't carry a message into a notification.
+- `done`, only with `person_check` so far: the check is gone from the page, so the app may offer to give the browser back at once. It can go away again if the check comes back. It never changes who has the browser: June doesn't take it back before two minutes without input.
+- `warning`, only with `person_check`: a password field (`password_field`) or a card field (`card_field`) is on the page now, or has the focus (the one with the focus comes first). Show it plainly, for example "A person check never needs your password." It goes when the field does. Read an unknown value as a warning all the same. While `help` is `person_check`, nothing fills a password or a card into the page, from June or from your password manager. While `help` is `person_check`, the server drops `text` sent while a password or card field has the focus, and says so in `warning`. To sign in, hand back: June asks again with `sign_in`.
+- **Person checks.** June never solves a person check and never tries to get past one. When her browser meets one, she stops and asks you, with `reason` `person_check`: once per registered domain in 30 minutes, and a site you handed back unsolved isn't opened again for 30 minutes. A site that turns automated browsers away she reports and leaves: her words say the site doesn't let her browser in and that taking over wouldn't help, so you can open it in your own browser.
+- **Your finger.** `pointer` is for sliders, drag puzzles and press-and-hold; keep `tap` for taps. `down` makes the browser `yours`, like any input. Send moves at most about 30 a second (the server drops faster ones, never a `down` or an `up`), and always end with `up`, also when the gesture is cancelled. The server lets go by itself after 10 seconds without a `pointer` message, on `hand_back`, and when the socket closes.
+
+```json
+{"type": "pointer", "phase": "down", "x": 640, "y": 412}
+{"type": "pointer", "phase": "move", "x": 702, "y": 414}
+{"type": "pointer", "phase": "up", "x": 905, "y": 415}
+```
 
 ## Research (new in 0.11)
 
@@ -1488,6 +1546,38 @@ A "don't ask again" waits for your OK.
 
 - **Changed: `remember: true` on `POST /consents/{id}`.** The answer is still `204` and holds for this once. The standing yes is a loosening (see Loosening needs your OK, 0.10), so it waits as a `policy.change` proposal (tier `auth`) on Today and is remembered only when you approve it.
 - **For the app:** nothing to change. It already shows `policy.change` proposals on Today.
+
+A new device waits for you.
+
+- **Changed: a new device opens nothing until you approve it.** While a phone that signs is paired, every new device, of any kind, is *waiting*: its token answers `403 not_approved` on every route, stream and socket except `GET /pair` (and, for a browser, its two passkey routes). Approval switches the same token on. One hour with no answer, a denial or a restart of June removes it. The first device on a server where no phone signs pairs with the code alone, as before. See Waiting for approval.
+- **New: `GET /pair`**, a device's own status (`PairStatus`: `state`, `ends_at`, `name`, `check_code?`), and nothing else; `waiting` on `POST /pair` and on `Device`; the error code `not_approved` (403); a check code, made from the device's key, on the waiting device and on the request.
+- **Changed: the request** is made for every kind of device, says the name only inside fixed words, and says when the device paired, how it reached June, what kind it is and what it may do. `POST /pair` gives a waiting device no `proposal_id`.
+- **Changed: at most three devices wait at once** (a fourth pairing is `409 conflict`), and the wait is one hour.
+- **New: the terminal** lists waiting devices (`june devices`) and approves one (`june devices approve <id>`).
+- **Nothing else changes** on a server with no phone that signs, or for a device that was already let in.
+
+Meetings stay home.
+
+- **New: `meetings` in `never_send`,** on by default. While it is there, nothing of a meeting goes to a cloud agent. Taking it out is a `policy.change` proposal that names notes and transcripts, and a model at home still writes the notes wherever there is one. A push about a meeting never carries its words, in the list or out of it.
+- **New: a card on a server set up before,** once: meetings now stay home, Keep at home or Let Claude read meeting notes and transcripts.
+- **Changed: no model at home.** With `meetings` in the list, a meeting's notes wait, and `progress.detail` says so.
+- **For the app:** a row for `meetings` in the never-send settings. The card uses the card and `server` action shapes there are.
+
+Person checks.
+
+- **New: `site` and `host` on the browser and its `page` message.** The registered domain and the full host of the page, to show all the time you have it. See Browser.
+- **New: `help` on the browser's state.** `BrowserHelp`, with `reason`, `site`, `host`, `done` and `warning`, on `GET /browser` and the live `state` message from June's ask until you hand back. See Browser.
+- **New: no typing into a password or card field during a person check.** While `help` is `person_check`, the server drops `text` sent while a password or card field has the focus, and says so in `warning`. See Browser.
+- **New: `pointer` up the live socket.** Press, move and let go, for sliders and drag puzzles. Frames are paced: about ten a second, about twenty while your finger is down.
+- **New: `waiting_for` and `until` on `Task` and its `status` event**, while a Desk task waits for you in the browser, and one reminder push before it stops waiting.
+- **Changed:** at most three pushes an hour for person checks; more wait on the Today card. See Notifications.
+- **Nothing else changes.** An older app shows `note` as before and never sends `pointer`; an app on an older server sees no `help`, `site`, `host` or `waiting_for`.
+
+App and nightly jobs are listed, for reading.
+
+- **Changed: `GET /jobs`.** Each installed app with a background part has an `app` row (with `app_id`), and the nightly work has a `nightly` row once a night has run. Both have `can_change: false` and `can_delete: false`. They have no `next_at` and no `last`.
+- **Changed: `PATCH /jobs/{id}`, `POST /jobs/{id}/run` and `DELETE /jobs/{id}`** on those rows answer `409 conflict` with words that say where to do it. An app's background part is paused with `PATCH /apps/{app_id}`.
+- **For the app, in Jobs:** for a row of kind `app` or `nightly`, don't offer Pause, Resume, Run now or Delete on the Jobs screen. Point an `app` row to the app's own page. Pausing and running them here is not built; it may come in a later version.
 
 ### 0.12
 
