@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.12"
+VERSION = "0.13"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -555,15 +555,41 @@ NIGHT = {
 
 TASK_STATUS = OneOf("working", "needs_you", "done", "failed")
 AGENT = {"id": ident, "name": text, "model": text, "where": OneOf("local", "cloud"), "ready": boolean}
-TASK = {"id": ident, "title": text, "agent_id": ident, "status": TASK_STATUS, "updated_at": iso_time}
+TASK = {
+    "id": ident, "title": text, "agent_id": ident, "status": TASK_STATUS, "updated_at": iso_time,
+    "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time),  # 0.13: a task waiting for you in the browser
+}
 TASK_EVENTS = {
     "step": {"summary": text},
     "message": MESSAGE,
     "approval": {"id": ident, "title": text, "command": text, "explain": text, "proposal_id": Opt(prefixed("prop_"))},
     "change": {"label": text, "before": text, "after": text},
-    "status": {"status": TASK_STATUS},
+    "status": {"status": TASK_STATUS, "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time)},  # 0.13: the two waiting fields
     "steer": STEER,  # 0.11
 }
+
+# --- browser (0.13: site, host, help and pointer; the rest since 0.5) ---------
+
+
+def only_true(value, path):
+    assert value is True, f"{path}: expected true (left out otherwise), got {value!r}"
+
+
+BROWSER_STATES = OneOf("idle", "working", "needs_you", "yours")
+BROWSER_HELP = {
+    "reason": OneOf("person_check", "one_time_code", "sign_in", "payment", "other"), "site": Opt(text), "host": Opt(text),
+    "done": Opt(only_true), "warning": Opt(OneOf("password_field", "card_field")),
+}
+BROWSER_STATUS = {
+    "state": BROWSER_STATES, "url": Opt(text), "title": Opt(text), "site": Opt(text), "host": Opt(text), "note": Opt(text),
+    "help": Opt(BROWSER_HELP),
+}
+BROWSER_LIVE_DOWN = {  # the messages /browser/live sends, by type
+    "frame": {"type": OneOf("frame"), "image": text, "width": integer, "height": integer},
+    "page": {"type": OneOf("page"), "url": text, "title": text, "site": Opt(text), "host": Opt(text)},
+    "state": {"type": OneOf("state"), "state": BROWSER_STATES, "note": Opt(text), "help": Opt(BROWSER_HELP)},
+}
+BROWSER_POINTER = {"type": OneOf("pointer"), "phase": OneOf("down", "move", "up"), "x": number, "y": number}
 
 # --- setup ------------------------------------------------------------------
 

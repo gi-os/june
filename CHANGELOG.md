@@ -5,6 +5,9 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 ## Unreleased
 
 - **Today, a day and the Map are lighter on the server when a lot is imported.** Each imported file is read once for all that a screen shows, the Map's places are worked out once until something changes, and Today's stream no longer holds up other requests while it works out its first batch.
+### Added
+
+- **Person checks.** When a page in June's browser checks for a person (a captcha, "verify you are human"), June stops and asks you, naming the site and the kind of help. You finish it on your phone, with press, move and let go for sliders. She never solves one or tries to get past one, and a site that turns automated browsers away gets a plain answer. A Desk task waits for you up to 12 hours (`[browser] wait_for_you_hours`) with one reminder. June remembers which sites usually ask (`june browser sites`, `forget` and `clear`).
 
 ### Security
 
@@ -12,6 +15,11 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 ### Changed
 
 - **Going back to 0.6.0 after 0.7.0 has started.** The rollback steps are written down (`server/docs/deploy.md`, `docs/releases.md`, `docs/autonomy.md`): put `sentinel.json.before-autonomy` back as `sentinel.json` before the old version starts, or it runs without the profile, caps and verdicts. What you changed under Autonomy since is not carried back. `june doctor` shows a "Rollback" line on a server that has the kept file.
+- **Nothing secret goes into a page during a person check.** While June waits on you for a check, nothing fills a password or a card, and what you type into a password or card field doesn't go in. A page can't ring your phone with fake checks more than once per site in 30 minutes, or more than three times an hour. A Desk task that waited for you comes back with no grants.
+
+### Contract
+
+- API contract 0.13, with the changes in the list at the end of [docs/api.md](docs/api.md): person checks (`help` on the browser's state, `site` and `host` on every page), press, move and let go in the live view (`pointer`), and a Desk task that waits for you (`waiting_for` and `until`). An older app on this server shows the browser as before.
 
 ## 0.7.0 (2026-12-03)
 
