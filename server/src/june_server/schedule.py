@@ -29,6 +29,7 @@ import json
 import logging
 import re
 import secrets
+import time
 from types import SimpleNamespace
 
 from . import clock
@@ -45,6 +46,7 @@ REPEATS = ("daily", "weekdays", "weekly")
 MOST_ITEMS = 30
 MOST_BY_JUNE = 20  # of those, what June makes: the rest is kept for the ones you make yourself
 MOST_AHEAD = dt.timedelta(days=366)
+SWEEP_EVERY = 30.0  # seconds between looks at the devices that wait: their time is kept to the minute, and the schedule looks every second
 POLL = 1.0  # seconds between looks at what is due: a job starts at most this late (a time is kept to the minute)
 LATE = {"reminder": dt.timedelta(days=1), "task": dt.timedelta(hours=2)}  # how late one may still fire
 RETRY = dt.timedelta(minutes=5)  # a task that couldn't start (no model right now) is tried again after this
@@ -188,6 +190,7 @@ class Schedule:
         self._path = state.settings.server.data_dir / "schedule.json"
         self._job: asyncio.Task | None = None
         self._lock = asyncio.Lock()
+        self._swept = float("-inf")  # when the devices that wait were last looked at (``time.monotonic``)
         self.items: list[Item] = []
         self.fired: list[dict] = []  # reminders shown today, so their cards come back after a restart
         if state.real:
@@ -319,12 +322,26 @@ class Schedule:
     def _due(item: Item, now: dt.datetime) -> bool:
         return item.at <= now and (item.retry_at is None or item.retry_at <= now) and not item.paused
 
+    def _look_at_devices(self) -> None:
+        """A device that waits (for its owner's OK, or for the right to approve) is removed when its time has run out, whether or
+        not it calls: looked at every ``SWEEP_EVERY`` seconds. It never keeps the schedule from what is due: a state that has no
+        such look (a test's stand-in) or whose look fails is skipped."""
+        sweep = getattr(self.state, "sweep_devices", None)
+        if sweep is None or time.monotonic() - self._swept < SWEEP_EVERY:
+            return
+        self._swept = time.monotonic()
+        try:
+            sweep()
+        except Exception as problem:  # noqa: BLE001 - the look is a bonus to the schedule's own work
+            log.warning("Looking at the devices that wait failed (%s)", type(problem).__name__)
+
     async def tick(self, now: dt.datetime | None = None) -> list[str]:
         """Do what is due. Returns the ids that fired (for tests and the log)."""
         async with self._lock:
             now = now or clock.now()
             self._sync_cards(now)
             self.state.phone.sweep(now)  # a phone task nobody picked up in 7 days fails
+            self._look_at_devices()
             done: list[str] = []
             for item in sorted((i for i in self.items if self._due(i, now)), key=lambda i: i.at):
                 if item not in self.items:  # cancelled while an earlier one was starting
