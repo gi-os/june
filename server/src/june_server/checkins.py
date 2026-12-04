@@ -393,7 +393,7 @@ class Checkins:
         outcome = state.stream.offer(
             from_="check_in", title=title, body=body, evidence=used, kind_key=f"check_in:{sort}" if sort else "check_in",
             subject="|".join(sorted(e.ref.id for e in used)), id=f"{CARD_PREFIX}{number}", check_text=said, drop_unchecked=True,
-            now_only=True, tag=None, stale_at=(posted_at + dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0),
+            now_only=True, tag=None, stale_at=self._stale_at(posted_at, used),
             actions=[Action(id=f"act_checkin_reply_{message_id}", label="Reply", kind="link", target="june://chat")],
             now=posted_at,
         )
@@ -408,6 +408,13 @@ class Checkins:
         self._append(entry)
         log.info("Checked in (%s today)", len(self.today(posted_at)))
         return "posted"
+
+    def _stale_at(self, now: dt.datetime, used: list[stream.Evidence]) -> dt.datetime:
+        """When a check-in goes if nobody touches it: the end of its day, or sooner, when the last calendar event it is about is over.
+        What you kept stays (Keep takes the time away)."""
+        midnight = (now + dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        ends = self.state.life.event_ends([e.ref.id for e in used if e.ref.kind == "calendar"], now)
+        return min(midnight, max(ends)) if ends else midnight
 
     def _said_in_the_cloud(self, entry: Checkin) -> bool:
         message = next((m for m in self.state.messages if m.id == entry.message_id), None)
