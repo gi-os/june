@@ -126,6 +126,57 @@ def test_the_check_ins_are_a_job_that_can_be_paused_but_not_changed_or_deleted(c
     assert client.delete("/v1/jobs/job_checkins").status_code == 409
 
 
+def with_apps(client, monkeypatch, *apps):
+    """Installed apps for the list: (id, name, has a background part, paused). The real install is tested in the app tests."""
+    store = june(client).packages.store
+    records = [SimpleNamespace(install_id=i, name=n, paused=p, installed_at="2026-11-01T10:00:00+00:00") for i, n, _, p in apps]
+    parts = {i: b for i, _, b, _ in apps}
+    words = SimpleNamespace(words=lambda: "Every 15 minutes")
+    monkeypatch.setattr(store, "all", lambda: records)
+    monkeypatch.setattr(store, "manifest", lambda record: SimpleNamespace(background="background.py" if parts[record.install_id] else "", schedule=words))
+
+
+def test_an_apps_background_part_is_listed_read_only_and_its_words_say_where_to_pause_it(client, monkeypatch):
+    with_apps(client, monkeypatch, ("app_loans", "Library loans", True, False), ("app_notes", "Notes only", False, False), ("app_old", "Old app", True, True))
+    apps = [j for j in client.get("/v1/jobs").json() if j["kind"] == "app"]
+    assert [(j["id"], j["title"], j["app_id"], j["paused"]) for j in apps] == [
+        ("job_app_app_loans", "Library loans", "app_loans", False),
+        ("job_app_app_old", "Old app", "app_old", True),  # paused ones last
+    ]
+    assert (apps[0]["can_change"], apps[0]["can_delete"], apps[0]["acts"], apps[0]["when"]) == (False, False, "tells", "Every 15 minutes")
+    assert "next_at" not in apps[0] and "last" not in apps[0]
+    assert client.get("/v1/jobs/job_app_app_loans").json()["title"] == "Library loans"
+    assert client.get("/v1/jobs/job_app_app_loans/runs").json() == {"items": []}
+    assert client.get("/v1/jobs/job_app_app_notes").status_code == 404  # no background part, no job
+    for call in (
+        lambda: client.patch("/v1/jobs/job_app_app_loans", json={"paused": True}),
+        lambda: client.post("/v1/jobs/job_app_app_loans/run", json={}),
+        lambda: client.post("/v1/jobs/job_app_app_loans/stop", json={}),
+        lambda: client.delete("/v1/jobs/job_app_app_loans"),
+    ):
+        answer = call()
+        assert answer.status_code == 409 and "app's own page" in answer.json()["error"]["message"]
+
+
+def test_the_nightly_work_is_listed_once_a_night_has_run_and_is_kept_on_the_home_server(client):
+    state = june(client)
+    state.nights.clear()
+    assert [j for j in client.get("/v1/jobs").json() if j["kind"] == "nightly"] == []
+    assert client.get("/v1/jobs/job_nightly").status_code == 404
+    state.nights.append(SimpleNamespace(date=dt.date(2026, 11, 30)))
+    (night,) = [j for j in client.get("/v1/jobs").json() if j["kind"] == "nightly"]
+    assert (night["id"], night["can_change"], night["can_delete"], night["paused"]) == ("job_nightly", False, False, False)
+    assert "next_at" not in night and "last" not in night
+    assert client.get("/v1/jobs/job_nightly/runs").json() == {"items": []}
+    for call in (
+        lambda: client.patch("/v1/jobs/job_nightly", json={"paused": True}),
+        lambda: client.post("/v1/jobs/job_nightly/run", json={}),
+        lambda: client.delete("/v1/jobs/job_nightly"),
+    ):
+        answer = call()
+        assert answer.status_code == 409 and "home server" in answer.json()["error"]["message"]
+
+
 def test_a_change_leaves_out_what_stays_and_never_sends_null(client):
     """``PATCH /jobs/{id}`` in the schema: ``paused``, ``at`` and ``prompt`` may be left out but are never null."""
     props = client.app.openapi()["components"]["schemas"]["JobPatch"]["properties"]
