@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import secrets
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -349,10 +350,15 @@ class PlaywrightBackend(Backend):
             kept = [cookie for cookie in await self._context.cookies() if cookie.get("expires") in (-1, None)]
             self.profile.mkdir(parents=True, mode=0o700, exist_ok=True)
             saved = self.profile / SESSION_COOKIES
-            handle = os.open(saved.with_suffix(".part"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(handle, "w") as file:
-                json.dump(kept, file)
-            os.replace(saved.with_suffix(".part"), saved)
+            handle, scratch = tempfile.mkstemp(dir=self.profile, prefix=".session-cookies.", suffix=".tmp")  # a fresh name, owner-only
+            try:
+                with os.fdopen(handle, "w") as file:
+                    json.dump(kept, file)
+                os.replace(scratch, saved)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(scratch)
+                raise
         except Exception as problem:  # the browser still stops
             log.warning("Couldn't keep the browser's session cookies: %s", type(problem).__name__)
 
