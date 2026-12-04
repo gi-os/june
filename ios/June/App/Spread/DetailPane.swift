@@ -4,6 +4,17 @@ import SwiftUI
 struct DetailPane: View {
     @Environment(AppStore.self) private var store
 
+    /// On the iPad the tab bar floats at the top of the window and runs across the gutter, over the start of this page's
+    /// navigation bar, so the page's title was half covered. The page starts below the bar instead. On the Mac the bar
+    /// sits in the title bar, above the page, so nothing is added there.
+    static var topInset: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        0
+        #else
+        54
+        #endif
+    }
+
     var body: some View {
         ZStack {
             Color.gridPaper.ignoresSafeArea()
@@ -15,6 +26,7 @@ struct DetailPane: View {
                     emptyState
                 }
             }
+            .safeAreaPadding(.top, Self.topInset)
         }
     }
 
