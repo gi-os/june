@@ -303,7 +303,7 @@ final class MockApps: @unchecked Sendable {
             .divider,
             .text("Sample numbers, kept on this phone.", style: .caption),
             .buttons([.init(actionId: "set_aside", label: "Move $50 to Savings", style: .plain),
-                      .init(actionId: "clear_expenses", label: "Clear Expenses", style: .destructive)])
+                      .init(actionId: "clear_expenses", label: "Clear expenses", style: .destructive)])
         ]
         return AppView(id: Self.budgetID, title: "Budget", pebble: .ochre, updatedAt: changed, blocks: blocks)
     }
