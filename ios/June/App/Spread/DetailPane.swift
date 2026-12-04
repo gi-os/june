@@ -11,7 +11,7 @@ struct DetailPane: View {
         #if targetEnvironment(macCatalyst)
         0
         #else
-        54
+        56
         #endif
     }
 
@@ -19,6 +19,9 @@ struct DetailPane: View {
         ZStack {
             Color.gridPaper.ignoresSafeArea()
             VStack(spacing: 0) {
+                // A spacer, not safeAreaPadding: a page that is its own NavigationStack keeps its bar at the top of the
+                // window whatever padding sits around it, but it does follow where its frame starts.
+                Color.clear.frame(height: Self.topInset)
                 if let detail = store.detail {
                     content(detail)
                         .environment(\.closeDetail, CloseDetailAction(id: 0) { store.closeDetail() })
@@ -26,7 +29,6 @@ struct DetailPane: View {
                     emptyState
                 }
             }
-            .safeAreaPadding(.top, Self.topInset)
         }
     }
 
