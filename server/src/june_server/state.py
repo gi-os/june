@@ -504,7 +504,7 @@ class State:
         self.onboarding = Onboarding(
             settings,
             uploads,
-            imported=lambda source: len(self.importer.items(source)),
+            imported=lambda source: len(self.importer.view(source)),
             pages_made=lambda: len(self.mine.store.pages()),
             style_source=self.style.available,
             style_enabled=self.style.enabled,
