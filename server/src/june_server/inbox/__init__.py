@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 from .. import clock
+from ..activity import MAIL_ORDERS
 from ..brain import ModelError
 from ..importer import clean
 from ..memory.held import HeldFacts, held_path
@@ -598,6 +599,23 @@ class Inbox:
                     self.store.mark_unread(thread.key, thread.version)
                 else:
                     self.store.mark_learned(thread.key, thread.version, verdict.card_data())
+                    if verdict.instructs and thread.source == "mail":
+                        self._tell_about_orders(thread)
+
+    def _tell_about_orders(self, thread: Thread) -> None:
+        """A mail tried to give June orders (the model that read it says so). Nothing it asked was done, and nothing is changed
+        about that: June has no tool while she reads. The owner is told, once for each thread: What June Did gets an entry,
+        so the evening recap has its line, and Today a card (``cards.py``). Both say who sent it by address and use none of
+        the mail's words."""
+        address = self.store.last_sender_address(thread.key)
+        try:
+            self.state.activity.record(
+                "other", "A mail tried to give June orders",
+                detail=f"From {address}. June ignored it." if card_builder.SAFE_ADDRESS.match(address) else "June ignored it.",
+                on_her_own=True, noun=MAIL_ORDERS, key=f"mail_orders:{thread.key}",
+            )
+        except Exception as problem:  # the log is a bonus: it never fails the reading
+            log.warning("Couldn't say that a mail tried to give orders (%s)", type(problem).__name__)
 
     @staticmethod
     def _facts(thread: Thread, verdict: learn.Verdict, owner: str) -> list[tuple]:

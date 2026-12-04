@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import re
 
 from .. import clock
 from ..models import Card, SourceRef
@@ -24,6 +25,9 @@ SOURCE_KIND = {"mail": "mail", "messages": "message"}
 LONGEST_WAIT = dt.timedelta(days=30)  # after this a reply is not worth a card
 SOON = dt.timedelta(days=3)
 MOST_AHEAD = 2
+ORDERS_FOR = dt.timedelta(days=7)  # how long the card about a mail that tried to give June orders stays on Today
+# What an address looks like when it is safe to put on a card: nothing a sender could use to carry words in.
+SAFE_ADDRESS = re.compile(r"^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
 
 
 def _id(*parts: str) -> str:
@@ -96,6 +100,38 @@ def _reply_card(source: str, threads: list[Thread], now: dt.datetime) -> Card | 
         body=body,
         actions=[],
         sources=[_source(t) for t in threads[:3]],
+        created_at=clock.now(),
+    )
+
+
+def _orders_card(store: InboxStore, threads: list[Thread], now: dt.datetime) -> Card | None:
+    """A mail the model that read it says tried to give June orders (``verdict.instructs``). June did none of it: she has no tool
+    while she reads. The card says so and who sent it, by address, and never has an action. None of the mail's words is on it: no
+    subject, no name as sent (a name is whatever its sender wrote), only a yes or a no from the model and the address."""
+    flagged = sorted(
+        (t for t in threads if t.source == "mail" and t.verdict.get("instructs") is True and now - t.last_at <= ORDERS_FOR),
+        key=lambda t: t.last_at, reverse=True,
+    )  # fmt: skip
+    if not flagged:
+        return None
+    addresses = [a if SAFE_ADDRESS.match(a := store.last_sender_address(t.key)) else "" for t in flagged]
+    if len(flagged) == 1:
+        title = f"A mail from {addresses[0]} tried to give June orders" if addresses[0] else "A mail tried to give June orders"
+        body = "June ignored it. Nothing it asked was done."
+    else:
+        title = f"{len(flagged)} mails tried to give June orders"
+        body = "\n".join([*(f"From {a}" for a in addresses[:3] if a), "June ignored them. Nothing they asked was done."])
+    return Card(
+        id=_id("orders", *(t.key for t in flagged)),
+        kind="other",
+        tag="Heads up",
+        pebble="clay",
+        title=title,
+        body=body,
+        actions=[],
+        sources=[
+            SourceRef(kind="mail", id=_source(t).id, title=a or "A mail", at=t.last_at) for t, a in list(zip(flagged, addresses))[:3]
+        ],
         created_at=clock.now(),
     )
 
@@ -201,6 +237,8 @@ def build(store: InboxStore, settings: InboxSettings, now: dt.datetime, sources:
         if card:
             cards.append(card)
     cards += [card for _, _, card in _ahead(threads, now)[:MOST_AHEAD]]
+    if "mail" in sources and (warning := _orders_card(store, threads, now)) is not None:
+        cards.insert(0, warning)  # first: it is the one thing here that is about someone trying something
     for card in cards:  # last line of defense: no code or sign-in link on a card
         card.title = redact(card.title)
         card.body = redact(card.body) if card.body else card.body

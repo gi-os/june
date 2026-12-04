@@ -405,6 +405,14 @@ class InboxStore:
             row = self._db.execute("SELECT body FROM messages WHERE thread = ? ORDER BY at DESC, id DESC LIMIT 1", (key,)).fetchone()
         return row[0] if row else ""
 
+    def last_sender_address(self, key: str) -> str:
+        """The address the newest message of a thread that is not yours came from, or "" when there is none."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT addr FROM messages WHERE thread = ? AND me = 0 AND addr != '' ORDER BY at DESC, id DESC LIMIT 1", (key,)
+            ).fetchone()
+        return row[0] if row else ""
+
     def mark_learned(self, key: str, version: str, verdict: dict) -> None:
         """The model has read the thread as it was at ``version``. The excerpts are emptied: only the verdict stays."""
         with self._lock, self._db:
