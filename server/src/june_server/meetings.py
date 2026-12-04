@@ -619,7 +619,7 @@ class Meetings:
                 if self._sender_gone(record):
                     return  # the hold stands whatever the cancel does: the audio is left for the owner
                 segments = await self.transcriber.transcribe(audio, RECORDING_TYPE, lambda percent: self._percent(record, percent))
-                if record.held:
+                if self._sender_gone(record):
                     return  # held while it was being read: nothing of it is kept and the audio stays
                 record.pending = segments
                 if segments:
@@ -631,7 +631,7 @@ class Meetings:
             self._forget_audio(record)  # ... and only then does the sound go: it isn't needed again
             self._progress(record, "writing", 0)
             notes = await self._notes_writer(record).write(record.pending, lambda percent: self._percent(record, percent))
-            if record.held:
+            if self._sender_gone(record):
                 return  # the words are kept (they were saved), and no notes are written for a held recording
             record.transcript, record.pending = record.pending, None
             record.meeting.notes = notes
