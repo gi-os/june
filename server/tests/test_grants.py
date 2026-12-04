@@ -247,6 +247,7 @@ def test_after_outside_text_a_grant_covers_only_the_owners_own_words(tmp_path):
 
 def test_a_desk_task_types_under_its_grant_without_asking(browsing):
     client, june, fake = browsing
+    fake.total = None  # an ordinary page: no checkout here
     turn: dict = {"task": "task_shop", "trigger": "you", "owner_said": "message the shop: see you at 7, and bring the lamp"}
     asked: list[str] = []
 

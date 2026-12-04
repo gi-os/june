@@ -8,6 +8,8 @@ struct MapView: View {
     @Environment(\.juneWide) private var wide
     @State private var selectedPlaceID: String? = LaunchFlags.string("JunePlace")
     @State private var fitToken = 0
+    /// The last fit could not show every place at once (they are too far apart for a map this size).
+    @State private var placesTooFar = false
     @State private var query = ""
     @State private var searchRoute: SearchRoute?
     @State private var checklist: [ChecklistEntry] = ChecklistEntry.sample
@@ -133,7 +135,7 @@ struct MapView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Map").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
                 Text(shownMode == .map
-                     ? PlacesText.summary(places.places.count)
+                     ? PlacesText.summary(places.places.count, tooFar: placesTooFar)
                      : store.boardsLoaded && boards.isEmpty ? "Nothing on the map yet. Boards and places appear as June learns your life."
                      : "Everything · \(CountText.count(boards.count, "board")) · \(CountText.count(boards.reduce(0) { $0 + $1.count }, "page"))")
                     .font(.footnote).foregroundStyle(Color.ink3)
@@ -162,7 +164,10 @@ struct MapView: View {
     // MARK: Places
 
     private var mapPane: some View {
-        PlacesMapView(places: places.places, fitToken: fitToken, selectedID: $selectedPlaceID)
+        PlacesMapView(places: places.places, fitToken: fitToken, selectedID: $selectedPlaceID) { allShown, asked in
+            placesTooFar = !allShown
+            if !allShown, asked { AccessibilityNotification.Announcement(PlacesText.tooFar).post() }
+        }
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.line, lineWidth: 1))
             .padding(.horizontal, 16)

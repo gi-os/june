@@ -130,7 +130,7 @@ PAGE = f"""<!doctype html>
 <body>
 <main>
   <h1>Connect mail</h1>
-  <p>June reads your mail to know who is waiting on you and what is coming up. It never changes anything in your mailbox.</p>
+  <p>June reads your mail to know who is waiting on you and what is coming up. She can save a draft in your Drafts folder and delete her own drafts, and nothing else in your mailbox. Your app password has to allow that.</p>
   <div id="form" hidden>
     <label for="provider">Provider</label>
     <select id="provider"></select>
