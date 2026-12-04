@@ -193,6 +193,7 @@ def test_a_linked_call_with_no_grant_is_a_proposal_from_the_apps_note(tmp_path):
     asked = [p for p in rig.proposals.all() if p.title == "Use renew_loan in Library"]
     assert len(asked) == 1 and asked[0].status == "waiting"
     assert asked[0].intent.trigger == "app" and asked[0].intent.source == install_id
+    assert asked[0].read_outside is True and asked[0].tier == "auth"  # a note is outside text (contract 0.10, Apps)
     assert asked[0].summary.startswith("From Library's note: The Dispossessed is due tomorrow")
     assert rig.site.writes() == [] and hooks.pushes == ["needs_you"]
     messages, offered = hooks._brain.given[0]

@@ -505,6 +505,8 @@ class Note:
     # The privacy categories of what its words were made from (a reminder's facts from memory). When set, it is checked
     # again each time it is looked at, against the settings of that moment: it may wait a while before it is sent.
     categories: tuple[str, ...] = ()
+    # A proposal June raised after the task read outside text (contract 0.10): never approved from the notification.
+    read_outside: bool = False
     # A card raised only because a note from outside came up (issue 534): where it came from. It opens the app, never Approve.
     outside_note: str | None = None
 
@@ -524,6 +526,8 @@ def plain_payload(note: Note) -> dict:
         june["proposal_id"] = note.proposal_id
         if note.revision is not None and not note.private:
             june["revision"] = note.revision
+    if note.read_outside:
+        june["read_outside"] = True
     if note.outside_note:
         june["outside_note"] = note.outside_note
     alert = {"title": GENERIC_TITLE if note.private else one_line(note.title, MOST_TITLE) or GENERIC_TITLE}
@@ -618,6 +622,9 @@ class Notifier:
         # with ``june devices revoke``, gets nothing and its token goes.
         self.paired: Callable[[str], bool] = lambda owner: True
         self.digest_of: Callable[[str], str | None] = lambda device_id: None  # a phone's key from its ``dev_…`` id (set by the app)
+        # Whether a phone, by its key in the store, signs its approvals (set by the app). One that doesn't (an older app) gets no
+        # proposal id for a card raised after outside text, so its notification can only open the app (contract 0.10).
+        self.signs: Callable[[str], bool] = lambda owner: False
 
     @property
     def on(self) -> bool:
@@ -821,8 +828,9 @@ class Notifier:
         # A Desk approval is worded by the model; a reminder's words may come from what the turn read, which can be a source
         # that stays home: only the generic words go out for either.
         private = self.proposal_private(proposal) or proposal.id.startswith(DESK_PROPOSAL) or proposal.kind == "reminder"
-        # The lock screen can't sign, and a card raised by a note from outside is approved in the app: both open it.
-        by_hand = proposal.cost or proposal.tier == "auth" or proposal.outside_note
+        # The lock screen can't sign Face ID, and a card raised after outside text, or by a note from outside, is approved
+        # in the app: all of them open it.
+        by_hand = proposal.cost or proposal.tier == "auth" or proposal.read_outside or proposal.outside_note
         return Note(
             kind="suggestions" if suggested else "needs_you",
             key=card_id,
@@ -835,6 +843,7 @@ class Notifier:
             category=CATEGORY_OPEN if by_hand else CATEGORY_APPROVE,
             expires=proposal.expires_at,
             private=private,
+            read_outside=bool(proposal.read_outside),
             outside_note=proposal.outside_note,
         )
 
@@ -1005,6 +1014,10 @@ class Notifier:
         collapse = hashlib.sha256(note.key.encode()).hexdigest()[:32]
 
         def payload_for_phone(device: Device) -> Callable[[], dict]:
+            shown = note
+            if (note.read_outside or note.outside_note) and not self.signs(device.owner):  # approved in the app only
+                shown = dataclasses.replace(note, proposal_id=None, revision=None)
+
             def payload() -> dict:
                 # Read when this push is really sent, phone by phone: if the owner turns private on while the first one is
                 # on its way, the next ones carry no words. A phone that can't fetch gets the plain alert with no words (while
@@ -1013,8 +1026,8 @@ class Notifier:
                 notification_id = None
                 if private and device.fetches:
                     notification_id = Words.new_id()
-                    self.words.put(notification_id, plain_payload(note))  # what the phone's extension fetches, kept at home
-                return payload_for(note, private=private, notification_id=notification_id)
+                    self.words.put(notification_id, plain_payload(shown))  # what the phone's extension fetches, kept at home
+                return payload_for(shown, private=private, notification_id=notification_id)
 
             return payload
 

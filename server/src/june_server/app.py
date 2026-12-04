@@ -74,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ):
         if store is not None:
             store.saver = app.state.saver
+    app.state.june.notifier.signs = app.state.devices.signs_by_digest  # a phone that doesn't sign can't approve a card raised after outside text from its lock screen
     app.state.june.brain_watch.status = app.state.probes  # one story about the model box: the watch's looks feed /status
     app.state.june.brain_watch.on_news = lambda key, title, body: app.state.june.notifier.notify(  # and a push when it is gone or back
         Note(kind="needs_you", key=f"brain:{key}", title=title, body=body, link="june://chat", card_id=CARD_ID)
