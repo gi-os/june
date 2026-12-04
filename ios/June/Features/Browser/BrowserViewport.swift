@@ -44,7 +44,10 @@ struct BrowserViewport: Equatable, Sendable {
     }
 
     /// The same view, kept inside what is allowed: the scale between 1 and `maxScale`, and the page covering the view.
+    /// A scale or an offset that is not a number (a gesture that reported one) is the whole page: kept as it is, no
+    /// touch would land and nothing would show that the page is zoomed.
     func clamped(view: CGSize, frame: CGSize) -> BrowserViewport {
+        guard scale.isFinite, offset.width.isFinite, offset.height.isFinite else { return BrowserViewport() }
         var out = self
         out.scale = min(max(scale, 1), Self.maxScale)
         let fit = BrowserGeometry.imageRect(view: view, frame: frame)

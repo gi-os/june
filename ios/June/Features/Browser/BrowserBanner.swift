@@ -67,9 +67,21 @@ struct BrowserBanner: Equatable, Sendable {
 
     /// The host of an address as the page's own address says it, or nil when there is none (a blank page). What comes
     /// before an at sign in the address is not the host: a page can put a familiar name there and be on another site.
+    /// It is the host as the address has it, in ASCII: a name with other letters in it stays in its `xn--` form, and
+    /// nothing in it is decoded.
     static func host(of address: String) -> String? {
-        guard let host = URLComponents(string: address)?.host?.lowercased() else { return nil }
-        let trimmed = host.hasSuffix(".") ? String(host.dropLast()) : host
+        asciiHost(URLComponents(string: address)?.encodedHost)
+    }
+
+    /// A host or site as the banner may show it: lowercase, without a dot at the end, and printable ASCII only (no
+    /// letters of other alphabets, no space, no control character), or nil. Whatever names the site goes through here,
+    /// the address of the page or, once the app reads them, the `site` and `host` the server sends, so none of them
+    /// can pass for another name by its letters.
+    static func asciiHost(_ host: String?) -> String? {
+        // ASCII is checked before the case is changed: a letter that lowercases to ASCII is still not ASCII.
+        guard let host, host.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }) else { return nil }
+        let lower = host.lowercased()
+        let trimmed = lower.hasSuffix(".") ? String(lower.dropLast()) : lower
         return trimmed.isEmpty ? nil : trimmed
     }
 

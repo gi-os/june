@@ -260,6 +260,23 @@ struct BrowserViewportTests {
         for _ in 0..<20 { v.step(by: 1.6, view: view, frame: frame) }
         #expect(v.scale == BrowserViewport.maxScale)
     }
+
+    @Test func aScaleOrOffsetThatIsNotANumberIsTheWholePage() {
+        for bad in [CGFloat.nan, CGFloat.infinity, -CGFloat.infinity] {
+            #expect(BrowserViewport(scale: bad).clamped(view: view, frame: frame) == BrowserViewport())
+            let sideways = BrowserViewport(scale: 2, offset: CGSize(width: bad, height: 0))
+            #expect(sideways.clamped(view: view, frame: frame) == BrowserViewport())
+            let upDown = BrowserViewport(scale: 2, offset: CGSize(width: 0, height: bad))
+            #expect(upDown.clamped(view: view, frame: frame) == BrowserViewport())
+        }
+        // A pinch that reports no number leaves the whole page, and a tap on it still lands.
+        var zoomed = BrowserViewport()
+        zoomed.zoom(to: 2, around: CGPoint(x: 320, y: 200), view: view, frame: frame)
+        let pinched = BrowserViewport.pinched(from: zoomed, magnification: .nan, around: CGPoint(x: 100, y: 100),
+                                              moved: .zero, view: view, frame: frame)
+        #expect(pinched == BrowserViewport())
+        #expect(pinched.framePoint(CGPoint(x: 320, y: 200), view: view, frame: frame) != nil)
+    }
 }
 
 /// What the banner above the page says, for each state June and you can leave the browser in.
@@ -285,6 +302,43 @@ struct BrowserBannerTests {
         #expect(BrowserBanner.host(of: "about:blank") == nil)
         #expect(BrowserBanner.host(of: "") == nil)
         #expect(BrowserBanner.host(of: "not an address") == nil)
+    }
+
+    @Test func theSiteLineShowsTheHostInASCIIAsTheAddressHasIt() {
+        // An address that already has an international name in its `xn--` form keeps it.
+        #expect(BrowserBanner.host(of: "https://xn--shp-jma.example/") == "xn--shp-jma.example")
+        // One written with other letters in it comes out in that form, never as those letters.
+        #expect(BrowserBanner.host(of: "https://sh\u{F6}p.example/") == "xn--shp-tna.example")
+        // Nothing in the host is decoded: an escape stays an escape, so a slash is not turned into a slash.
+        #expect(BrowserBanner.host(of: "https://shop.example%2F.other.test/") == "shop.example%2f.other.test")
+        // Whatever the address, the line holds ASCII only, and what it holds is the host.
+        let addresses = [
+            "https://xn--shp-jma.example/", "https://sh\u{F6}p.example/", "https://shop.example%2F.other.test/",
+            "https://Sh\u{F6}p.Example:8443/a?b#c", "https://user\u{40}sh\u{F6}p.example/",
+            "https://shop.example\u{40}sh\u{F6}p.test/", "https://xn--shp-tna.example./", "https://[2001:db8::1]/",
+        ]
+        for address in addresses {
+            let host = BrowserBanner.host(of: address)
+            let ascii = host?.unicodeScalars.allSatisfy { $0.isASCII }
+            #expect(host != nil, "\(address)")
+            #expect(ascii == true, "\(address)")
+            #expect(host?.contains("/") == false, "\(address)")
+        }
+    }
+
+    @Test func anySiteTheBannerShowsIsASCIIOrNothing() {
+        #expect(BrowserBanner.asciiHost("Shop.Example.") == "shop.example")
+        #expect(BrowserBanner.asciiHost("xn--shp-jma.example") == "xn--shp-jma.example")
+        // Letters of other alphabets are not shown, whoever sends them (the server's `site` and `host` come here too),
+        // and a letter that lowercases to ASCII is still not ASCII.
+        #expect(BrowserBanner.asciiHost("sh\u{F6}p.example") == nil)
+        #expect(BrowserBanner.asciiHost("shop.exampl\u{212A}") == nil)
+        // No space or control character either, and nothing to show for nothing.
+        #expect(BrowserBanner.asciiHost("shop example") == nil)
+        #expect(BrowserBanner.asciiHost("shop.example\n") == nil)
+        #expect(BrowserBanner.asciiHost("") == nil)
+        #expect(BrowserBanner.asciiHost(".") == nil)
+        #expect(BrowserBanner.asciiHost(nil) == nil)
     }
 
     @Test func namesWhosePageItIsWhileYouHaveTheBrowser() {
