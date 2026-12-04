@@ -327,6 +327,12 @@ struct MockJuneAPI: JuneAPI {
                     MockThreadsState.shared.keep(Message(id: mine, role: .you, text: text, createdAt: .now, memory: [], tools: [],
                                                          skills: [], model: nil, thread: thread), in: thread)
                 }
+                // A reply that stops in the middle, as when the server is stopped (`[cutoff]`, for tests).
+                if text.hasPrefix("[cutoff]") {
+                    continuation.yield(.delta("Taking my time with this one. First I look at"))
+                    continuation.finish()
+                    return
+                }
                 let lower = text.lowercased()
                 let searching = lower.contains("search the web")
                 let ordering = lower.contains("latte")
