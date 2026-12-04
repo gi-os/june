@@ -191,8 +191,8 @@ server/src/june_server/app_catalog/
 
 | Command | What it does |
 |---|---|
-| `june app new <dir> [--view] [--tools] [--background]` | A package from a template that passes `check`, with `sample/` and an `AGENTS.md` guide for a coding agent (left out of the digest) |
-| `june app check <dir> [--catalog] [--no-run]` | Everything an install checks, plus: secrets in its files (the kind, never the line), addresses in its code that aren't listed hosts, read tools whose names say they change things, and a run of the view and background part on the samples. Prints the install card. 0 only when clean |
+| `june app new <dir> [--view] [--tools] [--background]` | A package from a template that passes `check`, with `sample/` and an `AGENTS.md` guide for a coding agent (left out of the digest). The tools template is an MCP server written with the standard library, since the workroom has no MCP package |
+| `june app check <dir> [--catalog] [--no-run]` | Everything an install checks, plus: secrets in its files (the kind, never the line), addresses in its code that aren't listed hosts, read tools whose names say they change things, a run of the view and background part on the samples, and a start of the tools program that lists its tools, as an install does first. When the program stops, the check shows its last error; an install, the owner and the model hear only that it stopped. Prints the install card. 0 only when clean |
 | `june app run <dir> [view\|background\|tool NAME] [--catalog] [--args JSON] [--action ID --values JSON]` | One part on the samples (`--catalog` for a catalog app, as the bundled examples are), with the real app proxy: hosts, methods, `requests`, budgets and stand-ins, playing answers from `sample/http.jsonl` over TLS |
 | `june app install <dir>` | Leaves the package in `<data_dir>/packages/.inbox/`; the running June makes its install card within seconds, and the command waits up to 12 seconds to say so, or says why she can't (a package that needs the workroom, on a server with none). Always an outside app |
 | `june app logs <install id> [--part P]` | Each run and call, with the proxy's lines and the app's own error output |
@@ -274,8 +274,8 @@ gate.
 - The install card's link switches (`background.links`) as editable details.
 
 - A package's own Python dependencies (`pyproject.toml` with `uv.lock`) aren't installed in its room. Its code may use
-  the standard library and what the workroom image has. The image has no `mcp` package yet, so a local tools part
-  runs on a back end only once the image gains it.
+  the standard library and what the workroom image has. The image has no `mcp` package, so a local tools part speaks
+  MCP itself, as the kit's tools template does with the standard library.
 - Data kinds other than `money` are handed in empty. `money` comes from `State.app_data`, the same numbers a 0.9 app
   and `GET /money` see.
 - The install card's switches (links, settings) as editable proposal details; settings are set with `PATCH` after
