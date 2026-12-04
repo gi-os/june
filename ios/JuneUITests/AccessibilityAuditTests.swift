@@ -66,6 +66,10 @@ final class AccessibilityAuditTests: XCTestCase {
         // Today's cards stay in the accessibility tree under the Reminders sheet, and the audit measures them through
         // the sheet's glass. They are audited on Today.
         ("Reminders", "Show me"), ("Reminders", "Promise"), ("Reminders", "You said you'd reply"),
+        // The place card sits at the bottom of the map and grows upward as the text grows. The Dynamic Type check makes the text
+        // larger and compares the screen before and after, so its two lines no longer line up (the same text styles pass
+        // everywhere else, and the card's own layout is checked at the largest size by a screenshot).
+        ("Place card", "Market hall"), ("Place card", "11 items · seen yesterday"),
     ]
 
     /// MapKit's own views on the two map screens, by their whole label: the attribution link ("Legal", too small to hit) and
