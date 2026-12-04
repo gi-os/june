@@ -84,6 +84,7 @@ def ingest(body: IngestBody, request: Request, state: State = Depends(get_state)
         state.phone.note_items(key, [i.id for i in taken if not i.deleted], [i.id for i in taken if i.deleted])
     # What was kept goes into your wiki: people, places and dated facts.
     safe_take(state.importer, body.source, taken)
+    state.onboarding.counted(body.source)  # what is kept now, not only what this run was sent
     return IngestResult(accepted=accepted, refused=refused or None)
 
 
