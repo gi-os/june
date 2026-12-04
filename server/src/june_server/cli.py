@@ -15,7 +15,7 @@ import uvicorn
 
 from . import CONTRACT_VERSION, __version__
 from .app import create_app
-from .config import find_config, load_settings
+from .config import find_config, load_or_exit, load_settings
 from .devices import DevicesFileError
 from .home import base_folder, resolve_config
 from .probe import Probes
@@ -125,6 +125,8 @@ def check(argv: list[str]) -> None:
 
     print(f"June server {__version__}, API contract v{CONTRACT_VERSION}")
     line("Config", None if settings.source is None else True, str(settings.source or "none found, using built-in defaults"))
+    for warning in settings.warnings:
+        line("Config", None, f"warning: {warning}")
 
     folder = settings.server.data_dir
     try:
@@ -280,7 +282,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    settings = dataclasses.replace(load_settings(installed_config(args.config)), pair_code=args.pair_code)
+    settings = dataclasses.replace(load_or_exit(installed_config(args.config), "june-server"), pair_code=args.pair_code)
     host = args.host or settings.server.host
     port = args.port or settings.server.port
     try:
