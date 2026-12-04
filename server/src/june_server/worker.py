@@ -133,6 +133,12 @@ MERGE_CHOICES = ["Yes, the same person", "No, someone else"]
 MODEL_DOWN = "couldn't reach the model on the GPU box, so this stopped"
 
 
+def _when(moment: dt.datetime, now: dt.datetime) -> str:
+    """A message's time as a model reads it next to the others: the hour for today's, the weekday and hour for an older one."""
+    local = moment.astimezone(now.tzinfo)
+    return _hhmm(local) if local.date() == now.date() else f"{clock.weekday(local.date())[:3]} {_hhmm(local)}"
+
+
 class Paused(Exception):
     """Not now. ``why`` says why: busy, quiet hours, backing off, paused, budget, withheld."""
 
@@ -1671,7 +1677,7 @@ class Worker:
             done = [f"“{task.title}” {task.status}" for task in state.tasks.all() if task.status in ("done", "failed") and now - task.updated_at < dt.timedelta(days=1)]
             section("Desk tasks from the last day:", done[:5])
             section("Waiting for their OK:", [f"{p.title}: {p.summary}"[:160] for p in state.proposals.all("waiting")][:5])
-            chat = [f"{'them' if m.role == 'you' else 'a note from their schedule' if scheduled(m) else 'you'}: {m.text.strip()[:240]}" for m in state.messages[-40:] if m.text.strip()]
+            chat = [f"{'them' if m.role == 'you' else 'a note from their schedule' if scheduled(m) else 'you'} ({_when(m.created_at, now)}): {m.text.strip()[:240]}" for m in state.messages[-40:] if m.text.strip()]
             section("The last of your chat, newest last:", chat)
         return "\n\n".join(parts), uses
 
