@@ -158,7 +158,7 @@ from .research import Research
 from .rooms import Rooms
 from .redact import fence
 from .sentinel import Sentinel
-from .push import Note, Notifier
+from .push import Note, Notifier, remind_at, wait_ends
 from .memory.pagefile import Source as PageSource
 from .memory.personal import left_out, stays_personal
 from .jobs import Jobs
@@ -2697,6 +2697,11 @@ class State:
             return self._not_done(decision.reason)
         if self.gate.tainted(turn):  # June's words after outside text: no address she put together, and it carries the taint
             note = (turn or {}).get("links", LinkFilter()).check(note)
+        if approver is not None:
+            # A Desk task's wait is worked out before anything is asked: a setting that can't make one leaves no request
+            # without a task waiting on it.
+            asked_at = clock.now()
+            ends = wait_ends(asked_at, self.settings.browser.wait_for_you, self.notifier.store.settings.quiet)
         note = self.browser.ask_for_help(note, reason, site)
         line = ToolLine(summary="asked for help in the browser")
         if approver is None:
@@ -2715,7 +2720,8 @@ class State:
                 None,
                 None,
             )
-        # A Desk task waits for you, then goes on from the page you left.
+        # A Desk task waits for you, then goes on from the page you left: up to ``[browser] wait_for_you_hours``, past
+        # your quiet hours, with one reminder before it gives up. It keeps nothing new while it waits.
         said = f"{note}, so I need you in the browser." if note == help_title(self.browser.help) else f"I need you in the browser: {note[0].lower() + note[1:]}"
         self._june_says(said, outside=(turn or {}).get("tainted") or None)
         run = (turn or {}).get("run")
@@ -2723,10 +2729,14 @@ class State:
         if waiting:
             self.browser_waits.add(waiting)  # its alert is the browser's own: no second one for the task (push.py)
         if run is not None:
-            run.emit("status", {"status": "needs_you"})
+            run.emit("status", {"status": "needs_you", "waiting_for": "browser", "until": iso(ends)})
+        reminder = asyncio.get_running_loop().call_later(
+            max(0.0, (remind_at(asked_at, ends) - asked_at).total_seconds()), self.notifier.remind_browser, ends
+        )
         try:
-            handed_back = await self.browser.wait_for_you(BROWSER_HELP_WAIT)
+            handed_back = await self.browser.wait_for_you(max(0.0, (ends - clock.now()).total_seconds()))
         finally:
+            reminder.cancel()
             self.browser_waits.discard(waiting)
             if run is not None:
                 run.emit("status", {"status": "working"})
@@ -2736,6 +2746,7 @@ class State:
                 self.browser.hold_off(site, "person_check")
                 return f"Nobody took over in time, so {site} still checks for a person. Stop, and say in your summary that this site needs them.", line, None, None
             return "They didn't take over in time. Stop, and say in your summary what you needed.", line, None, None
+        self._come_back_cold(turn)
         try:
             backend = await self.browser.use()
             found = await self._check_on(backend)
@@ -2755,6 +2766,16 @@ class State:
             return "They have the browser again. Stop, and say in your summary what's left.", line, None, None
         finally:
             self.browser.done()
+
+    def _come_back_cold(self, turn: dict | None) -> None:
+        """A Desk task that waited for them in the browser comes back cold (issue 410, security read 3): the page was in
+        someone else's hands. Its grants from before aren't used, it spends and sends only with their OK, and the rest of
+        it counts as having read outside text."""
+        if not turn or not turn.get("task"):
+            return
+        self.grants.end_task(turn["task"])
+        self.gate.cold(turn["task"])
+        self.gate.taint(turn, "page")
 
     async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None):
         """One browser step, through the gate. ``read_before`` says the turn had read outside text before it. Every page
@@ -4198,6 +4219,7 @@ class State:
             await self._work(run, brain, title, prompt, trigger, source)
         finally:
             self.grants.end_task(run.task.id)
+            self.gate.thawed(run.task.id)
 
     async def _work(self, run, brain, title: str, prompt: str, trigger: str, source: str) -> None:
         asked = f"{title}\n\n{prompt}".strip()
