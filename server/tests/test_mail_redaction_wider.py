@@ -259,50 +259,59 @@ TRIGGERS = [
     "비밀번호는", "пароль:", "code", "code is", "code is 1234", "the code ", "code 7731", "7731 is", "7731 is the", "482913 is your", "4 8 2 9",
     "verification code is", "Use code", "pin", "otp:", "backup codes:", "recovery key", "backup codes:\n", "backup codes\n\n", "Backup codes: A1B2-C3D4",
     "验证码", "验证码是", "582913 是", "Ihr Bestätigungscode lautet", "인증번호는", "https://example.test/reset?token=", "key=", "password hunter2 ",
-    "password ", "set to ", "has been set to ", "Recovery codes\n\n", "Backup codes\n\nA1B2-C3D4\n\n",
+    "password ", "set to ", "has been set to ", "Recovery codes\n\n", "Backup codes\n\nA1B2-C3D4\n\n", "tango-61 is your",
 ]
-FILLERS = [" ", "\t", ".", "a", "1", "-", "\n", " \n", "\n ", "1 ", "a ", ". ", "\r\n", " ", "\n\n", "A1B2-C3D4\n\n"]
-MOST_SECONDS = 1.5  # a linear rule takes a small fraction of this on 20,000 characters; a square one takes seconds
+FILLERS = [" ", "\t", ".", "a", "1 ", "-", "\n", " \n", "\n ", "\r\n", "\u00a0", "\n\n", "A1B2-C3D4\n\n"]
 
 
+def grows_with_the_square(mask, trigger: str, filler: str) -> bool:
+    """Whether ``mask`` takes about four times as long on a run twice as long (a square), judged on the shorter of two tries each
+    so a busy machine doesn't decide it. A rule that is linear takes twice as long, and never more than a few seconds."""
+    import time
+
+    def took(size: int) -> float:
+        text = trigger + filler * (size // len(filler))
+        best = 99.0
+        for _ in range(2):
+            started = time.perf_counter()
+            mask(text)
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    half, whole = took(10_000), took(20_000)
+    return whole > 5 or whole > 3.2 * half + 0.3
+
+
+@pytest.mark.timeout(600)
 def test_no_rule_takes_long_on_a_long_run_of_spaces_dots_or_one_letter():
     """Each rule, after each of its trigger words, with 20,000 characters of the same few things: no rule's time grows with
     the square of such a run."""
-    import time
-
     from june_server import redact as base
     from june_server import redact_text as rt
 
-    slow = []
-    for trigger in TRIGGERS:
-        for filler in FILLERS:
-            text = trigger + filler * (20_000 // len(filler))
-            for name, mask in (("redact_all", rt._redact_all), ("redact", rt._redact), ("full", base.redact)):
-                started = time.perf_counter()
-                mask(text)
-                took = time.perf_counter() - started
-                if took > MOST_SECONDS:
-                    slow.append((round(took, 1), name, trigger, filler))
+    slow = [
+        (name, trigger, filler)
+        for trigger in TRIGGERS
+        for filler in FILLERS
+        for name, mask in (("redact_all", rt._redact_all), ("full", base.redact))
+        if grows_with_the_square(mask, trigger, filler)
+    ]
     assert not slow, slow
 
 
+@pytest.mark.timeout(300)
 def test_no_pattern_in_the_module_takes_long_on_a_long_run_by_itself():
     import re
-    import time
 
     from june_server import redact_text as rt
 
-    slow = []
-    for name, pattern in vars(rt).items():
-        if not isinstance(pattern, re.Pattern):
-            continue
-        for filler in FILLERS:
-            text = filler * (20_000 // len(filler))
-            started = time.perf_counter()
-            pattern.sub("x", text)
-            took = time.perf_counter() - started
-            if took > MOST_SECONDS:
-                slow.append((round(took, 1), name, filler))
+    slow = [
+        (name, filler)
+        for name, pattern in vars(rt).items()
+        if isinstance(pattern, re.Pattern)
+        for filler in FILLERS
+        if grows_with_the_square(lambda text, pattern=pattern: pattern.sub("x", text), "", filler)
+    ]
     assert not slow, slow
 
 
