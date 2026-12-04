@@ -45,6 +45,7 @@ USAGE = """june: set up and run June, your home AI.
   june check             look at the config and the home machines
   june connections       list the Claude apps signed in to MCP (open lets a new one in, revoke <id> ends one)
   june memory review     facts from outside waiting for you, from people you never wrote to or reading like an order
+  june memory personal   what June kept before she stopped keeping anything personal (june memory personal --help)
   june places plan       look at the place pages and print counts; apply and undo clean them up (june places --help)
   june app               make, check, run and install app packages (june app --help)
 
@@ -336,6 +337,12 @@ def main(argv: list[str] | None = None) -> None:
         return start_stamp(argv[1:])
     if argv and argv[0] in SUBCOMMANDS:
         return subcommand(argv[0], argv[1:])
+    if argv[:2] == ["memory", "personal"]:
+        from .memory.personal_review import run as personal
+
+        if code := personal(argv[2:]):
+            raise SystemExit(code)
+        return None
     if argv[:1] == ["memory"]:
         from .memory.review import run as memory
 
