@@ -47,6 +47,7 @@ import threading
 import time
 from pathlib import Path
 
+from .redact import ends_with_mask, is_mask
 from .redact import redact as _full
 from .redact import scan as _scan
 
@@ -57,7 +58,6 @@ LINK = "[sign-in link removed]"
 PASSWORD = "[password removed]"
 WITHHELD = "[message withheld: too long to check]"
 
-_OWN_MARKERS = ("[sign-in code removed]", "[sign-in link removed]", "[password removed]")
 _MARKERS = re.compile("(" + "|".join(re.escape(marker) for marker in (CODE, LINK, PASSWORD)) + ")")
 
 INLINE = 1500  # characters: a text this short is masked right here, its worst case is small whatever the patterns do
@@ -289,20 +289,20 @@ def _after(match: re.Match) -> str:
 
 def _password(match: re.Match) -> str:
     rest = match.group(2).strip()
-    if not rest or rest.startswith(_OWN_MARKERS):
-        return match.group(0)  # nothing there, or already masked
+    if not rest or is_mask(rest, 0):
+        return match.group(0)  # nothing there, or already masked (square or round brackets)
     lead = match.group(2)[: len(match.group(2)) - len(match.group(2).lstrip("\r\n"))]  # a value that starts on the next line
     return match.group(1) + lead + PASSWORD
 
 
 def _password_next(match: re.Match) -> str:
-    return match.group(0) if match.group("next").lstrip().startswith(_OWN_MARKERS) else match.group("head") + match.group("gap") + PASSWORD
+    return match.group(0) if is_mask(match.group("next").lstrip(), 0) else match.group("head") + match.group("gap") + PASSWORD
 
 
 def _password_before(match: re.Match) -> str:
     token = match.group(1)
     word = token.strip(".,;:!?()\"'").casefold()
-    if not word or token in ("[password", "[sign-in", "removed]") or word in _NOT_A_VALUE:
+    if not word or ends_with_mask(match.string, match.end(1)) or is_mask(match.string, match.start(1)) or word in _NOT_A_VALUE:
         return match.group(0)
     return PASSWORD + match.group(2)
 

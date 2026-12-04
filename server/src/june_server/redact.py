@@ -317,10 +317,26 @@ _PASSWORD_WORDS = r"(?:password|passwd|pwd|passphrase|passcode|mot de passe|cont
 _PASSWORD = re.compile(
     rf"(?i)\b{_PASSWORD_WORDS}\b[ \t]*(?:is|was|=|:|-|—|→)[ \t]*(?:\"([^\"\n]{{3,80}})\"|'([^'\n]{{3,80}})'|`([^`\n]{{3,80}})`|([^\s\"'`<>]{{3,}}))"
 )
+# A mask as every rule must see it, in square brackets (what the redactor writes) or round ones (what a cleaned label or fact shows).
+# No rule reads a value that starts with one: it is what a value was turned into, not a value.
+_ANY_MASK = re.compile(r"[\[(](?:[a-z -]{3,30} removed|message withheld[^\])\n]{0,60})[\])]")
+
+
+_MASK_END = re.compile(r"[\[(](?:[a-z -]{3,30} removed|message withheld[^\])\n]{0,60})[\])]\Z")
+
+
+def is_mask(text: str, position: int) -> bool:
+    """Whether a mask (square or round brackets) starts at ``position``."""
+    return _ANY_MASK.match(text, position) is not None
+
+
+def ends_with_mask(text: str, position: int) -> bool:
+    """Whether a mask (square or round brackets) ends at ``position``."""
+    return _MASK_END.search(text[max(0, position - 100) : position]) is not None
+
 # "password hunter2": the word and one token, nothing joining them. A word that is only ordinary talk about passwords ("password
 # manager", "password from the app") is left alone; anything else after the word is masked, and so is any token with a digit or a
 # symbol in it: a question can't be told apart by shape alone, and this would rather mask too much than too little.
-_A_MASK = re.compile(r"\[[a-z -]{3,30} removed\]")  # a mask already there: its own word "password" is not a password
 _PASSWORD_BARE = re.compile(rf"(?i)(?<!\[)\b(?:password|passwd|pwd|passphrase)s?\b[ \t]+([^\s\"'`<>]{{3,}})")
 _ABOUT_PASSWORDS = frozenset(
     """
@@ -382,9 +398,11 @@ def _secret_spans(text: str) -> list[_Span]:
     spans += [_Span(*found.span(1), "credentials") for found in _URL_CREDENTIALS.finditer(text)]
     for found in _PASSWORD.finditer(text):
         group = next(index for index in range(1, 5) if found.group(index) is not None)
-        if not _NOT_SECRET_VALUE.match(found.group(group)) and not _A_MASK.match(text, found.start(group)):
+        if not _NOT_SECRET_VALUE.match(found.group(group)) and not is_mask(text, found.start(group)):
             spans.append(_trimmed(text, found.span(group), "password"))
     for found in _PASSWORD_BARE.finditer(text):
+        if found.start() and is_mask(text, found.start() - 1):
+            continue  # the word "password" inside a mask: the mask is not a password
         token = found.group(1).rstrip(".,!?;:)")
         if len(token) < 3 or token[0] in "([{/<$%#@-" or _NOT_SECRET_VALUE.match(token) or token.casefold() in _ABOUT_PASSWORDS:
             continue
@@ -433,7 +451,8 @@ def scan(text: str) -> Redaction:
     if not text:
         return Redaction(text or "")
     text = _normalize(text[:MOST_TEXT])
-    spans = _merge([span for detector in _DETECTORS for span in detector(text)])
+    # One rule for every detector: what starts with a mask (square or round) is what a value was turned into, not a value.
+    spans = _merge([span for detector in _DETECTORS for span in detector(text) if not is_mask(text, span.start)])
     if not spans:
         return Redaction(text)
     out, last, kinds = [], 0, Counter()
