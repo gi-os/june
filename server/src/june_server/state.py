@@ -228,6 +228,14 @@ MOST_SEND = 1000  # longer than this can't be shown in full on an approval card
 ASK = "ask"  # a browser step the gate wants their OK for: it gets a card
 
 
+def too_far_to_show(goes_to: str) -> str:
+    """The refusal for a click or send that goes to an address too long for the card to show (whatever the card can't show could
+    be carrying data off the page), or an empty string when it fits."""
+    if len(goes_to) > MOST_SEND:
+        return f"That goes to an address too long to show them ({len(goes_to)} characters), so June won't do it."
+    return ""
+
+
 class HandOver(Exception):
     """A click or form send June does not do herself: it could spend money, and there is no total she can show them. The
     browser tool hands the page to them, and tells the model ``words``."""
@@ -2427,6 +2435,9 @@ class State:
         site holds and no switch for it."""
         from decimal import Decimal
 
+        goes_to = info.get("href") or origin_of(info.get("sends_to") or "")
+        if refusal := too_far_to_show(goes_to):  # the card could not show where it goes, so there is nothing to ask about
+            return None, False, refusal
         signals = await backend.page_signals()
         text = await backend.all_text()
         reasons = spending_reasons(
@@ -2436,12 +2447,6 @@ class State:
         if not reasons:
             return None, False, ""
         card_field = bool(signals.get("card_field"))
-        if not card_field and not self.settings.actions.pay_with_saved_card:
-            raise HandOver(
-                "June didn't click that: it could charge a card the site already holds, and she only does that if they switch on "
-                "paying with a saved card. They have a card on Today and can take over from the app. Tell them what you were doing "
-                "in a few words, and don't use the browser until they hand it back."
-            )
         totals = page_totals(text, self.settings.actions.currency)
         amount, currency = str(args.get("amount", "")).strip(), str(args.get("currency", "")).strip().upper()
         given = amount if re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) else ""
@@ -2457,6 +2462,12 @@ class State:
                 "June didn't click that: it could spend money, and the page shows no total she can read. They have a card on Today "
                 "and can take over from the app. Tell them what you were doing in a few words, and don't use the browser until "
                 "they hand it back."
+            )
+        if not card_field and not self.settings.actions.pay_with_saved_card:
+            raise HandOver(
+                "June didn't click that: it could charge a card the site already holds, and she only does that if they switch on "
+                "paying with a saved card. They have a card on Today and can take over from the app. Tell them what you were doing "
+                "in a few words, and don't use the browser until they hand it back."
             )
         return Money(amount=total[0], currency=total[1]), not card_field, ""
 
@@ -2498,9 +2509,8 @@ class State:
     ):
         """A click or a send that waits for their OK. The OK is for this very element on this very page:
         if the page changes or reloads in between, nothing happens. ``kind`` is what it passes the gate as."""
-        if len(goes_to) > MOST_SEND:
-            # Whatever the card can't show could be carrying data off the page.
-            return f"That goes to an address too long to show them ({len(goes_to)} characters), so June won't do it.", None, None, None
+        if refusal := too_far_to_show(goes_to):
+            return refusal, None, None, None
         url, domain = backend.url, domain_of(backend.url)
         pin = await backend.mark(ref)
         if pin is None:
@@ -3673,8 +3683,8 @@ class State:
                 raise PrivacyChanged
             if self.gate.paused:
                 raise JunePaused
-            if run.halted:
-                raise Halted(run.halted)
+            if why := getattr(run, "halted", ""):  # a run that nothing can stop from outside has none
+                raise Halted(why)
 
         draft = ""
         try:
