@@ -20,7 +20,6 @@ import json
 import logging
 import shutil
 import socket
-import ssl
 import subprocess
 
 import uvicorn
@@ -38,22 +37,56 @@ BROWSER_PAGE = (
     "initial-scale=1\"><title>June</title></head><body><p>Use the June app at home, or Tailscale for a browser.</p></body></html>"
 )
 REFUSED = "Use the June app at home, or Tailscale for a browser"
+OUTSIDE = "Outside apps connect over Tailscale or June's public address, not home Wi-Fi"
+# What the home listener serves besides /v1 (the app's API; /v1/web is the browser's and isn't served). Everything else
+# is refused: the web client and the pairing page (browsers), /mcp, /oauth and /.well-known (outside apps, which can't
+# pin), the API docs and the connector sign-in's return page (a browser's).
+APP_PAGES = {
+    "/connect/mail": "the mail sign-in page, which the app opens in its own pinned web view",
+    "/healthz": "says only that the server is up",
+}
+OUTSIDE_PREFIXES = ("/mcp", "/oauth", "/.well-known")
 
 
-def wifi_addresses() -> list[str]:
-    """The addresses a phone on the home network reaches this machine at: the one each address family routes out of.
-    Never loopback, link-local or a Tailscale address."""
+def routed_addresses() -> list[str]:
+    """The address each family routes out of. Nothing is sent: connecting a UDP socket only picks the route."""
     found = []
     for family, probe in ((socket.AF_INET, _PROBE[0]), (socket.AF_INET6, str(ipaddress.IPv6Address(0x20010DB8 << 96 | 7)))):
         try:
             with socket.socket(family, socket.SOCK_DGRAM) as udp:
                 udp.connect((probe, _PROBE[1]))
-                address = ipaddress.ip_address(udp.getsockname()[0])
+                found.append(udp.getsockname()[0])
         except OSError:
             continue
-        if not (address.is_loopback or address.is_link_local or address.is_unspecified or _tailscale(address)):
-            found.append(str(address))
     return found
+
+
+def home_address(text: str) -> bool:
+    """An address the home listener may bind: a private one only (private IPv4 ranges, IPv6 unique-local), never a
+    global address of either family, so a router that lets traffic in can't put it on the internet. Never loopback,
+    link-local or Tailscale either."""
+    try:
+        address = ipaddress.ip_address(text.split("%")[0])
+    except ValueError:
+        return False
+    if address.is_loopback or address.is_link_local or address.is_unspecified or address.is_multicast or _tailscale(address):
+        return False
+    return address.is_private and not address.is_global
+
+
+def wifi_addresses(candidates=routed_addresses) -> list[str]:
+    """The addresses a phone on the home network reaches this machine at, private ones only (``home_address``)."""
+    return [address for address in candidates() if home_address(address)]
+
+
+def nearby(client) -> bool:
+    """Whether the other end of a connection is on this network: a private or link-local address. Anything else is
+    refused by the home listener, as a second line behind binding private addresses only."""
+    try:
+        address = ipaddress.ip_address(str(client[0]).split("%")[0]) if client else None
+    except ValueError:
+        return False
+    return address is not None and (address.is_private or address.is_link_local) and not address.is_global
 
 
 def _tailscale(address) -> bool:
@@ -62,16 +95,25 @@ def _tailscale(address) -> bool:
     return any(address in network for network in TAILSCALE)
 
 
-def context(home: home_tls.HomeKey) -> ssl.SSLContext:
-    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    tls.minimum_version = ssl.TLSVersion.TLSv1_2
-    tls.set_ciphers(CIPHERS)
-    tls.load_cert_chain(home.cert_file, home.key_file)
-    return tls
+def _under(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(prefix + "/")
+
+
+def decide(path: str) -> str:
+    """What the home listener does with a path: ``serve`` (the app's API and ``APP_PAGES``), ``outside`` (an outside
+    app's route, which can't pin), ``browser_api`` (the web client's API), or ``browser`` (any other page)."""
+    if _under(path, "/v1/web"):
+        return "browser_api"
+    if _under(path, "/v1") or path in APP_PAGES:
+        return "serve"
+    if any(_under(path, prefix) for prefix in OUTSIDE_PREFIXES):
+        return "outside"
+    return "browser"
 
 
 class HomeOnly:
-    """The app on the home listener: marks the scope, and refuses what a browser would use."""
+    """The app on the home listener: marks the scope, refuses a connection from outside this network, and serves the
+    app's API only (``decide``)."""
 
     def __init__(self, app) -> None:
         self.app = app
@@ -79,18 +121,24 @@ class HomeOnly:
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] in ("http", "websocket"):
             scope = {**scope, HOME: True}
-            path = scope.get("path", "")
-            if scope["type"] == "http" and (path in ("/web", "/pair", "/pair/") or path.startswith("/web/")):
+            if not nearby(scope.get("client")):
+                await _refuse(scope, send, "forbidden", "June answers here only to devices on this network")
+                return
+            what = decide(scope.get("path", ""))
+            if what == "browser" and scope["type"] == "http":
                 await _answer(send, 403, BROWSER_PAGE.encode(), b"text/html; charset=utf-8")
                 return
-            if path == "/v1/web" or path.startswith("/v1/web/"):
-                if scope["type"] == "http":
-                    body = json.dumps({"error": {"code": "forbidden", "message": REFUSED}}).encode()
-                    await _answer(send, 403, body, b"application/json")
-                else:
-                    await send({"type": "websocket.close", "code": 1008})
+            if what != "serve":
+                await _refuse(scope, send, "forbidden", OUTSIDE if what == "outside" else REFUSED)
                 return
         await self.app(scope, receive, send)
+
+
+async def _refuse(scope, send, code: str, message: str) -> None:
+    if scope["type"] == "websocket":
+        await send({"type": "websocket.close", "code": 1008})
+        return
+    await _answer(send, 403, json.dumps({"error": {"code": code, "message": message}}).encode(), b"application/json")
 
 
 async def _answer(send, status: int, body: bytes, kind: bytes) -> None:
@@ -198,7 +246,15 @@ class Listeners:
         wanted = self.addresses()
         try:
             while not self.stopping and not local.done():
-                self.pinned, sockets, home = self._home_server(wanted)
+                try:
+                    self.pinned, sockets, home = self._home_server(wanted)
+                except home_tls.KeyUnusable as problem:
+                    log.error("Home Wi-Fi is off: %s", problem)  # the file is left as it is: a new key means pairing again
+                    self.pinned = None
+                    stopped = asyncio.create_task(self._stopped.wait())
+                    await asyncio.wait({local, stopped}, return_when=asyncio.FIRST_COMPLETED)
+                    stopped.cancel()
+                    break
                 log.info("Home Wi-Fi: https on %d address(es) as %s, key %s", len(sockets), home.host, home_tls.fingerprint(home.pin))
                 served = asyncio.create_task(self.pinned.serve(sockets=sockets)) if sockets else None
                 named = self.announce(home.name, wanted) if sockets else None

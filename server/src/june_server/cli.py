@@ -124,7 +124,8 @@ def tls(argv: list[str]) -> int:
             print("Nothing changed.")
             return 1
     home_tls.rotate(data_dir)
-    print("The old key is gone. Restart June (june restart) to make the new one, then pair each phone again (june pair).")
+    print("The old key file is gone, but the running server keeps using the old key until it restarts.")
+    print("Restart June (june restart) to make the new one, then pair each phone again (june pair).")
     return 0
 
 

@@ -194,3 +194,27 @@ def test_june_doctor_checks_the_key(tmp_path):
     config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n')
     doctor.view = config_files.load_view(config)
     assert doctor.home_wifi() == []
+
+
+@pytest.mark.parametrize("damage", ["garbage", "other curve", "unreadable"])
+def test_a_key_file_that_cant_be_used_is_left_alone(tmp_path, damage):
+    import os
+
+    home = home_tls.ensure(tmp_path, ADDRESSES)
+    if damage == "garbage":
+        home.key_file.write_text("not a key")
+    elif damage == "other curve":
+        other = ec.generate_private_key(ec.SECP384R1())
+        home.key_file.write_bytes(other.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    else:
+        os.chmod(home.key_file, 0)
+    before = home.key_file.read_bytes() if damage != "unreadable" else None
+    try:
+        with pytest.raises(home_tls.KeyUnusable):
+            home_tls.ensure(tmp_path, ADDRESSES)
+        if before is not None:
+            assert home.key_file.read_bytes() == before  # never replaced by itself
+    finally:
+        os.chmod(home.key_file, 0o600)
+    home_tls.rotate(tmp_path)  # only rotate (or no file at all) makes a new key
+    assert home_tls.ensure(tmp_path, ADDRESSES).pin != home.pin

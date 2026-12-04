@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import http.client
 import json
 import socket
@@ -23,6 +24,8 @@ from june_server.routes.proposals import came_privately
 from test_real_server import frozen, real_settings, start  # noqa: F401 (fixtures)
 
 LOCAL = ".local"
+NEARBY = str(ipaddress.IPv6Address(0xFD00 << 112 | 7))  # a unique-local address, as on a home network
+FAR = str(ipaddress.IPv6Address(0x2A00 << 112 | 7))  # a global one
 
 
 def free_port() -> int:
@@ -111,7 +114,7 @@ def test_a_browser_and_web_pairing_are_refused_on_the_home_listener(real_setting
     try:
         from fastapi.testclient import TestClient
 
-        home = TestClient(HomeOnly(client.app), base_url="https://june-test" + LOCAL)
+        home = TestClient(HomeOnly(client.app), base_url="https://june-test" + LOCAL, client=(NEARBY, 50000))
         for page in ("/web/", "/web/app.js", "/pair"):
             answer = home.get(page)
             assert answer.status_code == 403 and "Use the June app at home" in answer.text
@@ -145,3 +148,63 @@ def test_the_listener_moves_when_the_addresses_change(tmp_path):
         module.LOOK_EVERY = module_look
         listeners.stop()
         thread.join(10)
+
+
+def test_only_private_addresses_are_bound():
+    from june_server.home_listener import wifi_addresses
+
+    doc_v4 = str(ipaddress.ip_address("203.0.113.7"))
+    tailscale = str(ipaddress.ip_address(100 << 24 | 64 << 16 | 1))  # in Tailscale's range, built from parts
+    link_local = str(ipaddress.IPv6Address(0xFE80 << 112 | 7))
+    found = wifi_addresses(lambda: [FAR, NEARBY, doc_v4, tailscale, link_local, "::1", "not an address"])
+    assert found == [NEARBY, doc_v4]  # a global IPv6 address is never bound
+
+
+def test_a_connection_from_a_public_address_is_refused(real_settings):
+    from fastapi.testclient import TestClient
+
+    client = start(real_settings)
+    try:
+        for far in (FAR, "testclient"):
+            home = TestClient(HomeOnly(client.app), base_url="https://june-test" + LOCAL, client=(far, 50000))
+            answer = home.get("/v1/status")
+            assert answer.status_code == 403 and answer.json()["error"]["code"] == "forbidden"
+        near = TestClient(HomeOnly(client.app), base_url="https://june-test" + LOCAL, client=(NEARBY, 50000))
+        assert near.get("/v1/status").status_code == 401  # served: it asks for a token
+    finally:
+        client.__exit__(None, None, None)
+
+
+# Every route outside /v1, and what the home listener does with it. A new route fails this test until it is added here.
+OUTSIDE_V1 = {
+    "/healthz": "serve", "/connect/mail": "serve",
+    "/mcp": "outside", "/oauth/authorize": "outside", "/oauth/token": "outside", "/oauth/register": "outside",
+    "/oauth/revoke": "outside", "/oauth/approve/{pending_id}": "outside", "/oauth/approve/{pending_id}/status": "outside",
+    "/.well-known/oauth-authorization-server": "outside", "/.well-known/oauth-protected-resource": "outside",
+    "/.well-known/oauth-protected-resource/mcp": "outside",
+    "/pair": "browser", "/web": "browser", "/web/": "browser", "/web/{name}": "browser", "/connectors/callback": "browser",
+    "/docs": "browser", "/docs/oauth2-redirect": "browser", "/redoc": "browser", "/openapi.json": "browser",
+}
+
+
+def served_paths(routes, prefix=""):
+    for route in routes:
+        if hasattr(route, "original_router"):
+            yield from served_paths(route.original_router.routes, prefix + route.original_router.prefix)
+        elif hasattr(route, "path"):
+            yield prefix + route.path
+
+
+def test_every_route_outside_v1_is_decided_for_the_home_listener(real_settings):
+    from june_server.home_listener import decide
+
+    client = start(real_settings)
+    try:
+        paths = set(served_paths(client.app.routes))
+    finally:
+        client.__exit__(None, None, None)
+    outside = {path for path in paths if not (path == "/v1" or path.startswith("/v1/"))}
+    assert outside == set(OUTSIDE_V1)
+    assert {path: decide(path) for path in outside} == OUTSIDE_V1
+    assert {decide(path) for path in paths - outside} <= {"serve", "browser_api"}
+    assert all(decide(path) == "browser_api" for path in paths if path.startswith("/v1/web"))

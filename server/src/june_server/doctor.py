@@ -110,6 +110,9 @@ class Doctor:
         if home is None:
             return [warn("Home Wi-Fi", "No key yet. June makes it when it starts", "june start")]
         lines = []
+        if home.key_file.exists() and home_tls._load_key(home.key_file) is None:
+            return [fail("Home Wi-Fi", "The key file is there but can't be used, so home Wi-Fi is off. June leaves it alone",
+                         "fix its owner or mode, or make a new key with june tls rotate (every phone pairs again)")]
         bad = [p.name for p in (where, home.key_file, home.cert_file) if p.exists() and (p.stat().st_mode & 0o077)]
         if bad or (home.key_file.exists() and home.key_file.stat().st_uid != os.getuid()):
             lines.append(fail("Home Wi-Fi", "The key's files can be read by others, or belong to another account",

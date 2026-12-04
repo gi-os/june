@@ -40,6 +40,11 @@ CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford's base32: no I, L, O
 SPKI_HEADER = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")  # a P-256 SubjectPublicKeyInfo, before the point
 
 
+class KeyUnusable(Exception):
+    """The key file is there but can't be used. It is never replaced by itself: a new key means every phone pairs again,
+    so that happens only when there is no key file, or after ``june tls rotate``."""
+
+
 @dataclass(frozen=True)
 class HomeKey:
     """What the listener and ``june pair`` need. ``pin`` and ``name`` may be shown; the key file is never read out."""
@@ -150,6 +155,8 @@ def ensure(data_dir: Path, addresses: list[str], now: dt.datetime | None = None)
         name = neutral_name()
         write_private(name_file, name + "\n")
     key = _load_key(key_file)
+    if key is None and (key_file.exists() or key_file.is_symlink()):
+        raise KeyUnusable(f"the key file in {where} can't be read or isn't a P-256 key. Fix it, or make a new one with june tls rotate")
     if key is None:
         key = ec.generate_private_key(ec.SECP256R1())
         pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
