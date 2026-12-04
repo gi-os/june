@@ -86,8 +86,8 @@ def clock(value, path):
 ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "expired", "unavailable",
                # Contract 0.10 (PR 124), served ahead of the doc.
                "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused", "switched_off",
-               # New in the next contract version: a device that has not been approved yet.
-               "waiting")
+               # New in the next contract version: a device that waits for your approval, or was turned down.
+               "not_approved")
 
 
 def code(value, path):
@@ -324,11 +324,8 @@ PAIR = {
     "token": ident, "device_id": prefixed("dev_"), "scope": OneOf("app", "mcp", "read"), "can_approve": boolean, "proposal_id": Opt(prefixed("prop_")),
     "waiting": Opt(boolean),  # new in the next contract version
 }
-# GET /pair, the calling device's own state (new in the next contract version)
-PAIR_STATUS = {
-    "device_id": prefixed("dev_"), "device_name": text, "scope": OneOf("app", "mcp", "read"), "waiting": boolean, "can_approve": boolean,
-    "proposal_id": Opt(prefixed("prop_")), "waiting_since": Opt(iso_time), "expires_at": Opt(iso_time),
-}
+# GET /pair, the calling device's own status: four things and nothing else (new in the next contract version)
+PAIR_STATUS = {"state": OneOf("waiting", "approved", "denied", "expired"), "ends_at": iso_time, "name": text, "check_code": Opt(text)}
 DEVICE = {
     "id": prefixed("dev_"), "name": text, "scope": OneOf("app", "mcp", "read"), "paired_at": iso_time, "last_seen_at": Opt(iso_time),
     "signs": boolean, "can_approve": boolean, "this_device": Opt(boolean), "proposal_id": Opt(prefixed("prop_")),
