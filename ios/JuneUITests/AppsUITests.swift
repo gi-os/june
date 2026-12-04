@@ -135,17 +135,17 @@ final class AppsUITests: XCTestCase {
     func testDestructiveButtonAsksFirst() {
         let app = launch(["-JuneTab", "map"])
         openBudget(app)
-        let clear = app.buttons["Clear Expenses"].firstMatch
+        let clear = app.buttons["Clear expenses"].firstMatch
         scrollTo(clear, in: app)
         clear.tap()
-        let question = app.alerts["Clear Expenses?"]
+        let question = app.alerts["Clear expenses?"]
         XCTAssertTrue(question.waitForExistence(timeout: 5), "No question before clearing")
         question.buttons["Cancel"].tap()
         XCTAssertTrue(element(app, "stat-Entries").label.contains("16"), "Nothing should change when you cancel")
 
         clear.tap()
         XCTAssertTrue(question.waitForExistence(timeout: 5))
-        question.buttons["Clear Expenses"].tap()
+        question.buttons["Clear expenses"].tap()
         let notice = element(app, "app-notice")
         XCTAssertTrue(notice.waitForExistence(timeout: 10))
         XCTAssertTrue(notice.label.contains("Cleared 16 expenses"), "Message: \(notice.label)")

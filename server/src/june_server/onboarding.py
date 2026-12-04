@@ -97,6 +97,7 @@ class Onboarding:
         reader=None,
         offer_style: bool = True,
     ) -> None:
+        self._imported = imported  # how many items of a phone source are kept (the importer's own count)
         self._more_sources = more_sources or list
         self._suggested_sources = suggested_sources or list  # connectors June suggests: first in Setup
         self._connector_sources = connector_sources or list  # connectors that are on or connecting: last
@@ -274,6 +275,13 @@ class Onboarding:
             self._turn_on(source)
         return accepted, refused, taken
 
+    def counted(self, source_id: str) -> None:
+        """What a phone source holds, counted again from what is kept, once a batch has been taken in. After a restart a batch sent
+        again holds ids that were kept before, so counting only what this run was sent would make the number fall."""
+        source = self._sources.get(source_id)
+        if self.real and self._imported is not None and source is not None and source.where == "phone" and source.status == "on":
+            source.items = self._imported(source_id)
+
     def setup(self) -> Setup:
         self._settle()
         sources = [source for source in self._sources.values() if source.id not in self._hidden_sources]
@@ -281,6 +289,9 @@ class Onboarding:
             if self._reads(source.id):
                 self._refresh(source)
         on = [source for source in sources if source.status == "on"]
+        # What was read stays read while a source can't be reached (it is in error): every source that has items counts, not
+        # only the ones that are on.
+        read = sum(source.items or 0 for source in sources)
         # Listed, but what these read isn't what Setup shows progress for: a notes service, a connector.
         sources = [*self._suggested_sources(), *sources, *self._more_sources(), *self._connector_sources()]
         reading = bool(on) and (time.monotonic() < self._reading_until or (self._reader is not None and self._reader.phase() == "recent"))
@@ -292,7 +303,6 @@ class Onboarding:
             stage = "review" if any(item.status == "new" for item in self._profile.values()) else "done"
             states = ("done", "running", "waiting")
         labels = (("recent", "Last 90 days"), ("history", "Older history"), ("ongoing", "Keeping up"))
-        read = sum(source.items or 0 for source in on)
         phases = [Phase(id=phase, label=label, status=status) for (phase, label), status in zip(labels, states)]
         if self._forgetting and time.monotonic() < self._forgetting[1]:
             phases.append(Phase(id="forgetting", label=f"Forgetting {self._forgetting[0]}", status="running"))

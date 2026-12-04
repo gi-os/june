@@ -74,7 +74,20 @@ class WorkroomUnavailable(RuntimeError):
 
 
 class WorkroomError(RuntimeError):
-    """The workroom refused a request, didn't answer, or stopped."""
+    """The workroom refused a request, didn't answer, or stopped.
+
+    ``str(error)`` is for the server's log and may hold the last line a tool printed. ``plain`` is for a person (a card, the
+    chat): words that say what went wrong and what to do, never a tool's own line. It is the message itself unless a
+    message that holds a tool's line says otherwise."""
+
+    def __init__(self, message: str, plain: str = "") -> None:
+        super().__init__(message)
+        self.plain = plain or message
+
+
+COULD_NOT_START = "The workroom could not start. Try again in a minute."
+TOOK_TOO_LONG = "The workroom took too long. Try again in a minute."
+STOPPED_MIDWAY = "The workroom stopped before it finished. Try again."
 
 
 @dataclass(frozen=True)
@@ -364,13 +377,13 @@ async def _call(argv: Sequence[str], *, stdin: bytes | None = None, seconds: flo
             with contextlib.suppress(ProcessLookupError):
                 child.kill()
             await child.wait()
-            raise WorkroomError(f"{Path(argv[0]).name} took too long.") from None
+            raise WorkroomError(f"{Path(argv[0]).name} took too long.", TOOK_TOO_LONG) from None
         out.seek(0)
         err.seek(0)
         printed, said = out.read(), err.read()
     if child.returncode != 0:
         words = said.decode(errors="replace").strip().splitlines()[-1:] or ["no message"]
-        raise WorkroomError(f"{Path(argv[0]).name} failed: {words[0][:300]}")
+        raise WorkroomError(f"{Path(argv[0]).name} failed: {words[0][:300]}", COULD_NOT_START)
     return printed
 
 
@@ -458,12 +471,12 @@ class Workroom:
             stderr=asyncio.subprocess.PIPE, env=self.backend.environment(), limit=MAX_LINE,
         )  # fmt: skip
         self._stderr = asyncio.create_task(self._keep_last_words(self._child.stderr))
-        hello, words = None, "The workroom did not start"
+        hello, words, plain = None, "The workroom did not start", COULD_NOT_START
         try:
             async with asyncio.timeout(seconds):
                 hello = await self._hello()
         except TimeoutError:
-            words = "The workroom did not start in time"
+            words, plain = "The workroom did not start in time", "The workroom took too long to start. Try again in a minute."
         except BaseException:  # cancelled while it started (a caller's own time ran out): stop what was spawned first
             await asyncio.shield(self.stop())
             raise
@@ -471,7 +484,7 @@ class Workroom:
             await self._settle()
             message = self._why_stopped(words)
             await self.stop()
-            raise WorkroomError(message)
+            raise WorkroomError(message, plain)
         proxy, root = hello.get("proxy"), hello.get("root")
         self.proxy_inside = f"http://{proxy}" if isinstance(proxy, str) and len(proxy) < 100 else None
         self.root_inside = root if isinstance(root, str) and root.startswith("/") and len(root) < 1000 else None
@@ -536,11 +549,11 @@ class Workroom:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    def _fail_waiting(self, words: str) -> None:
+    def _fail_waiting(self, words: str, plain: str = "") -> None:
         waiting, self._waiting = self._waiting, {}
         for future in waiting.values():
             if not future.done():
-                future.set_exception(WorkroomError(words))
+                future.set_exception(WorkroomError(words, plain))
 
     # --- requests ---
 
@@ -685,7 +698,7 @@ class Workroom:
         except (ValueError, OSError):
             log.warning("The workroom sent a line that is too long; closing the channel.")
         finally:
-            self._fail_waiting(self._why_stopped("The workroom stopped"))
+            self._fail_waiting(self._why_stopped("The workroom stopped"), STOPPED_MIDWAY)
             for number in tuple(self._streams):
                 self._drop(number)
 

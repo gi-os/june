@@ -148,6 +148,21 @@ class InboxStore:
             ).fetchall()
         return [(addr, count) for addr, count in rows]
 
+    def last_senders(self, keys: list[str]) -> dict[str, str]:
+        """For each of these threads, the address the newest message that is not yours came from: one question for many
+        threads, since Today asks it for every thread that waits on a reply. A thread with no such address is left out."""
+        found: dict[str, str] = {}
+        for start in range(0, len(keys), 400):
+            chunk = keys[start : start + 400]
+            with self._lock:
+                rows = self._db.execute(
+                    f"SELECT thread, addr FROM messages WHERE thread IN ({','.join('?' * len(chunk))}) AND me = 0 AND addr != '' ORDER BY at, id",
+                    chunk,
+                ).fetchall()
+            for key, addr in rows:  # oldest first, so the newest is the one that stays
+                found[key] = addr
+        return found
+
     # --- who you have written to ---
 
     def note_wrote_to(self, addresses: list[str]) -> None:
@@ -165,6 +180,18 @@ class InboxStore:
         # A sender's address is taken whole (a quoted address can hold a comma); only the ones you wrote to are a list.
         names = [a.strip() for me, addr in rows for a in (addr.split(",") if me else [addr])]
         return not any(a.lower() in wrote for a in names)
+
+    def senders(self, key: str) -> list[tuple[str, str]]:
+        """Who wrote the messages of a thread that are not yours, as (name as sent, address), each address once, the newest
+        first. Only mail has addresses: a thread with none comes back empty."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT sender, addr FROM messages WHERE thread = ? AND me = 0 AND addr != '' ORDER BY at DESC, id DESC", (key,)
+            ).fetchall()
+        found: dict[str, tuple[str, str]] = {}
+        for name, addr in rows:
+            found.setdefault(addr.casefold(), (name, addr))
+        return list(found.values())
 
     # --- taking in and dropping ---
 
@@ -352,6 +379,18 @@ class InboxStore:
         key = next((k for k in keys if short_id(k) == name), None)
         return self.thread(key) if key else None
 
+    def correspondents(self, key: str) -> list[tuple[str, str]]:
+        """The people on the other side of a thread, as (name, address), each once, the newest first: the senders of the
+        messages in it that are not yours. A name with no address (a sender whose address was not kept) is left out."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT sender, addr FROM messages WHERE thread = ? AND me = 0 AND addr != '' ORDER BY at DESC, id DESC", (key,)
+            ).fetchall()
+        found: dict[tuple[str, str], None] = {}
+        for name, addr in rows:
+            found.setdefault((name, addr.casefold()), None)
+        return [(name, addr) for name, addr in found]
+
     def messages_of(self, key: str) -> list[dict]:
         """Every message of a thread that is still kept, oldest first, with where it came from (for reading it again)."""
         with self._lock:
@@ -403,6 +442,14 @@ class InboxStore:
     def last_body(self, key: str) -> str:
         with self._lock:
             row = self._db.execute("SELECT body FROM messages WHERE thread = ? ORDER BY at DESC, id DESC LIMIT 1", (key,)).fetchone()
+        return row[0] if row else ""
+
+    def last_sender_address(self, key: str) -> str:
+        """The address the newest message of a thread that is not yours came from, or "" when there is none."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT addr FROM messages WHERE thread = ? AND me = 0 AND addr != '' ORDER BY at DESC, id DESC LIMIT 1", (key,)
+            ).fetchone()
         return row[0] if row else ""
 
     def mark_learned(self, key: str, version: str, verdict: dict) -> None:

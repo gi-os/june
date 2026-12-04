@@ -130,30 +130,34 @@ struct MapView: View {
         searchRoute = SearchRoute(query: q)
     }
 
+    private var summaryLine: String {
+        shownMode == .map
+            ? PlacesText.summary(places.places.count, tooFar: placesTooFar)
+            : store.boardsLoaded && boards.isEmpty ? "Nothing on the map yet. Boards and places appear as June learns your life."
+            : "Everything · \(CountText.count(boards.count, "board")) · \(CountText.count(boards.reduce(0) { $0 + $1.count }, "page"))"
+    }
+
     private var header: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
                 Text("Map").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
-                Text(shownMode == .map
-                     ? PlacesText.summary(places.places.count, tooFar: placesTooFar)
-                     : store.boardsLoaded && boards.isEmpty ? "Nothing on the map yet. Boards and places appear as June learns your life."
-                     : "Everything · \(CountText.count(boards.count, "board")) · \(CountText.count(boards.reduce(0) { $0 + $1.count }, "page"))")
-                    .font(.footnote).foregroundStyle(Color.ink3)
-                if places.available != true, let message = places.errorMessage {
-                    HStack(spacing: 8) {
-                        Text(message).font(.footnote).foregroundStyle(Color.ink3)
-                        Button("Try again") { Task { await places.load() } }.font(.footnote)
+                Spacer()
+                if places.hasMap {
+                    Picker("View", selection: Binding(get: { shownMode }, set: { places.choose($0) })) {
+                        ForEach(MapMode.allCases) { Text($0.rawValue).tag($0) }
                     }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 170)
+                    .padding(.top, 4)
                 }
             }
-            Spacer()
-            if places.hasMap {
-                Picker("View", selection: Binding(get: { shownMode }, set: { places.choose($0) })) {
-                    ForEach(MapMode.allCases) { Text($0.rawValue).tag($0) }
+            // Under the switch rather than beside it, so the line has the whole width and breaks only between its parts.
+            SegmentedLine(LineText.parts(summaryLine)).font(.footnote).foregroundStyle(Color.ink3)
+            if places.available != true, let message = places.errorMessage {
+                HStack(spacing: 8) {
+                    Text(message).font(.footnote).foregroundStyle(Color.ink3)
+                    Button("Try again") { Task { await places.load() } }.font(.footnote)
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 170)
-                .padding(.top, 4)
             }
         }
         .padding(.horizontal, 20)
@@ -170,36 +174,46 @@ struct MapView: View {
         }
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.line, lineWidth: 1))
+            // The map only. On the whole pane it would also cover the place card drawn over it, and the card could not be found.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(MapID.map)
             .padding(.horizontal, 16)
             .overlay(alignment: .bottom) {
                 if let place = selectedPlace { placeCard(place).padding(.horizontal, 28).padding(.bottom, 12) }
             }
-            .accessibilityIdentifier("places-map")
     }
 
     private func placeCard(_ place: MapPlace) -> some View {
-        PaperCard {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(place.name).font(.headline).foregroundStyle(Color.ink)
-                    Text(PlacesText.detail(place)).font(.footnote).foregroundStyle(Color.ink3)
+        let text = VStack(alignment: .leading, spacing: 2) {
+            Text(place.name).font(.headline).foregroundStyle(Color.ink)
+            Text(PlacesText.detail(place)).font(.footnote).foregroundStyle(Color.ink3)
+        }
+        .accessibilityElement(children: .combine)
+        let open = Button("Open") { store.openPage(place.pageId) }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.clay)
+            .accessibilityLabel("Open page \(place.name)")
+        let close = Button { selectedPlaceID = nil } label: {
+            Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(Color.ink3)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("Close")
+        return PaperCard {
+            // One row while the text and both buttons fit. At larger text sizes the buttons go under the text, which then
+            // has the whole width (beside them it was squeezed and cut off).
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 12) { text; Spacer(minLength: 8); open; close }
+                VStack(alignment: .leading, spacing: 8) {
+                    text
+                    HStack(spacing: 12) { open; Spacer(minLength: 8); close }
                 }
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 8)
-                Button("Open") { store.openPage(place.pageId) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.clay)
-                    .accessibilityLabel("Open page \(place.name)")
-                Button { selectedPlaceID = nil } label: {
-                    Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(Color.ink3)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityLabel("Close")
             }
             .padding(.leading, 16).padding(.trailing, 4).padding(.vertical, 8)
         }
         .frame(maxWidth: 460)
-        .accessibilityIdentifier("place-card")
+        // One element for the card, so it has its own identifier and its text, Open and Close stay findable inside it.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(MapID.card)
     }
 
     // MARK: Wide: every board at once
@@ -497,4 +511,10 @@ private extension View {
     func cardWidth(_ width: CGFloat?) -> some View {
         if let width { frame(width: width - 24, alignment: .leading) } else { frame(maxWidth: .infinity, alignment: .leading) }
     }
+}
+
+/// The accessibility identifiers of the places map and of the card over it. They differ, so a test or a tool finds each by its own.
+enum MapID {
+    static let map = "places-map"
+    static let card = "place-card"
 }

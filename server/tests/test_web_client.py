@@ -125,6 +125,20 @@ def pair(server: TestClient, name: str = "Work laptop", scope: str | None = None
     return browser
 
 
+def test_a_browser_cannot_pair_over_plain_http_from_the_network(web_settings):
+    """With an https address set, a request that still came over plain http from another machine is not private.
+    It has the web client's headers, which a program can send too."""
+    app = create_app(web_settings)
+    body = {"code": PAIR_CODE, "device_name": "Work laptop", "client": "web"}
+    outside = TestClient(app, client=("203.0.113.7", 50000))  # plain http, not this machine, not Tailscale
+    refused = fails(outside.post("/v1/pair", json=body, headers=FROM_CLIENT), 403, "forbidden")
+    assert "Pairing needs Tailscale, https or this machine" in refused["error"]["message"]
+    assert app.state.devices.records() == []
+    # Over https the same browser pairs, as in every test below.
+    with TestClient(app, base_url=ORIGIN, client=("203.0.113.7", 50000)) as over_https:
+        assert over_https.post("/v1/pair", json=body, headers=FROM_CLIENT).status_code == 200
+
+
 def register(browser: Browser, passkey: Authenticator | None = None, **bend):
     options = browser.post("/v1/web/passkey/options")
     assert options.status_code == 200, options.text
