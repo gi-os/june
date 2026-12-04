@@ -464,6 +464,23 @@ struct BrowserBannerTests {
         #expect(BrowserPlace.make(site: nil, host: nil, url: "") == nil)
     }
 
+    @Test func theServersSiteAndHostShowInASCIIOrNotAtAll() {
+        // The server's names go through the same rule as the address's host: case and a last dot are tidied.
+        #expect(BrowserPlace.make(site: "Shop.Example.", host: "Pay.Shop.Example", url: "https://other.test/") ==
+                BrowserPlace(site: "shop.example", host: "pay.shop.example"))
+        // A name with other letters in it is not shown: the host of the address (in ASCII) takes the host's place,
+        // and without a site the first line is that host.
+        #expect(BrowserPlace.make(site: "sh\u{F6}p.example", host: "pay.sh\u{F6}p.example", url: "https://xn--shp-tna.example/") ==
+                BrowserPlace(site: nil, host: "xn--shp-tna.example"))
+        // Only the site has other letters: the host the server said stays, and it is the first line.
+        #expect(BrowserPlace.make(site: "sh\u{F6}p.example", host: "pay.shop.example", url: "https://other.test/") ==
+                BrowserPlace(site: nil, host: "pay.shop.example"))
+        // The words of the request leave such a site out, and tidy the others.
+        #expect(BrowserHelp(reason: .personCheck, site: "sh\u{F6}p.example").request == "A page is checking for a person")
+        #expect(BrowserHelp(reason: .signIn, site: "shop.example\n").request == "Finish signing in")
+        #expect(BrowserHelp(reason: .personCheck, site: "Shop.Example").request == "shop.example is checking for a person")
+    }
+
     @Test func warnsPlainlyWhenAPasswordOrCardFieldIsOnACheckPage() throws {
         var help = BrowserHelp(reason: .personCheck, site: "shop.example")
         #expect(make(.yours, handoff: asked, help: help, input: 0, at: 5)?.caution == nil)

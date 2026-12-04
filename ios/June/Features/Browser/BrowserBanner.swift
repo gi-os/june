@@ -16,9 +16,11 @@ struct BrowserHandoff: Equatable, Sendable {
 }
 
 extension BrowserHelp {
-    /// What June asks, worded from why and where: "shop.example is checking for a person".
+    /// What June asks, worded from why and where: "shop.example is checking for a person". The site is the server's, so
+    /// it goes through `BrowserBanner.asciiHost` like every site on the screen: one that is not ASCII is left out.
     var request: String {
-        switch reason {
+        let site = BrowserBanner.asciiHost(self.site)
+        return switch reason {
         case .personCheck: site.map { "\($0) is checking for a person" } ?? "A page is checking for a person"
         case .oneTimeCode: site.map { "\($0) wants a code" } ?? "A page wants a code"
         case .signIn: site.map { "Finish signing in to \($0)" } ?? "Finish signing in"
@@ -42,11 +44,12 @@ struct BrowserPlace: Equatable, Sendable {
         return host
     }
 
-    /// From what the server said about the page, or else from the page's own address. Nil when there is no page.
+    /// From what the server said about the page, or else from the page's own address. Nil when there is no page. What
+    /// the server said goes through `BrowserBanner.asciiHost`: a name that is not ASCII is not shown, and the host of
+    /// the address (which is in ASCII) takes its place.
     static func make(site: String?, host: String?, url: String) -> BrowserPlace? {
-        let said = host.flatMap { $0.isEmpty ? nil : $0 }
-        guard let host = said ?? BrowserBanner.host(of: url) else { return nil }
-        return BrowserPlace(site: site.flatMap { $0.isEmpty ? nil : $0 }, host: host)
+        guard let host = BrowserBanner.asciiHost(host) ?? BrowserBanner.host(of: url) else { return nil }
+        return BrowserPlace(site: BrowserBanner.asciiHost(site), host: host)
     }
 }
 
