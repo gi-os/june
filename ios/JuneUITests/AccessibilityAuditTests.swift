@@ -53,6 +53,9 @@ final class AccessibilityAuditTests: XCTestCase {
         // Each night is one button (pebble plus date). The checker reads the pebble as the text; the date itself
         // is ink on an opaque paper label (about 15:1).
         ("Learned", "Nov 26"), ("Learned", "Nov 27"), ("Learned", "Nov 28"), ("Learned", "Nov 29"), ("Learned", "Tonight"),
+        // On a phone the line about the changes and "How you write" go from side by side to one under the other when the audit
+        // makes the text larger. They are the same views in a new place, which the audit cannot follow; both scale with the text.
+        ("Learned", "Four changes"), ("Learned", "How you write"),
         // The system's own "Done" button in a sheet's navigation bar reports partial Dynamic Type support.
         ("Proposal", "Done"), ("Wiki page", "Done"), ("Reminders", "Done"), ("Apps list", "Done"), ("Budget app", "Done"), ("What June Did", "Done"), ("Notifications", "Done"), ("More to Connect", "Done"),
         // On wide layouts the Apps list sits on the right page and the audit also reads the Map's header on the left page,
