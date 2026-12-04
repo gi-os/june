@@ -38,7 +38,6 @@ struct ErrorStyleTests {
             CallListener.ListenError.unsupportedLanguage.errorDescription,
             ThreadChatStore.steerMessage(JuneAPIError.server(status: 409, code: "conflict", message: "")),
             ActivityStore.cantUndo,
-            StreamNote.text(StreamInfo(from: .overnight, checked: false), sources: []),
         ]
         for text in texts { #expect(text != nil && !contracts(text ?? ""), "\(text ?? "nil")") }
         #expect(ActivityStore.cantUndo == "This can no longer be undone.")

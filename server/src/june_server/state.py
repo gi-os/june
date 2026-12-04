@@ -103,6 +103,7 @@ from .browser import (
     BrowserBusy,
     BrowserMissing,
     JuneBrowser,
+    PageProblem,
     PlaywrightBackend,
     describe_page,
     domain_of,
@@ -503,7 +504,7 @@ class State:
         self.onboarding = Onboarding(
             settings,
             uploads,
-            imported=lambda source: len(self.importer.items(source)),
+            imported=lambda source: len(self.importer.view(source)),
             pages_made=lambda: len(self.mine.store.pages()),
             style_source=self.style.available,
             style_enabled=self.style.enabled,
@@ -2544,6 +2545,8 @@ class State:
         except Exception as problem:
             # Never the error's own words: a page can put text in them, and some quote what was typed.
             log.info("A browser step failed: %s", type(problem).__name__)
+            if isinstance(problem, PageProblem):  # said in plain words: a blocked address, no answer, a download
+                return problem.words, None, None, None
             return "That browser step didn't work. Read the page again before trying another way.", None, None, None
         finally:
             self.browser.done()
@@ -3880,6 +3883,20 @@ class State:
             return self._local
         return self.cloud_brain() if self.privacy.settings.cloud == "allowed" else None
 
+    def why_not_ready(self, agent: Agent) -> str:
+        """Why this agent can't take a task now, in words (``POST /tasks`` says it when it answers 409)."""
+        if agent.id == RESEARCH:
+            return self._research_needs(self.research_brain())
+        return f"{agent.name} is not ready"
+
+    def _research_needs(self, brain) -> str:
+        """Why research can't start: it reads the web only in a workroom, and needs a model."""
+        if not self.research.ready():
+            if self.rooms.mode == "never":
+                return "Research needs a workroom, and this server has them turned off ([workroom] use is never)."
+            return "Research needs a workroom, and this server has none."
+        return "Research needs a model, and none is ready."
+
     def start_task(self, title: str, agent: Agent, prompt: str, *, trigger: str = "you", source: str = "") -> Task:
         """A Desk task. ``trigger`` and ``source`` say what started it (you, or a ``schedule`` and its job), for grants."""
         if agent.id == RESEARCH:
@@ -3887,7 +3904,7 @@ class State:
             # own words unless a job wrote it.
             brain = self.research_brain()
             if brain is None or not self.research.ready():
-                raise ApiError(409, "conflict", f"{agent.name} is not ready")
+                raise ApiError(409, "conflict", self._research_needs(brain))
             was = self.withheld_for(brain)  # what a cloud model was kept from when it started: stricter since stops it
             task = self.research.start(
                 title, prompt, brain, trigger=trigger, source=source, owner_said=prompt if (trigger or "you") == "you" else "",
