@@ -8,6 +8,7 @@ so. The clock is moved, as the break-it tester did."""
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import threading
 
 import pytest
@@ -17,6 +18,8 @@ import contract
 from helpers import fails, ok, until
 from june_server import clock, signing, streams
 from june_server.app import create_app
+from june_server.devices import Devices
+from june_server.saving import NotSaved
 from phone import Phone
 from test_real_server import real_settings  # noqa: F401 (fixture)
 from test_signed_approvals import Device, finished, pair, server  # noqa: F401 (the fixture)
@@ -200,3 +203,29 @@ def test_the_schedule_goes_on_when_the_look_at_the_devices_is_missing_or_fails(t
 
     asyncio.run(ticks())
     assert looked == [1]
+
+
+def full_disk(path, text, mode=0o600):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_let_in_that_could_not_be_written_leaves_the_device_exactly_as_it_was(tmp_path, monkeypatch):
+    """Approving is written first and not done if it can't be: the device keeps the request it waits on and the day it began
+    with, every field as it was, so a later look still finds it and its request (a lost ``waiting_on`` points it at nothing)."""
+    registry = Devices(tmp_path / "data", fixed_code="123456")
+    phone, ipad = Phone(), Phone()
+    registry.pair("123456", "iPhone", "", keys=phone.keys())  # the first that signs: it is in
+    registry.pair("123456", "iPad", "", keys=ipad.keys())  # the next one waits
+    waiting = next(item for item in registry.records() if item["device_name"] == "iPad")
+    registry.wait_on(waiting["id"], "prop_dev_ipad")
+
+    def raw():
+        return {digest: dict(record) for digest, record in registry._devices.items() if record["id"] == waiting["id"]}
+
+    before = raw()
+    monkeypatch.setattr("june_server.saving.put", full_disk)  # nothing can be written
+    with pytest.raises(NotSaved):
+        registry.let_in(waiting["id"], ipad.keys())
+    assert raw() == before and next(iter(before.values()))["waiting_on"] == "prop_dev_ipad"
+    monkeypatch.undo()
+    assert registry.let_in(waiting["id"], ipad.keys()) is True  # and once it can be written, it goes through

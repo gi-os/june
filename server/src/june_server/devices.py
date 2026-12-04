@@ -689,9 +689,6 @@ class Devices:
                 if record["id"] == device_id:
                     if proof(record) != (keys or None):
                         return False
-                    waiting = record.get("waiting_on")
-                    record["let_in"] = True
-                    record.pop("waiting_on", None)
                     waiting, since = record.get("waiting_on"), record.get("waiting_since")
                     record["let_in"] = True
                     record.pop("waiting_on", None)
