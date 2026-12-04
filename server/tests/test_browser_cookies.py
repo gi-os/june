@@ -152,7 +152,7 @@ def test_a_cookie_file_that_cant_be_written_leaves_no_temporary_file(tmp_path, c
     asyncio.run(run())
     assert context.closed and "Couldn't keep the browser's session cookies" in caplog.text
     assert not (profile / SESSION_COOKIES).exists()
-    assert not [path for path in profile.iterdir() if path.name.startswith(".session-cookies")]
+    assert list(profile.iterdir()) == []  # no half-written file of any name is left
 
 
 def test_a_site_you_signed_out_of_stays_signed_out(tmp_path, chromium):
