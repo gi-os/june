@@ -166,7 +166,7 @@ from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .taint import RECALLED, LinkFilter, Outside, fact_outside, in_owners_sentences, in_owners_words, note_kind, pages_outside, said_by_owner
-from .saving import Saver
+from .saving import NotSaved, Saver, append_line
 from .threads import MAIN, Chat
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -1207,11 +1207,10 @@ class State:
         return messages
 
     def _log_message(self, message: Message, style: bool = True) -> None:
+        """Write the message to ``chat.jsonl``, whole or not at all: ``NotSaved`` (a 503 in words) when the disk can't take it."""
         if not self.real:
             return
-        self._chat_log.parent.mkdir(parents=True, exist_ok=True)
-        with self._chat_log.open("a", encoding="utf-8") as log:
-            log.write(message.model_dump_json(by_alias=True, exclude_none=True) + "\n")
+        append_line(self._chat_log, message.model_dump_json(by_alias=True, exclude_none=True) + "\n")
         if style and self.style.enabled("chat") and (writing := self._chat_writing(message)) is not None:
             self.style.add("chat", writing)
 
@@ -2568,10 +2567,13 @@ class State:
             )
         else:
             self.today.remove(DISK_CARD)
-        self.keep(
-            Message(id=f"msg_checkin_disk_{uuid4().hex}", role="june", text=DISK_WORDS[kind], created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model=""),
-            MAIN,
-        )
+        try:
+            self.keep(
+                Message(id=f"msg_checkin_disk_{uuid4().hex}", role="june", text=DISK_WORDS[kind], created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model=""),
+                MAIN,
+            )
+        except NotSaved:  # the line about a full disk can't be written on a full disk: the card on Today says it
+            log.warning("The line about the disk couldn't be kept in the chat")
 
     def _proposal_changed(self, proposal: Proposal) -> None:
         if getattr(self, "notifier", None) is not None:  # not yet, while the sample proposals are being added
@@ -4618,8 +4620,8 @@ class State:
     def keep(self, message: Message, thread: str = MAIN, *, style: bool = True) -> Message:
         """A message in main (``chat.jsonl``) or in a side thread (threads.py), as it's kept."""
         if thread == MAIN:
+            self._log_message(message, style)  # first: a message the disk can't take is kept nowhere (``NotSaved``), as a change that gives power
             self.messages.append(message)
-            self._log_message(message, style)
             return message
         message = self.chat.keep(thread, message)
         if style and self.real and self.style.enabled("chat") and (writing := self._chat_writing(message)) is not None:
