@@ -26,12 +26,6 @@ struct DeskListView: View {
             }
         }
         .task(id: store.apiVersion) { await desk.load() }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { creating = true } label: { Image(systemName: "plus") }
-                    .accessibilityLabel("New task")
-            }
-        }
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $creating) { NewTaskSheet() }
@@ -45,6 +39,12 @@ struct DeskListView: View {
                     .font(.footnote).foregroundStyle(Color.ink3)
             }
             Spacer()
+            // Desk only shows on the wide layout, where the tab bar floats over this page's top corner (the iPad),
+            // so the button sits in the header and not in the toolbar slot under the bar.
+            Button { creating = true } label: {
+                Image(systemName: "plus").font(.title3).frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("New task")
         }
         .padding(.horizontal, 20)
         .padding(.top, 6)
