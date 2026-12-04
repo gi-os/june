@@ -198,8 +198,9 @@ def test_a_refusal_leaves_no_note_and_a_server_error_does(tmp_path):
         asyncio.run(issue(cards))
     assert cards._pending == {}  # a 400 made no card: nothing to look for
     answers["POST"] = 500
-    with pytest.raises(CardError):
+    with pytest.raises(CardError) as down:
         asyncio.run(issue(cards))
+    assert str(down.value) == "Privacy.com had a problem on its side (500)."  # not "said no": the service didn't refuse anything
     assert len(cards._pending) == 1  # a server error may have made one
     asyncio.run(cards.sweep())
     assert len(cards._pending) == 1  # none showed yet: June keeps looking for an hour

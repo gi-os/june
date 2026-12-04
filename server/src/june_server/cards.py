@@ -229,8 +229,10 @@ class PrivacyIssuer:
             raise CardError(f"{self.name} didn't accept the API key.", none_left=True)
         if answer.status_code == 429:
             raise CardError(f"{self.name} says June is asking too often. Try again in a minute.", none_left=True)
-        if answer.status_code >= 400:  # a refusal made no card; a server error may have
-            raise CardError(f"{self.name} said no ({answer.status_code}).", none_left=answer.status_code < 500)
+        if answer.status_code >= 500:  # a server error may have made a card, and is not the service saying no
+            raise CardError(f"{self.name} had a problem on its side ({answer.status_code}).")
+        if answer.status_code >= 400:  # a refusal made no card
+            raise CardError(f"{self.name} said no ({answer.status_code}).", none_left=True)
         try:
             return answer.json()
         except ValueError:
