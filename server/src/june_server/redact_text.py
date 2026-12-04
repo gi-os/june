@@ -1,72 +1,186 @@
 """Account-takeover material, taken out of text that is handed on: mail and Messages, what the model reads of them,
-what a card says, and the quotes in meeting notes.
+what a card says, what memory recalls to the model and the notes of a meeting.
 
 ``redact_all`` is the one function for that. The inbox (``inbox/``), the Messages reader (``june_reader``), what chat
-reads give the model, the learner and the meeting notes all call it, so what one of them masks the others do too.
-(``inbox/redact.py`` is the old place of this module and gives the same names.)
+reads give the model, the learner, memory recall and the meeting notes all call it, so what one of them masks the others
+do too. (``inbox/redact.py`` is the old place of this module and gives the same names.)
 
-One small function, ``redact``. It masks, with its own three markers:
+It masks, with its own three markers:
 
-- one-time codes (2FA, verification, security codes, recovery codes) with ``[sign-in code removed]``;
+- one-time codes (2FA, verification, security codes) with ``[sign-in code removed]``;
+- backup and recovery codes, every one of a list, also a list that is a table or has blank lines between its items;
 - password-reset, magic sign-in and account-recovery links, and any link with a long opaque token,
   with ``[sign-in link removed]``;
 - a password someone's message spells out ("temporary password: ...") with ``[password removed]``: after the word
-  and whatever joins it to the secret ("is", ":", "has been set to", an opening quote) the rest of the line goes, not
-  one word of it, and so does the next line when the word ends a line or stands alone on one.
+  and whatever joins it to the secret ("is", ":", "has been set to", an opening quote) the rest of the paragraph goes,
+  not one word of it, and so does the next paragraph's first lines when the word ends a line or stands alone on one.
 
-Codes and passwords are read in the languages the owner's mail comes in (English, German, French, Spanish, Italian,
-Portuguese, Chinese, Japanese). When in doubt it masks: a word masked by mistake costs the owner one tap to open the
-mail, a secret that got through can't be taken back.
+What it looks for is in the tables at the top (``PASSWORDS``, ``CODES``, ``BACKUPS``, ``JOINERS``): one row per language,
+so the next wording is a row, not a new pattern. It would rather mask too much than too little: a word masked by mistake
+costs the owner one tap to open the mail, a secret that got through can't be taken back. What it can't decide from the
+shape of the text it leaves (a code with no word around it that says it is one).
 
 Then the full redactor (``june_server/redact.py``) goes over the rest, so card numbers, IBANs, API keys,
 tokens and private keys go too, each with that module's own marker.
 
 It is applied where text first comes in (``InboxStore.add``, so none is ever kept), again on what is
 given to the model, on what the model answers (a fact that changes under it is dropped), and on the
-words of a Today card. It would rather mask too much than too little: a date or an order number is
-left alone, a "zip code 94110" is not.
+words of a Today card.
+
+**What one text may cost.** Every pattern here is written so that no part of it can match the same characters two ways,
+and runs of spaces are folded to one first. As a second line, a text longer than ``INLINE`` characters is masked in a
+small helper process with a time budget (``BUDGET``). A text it can't check in time is withheld whole
+(``WITHHELD``), never passed on and never left to stall the server: the helper is killed, not waited for. Nothing
+here needs more than the standard library (the Messages reader runs with nothing else).
 """
 
 from __future__ import annotations
 
+import logging
+import os
 import re
+import select
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
 
 from .redact import redact as _full
 from .redact import scan as _scan
 
+log = logging.getLogger("june.redact")
+
 CODE = "[sign-in code removed]"
 LINK = "[sign-in link removed]"
 PASSWORD = "[password removed]"
+WITHHELD = "[message withheld: too long to check]"
 
 _MARKERS = re.compile("(" + "|".join(re.escape(marker) for marker in (CODE, LINK, PASSWORD)) + ")")
+
+INLINE = 1500  # characters: a text this short is masked right here, its worst case is small whatever the patterns do
+BUDGET = 2.0  # seconds a longer text may take in the helper before it is withheld
+MOST_TEXT = 100_000  # characters looked at; what is past that is dropped, as the full redactor does
+_BIG_FALLBACK = 20_000  # without a helper process, a text longer than this is withheld rather than masked here
+
+# --- what it looks for: one row per language ---------------------------------------------------------------------------
+#
+# Words in scripts that keep spaces between words are matched as whole words. Chinese, Japanese and Korean have no
+# spaces, so theirs are matched anywhere (and a Korean particle may sit right behind the word).
+
+# What a password is called.
+PASSWORDS = (
+    r"passwords?|passphrases?|passwd|pwd|pw",  # English
+    r"[\wäöüß]*(?:passwort|kennwort)(?:e|er|s)?",  # German, and its compounds (Einmalpasswort)
+    r"mots? de passe",  # French
+    r"contrase[ñn]as?|clave de acceso",  # Spanish
+    r"senhas?",  # Portuguese
+    r"parola d'ordine",  # Italian (it also says "password")
+    r"wachtwoord(?:en)?",  # Dutch
+    r"hasł[oa]",  # Polish
+    r"пароль|пароли|пароля|парол[ьяю]",  # Russian
+    r"lösenord(?:et)?",  # Swedish
+    r"şifre(?:si)?|parola",  # Turkish
+    r"كلمة (?:المرور|السر)|كلمة مرور",  # Arabic
+)
+PASSWORDS_NO_SPACES = ("密码", "密碼", "口令", "パスワード", "비밀번호", "암호")  # Chinese, Japanese, Korean
+
+# What may sit between the word and its value: "Passwort (temporär):", "mot de passe temporaire est", "tijdelijk".
+QUALIFIERS = (
+    r"temporary|temp|initial|new|one[- ]time|current|default|wifi|wi-fi",
+    r"temporaire|provisoire|nouveau|initial",
+    r"temporal|inicial|nuevo|provisional",
+    r"tempor[áa]ria|inicial|novo|tempor[áa]rio",
+    r"temporanea|iniziale|nuova|provvisoria",
+    r"tempor[äa]r|vorl[äa]ufig|neu|einmalig|initial",
+    r"tijdelijk|nieuw|eenmalig",
+    r"tymczasowe|nowe|jednorazowe",
+    r"временный|начальный|новый|одноразовый",
+    r"tillfälligt|nytt|engångs",
+    r"geçici|yeni",
+    r"مؤقتة|مؤقت|جديدة",
+)
+
+# What a one-time code is called, when digits follow it ("verification code is 482913", "Ihr Bestätigungscode lautet 482913").
+CODES = (
+    r"code|passcode|pin|otp|verification|one[- ]time|2fa|mfa",  # English (a postal code, an error code... are not, see _OTHER_CODES)
+    r"(?:bestätigungs|bestaetigungs|verifizierungs|verifikations|sicherheits|einmal|zugangs|anmelde|login|aktivierungs|freischalt"
+    r"|authentifizierungs|wiederherstellungs|sicherungs|entsperr|registrierungs|sms-?)(?:code|kode)",  # German compounds
+    r"codice|c[oó]digo|codigo|kod|kode|код",  # Italian, Spanish, Portuguese, Polish, Turkish, Scandinavian, Russian
+    r"(?:verificatie|bevestigings|beveiligings|eenmalige)code",  # Dutch
+    r"رمز(?: التحقق| الأمان| التأكيد)?",  # Arabic
+)
+CODES_NO_SPACES = (
+    "验证码|驗證碼|校验码|校驗碼|动态码|動態碼|安全码|安全碼|确认码|確認碼|认证码|認證碼|验证代码|驗證代碼|短信码|短信验证码|"
+    "認証コード|認証番号|確認コード|確認番号|暗証番号|セキュリティコード|ワンタイムパスワード|ワンタイムコード|"
+    "인증번호|인증 ?코드|확인 ?코드|보안 ?코드|인증 ?번호|일회용 ?비밀번호"
+)
+
+# What a list of backup or recovery codes is called.
+BACKUPS = (
+    r"(?:backup|back-up|recovery|rescue|emergency|reserve|reset)[- ]?(?:codes?|keys?)",  # English
+    r"(?:sicherungs|wiederherstellungs|notfall|backup-?|ersatz)(?:codes?|kodes?|schlüssel)",  # German
+    r"codes? de (?:récupération|recuperation|secours|sauvegarde)|clés? de récupération",  # French
+    r"c[oó]digos? de (?:recuperaci[oó]n|respaldo|recupera[cç][aã]o|seguridad|emergencia)|clave de recuperaci[oó]n",  # Spanish, Portuguese
+    r"codici di (?:ripristino|backup|recupero)",  # Italian
+    r"herstelcodes?|back-?upcodes?|noodcodes?",  # Dutch
+    r"резервные коды|коды восстановления|резервный код|код восстановления",  # Russian
+    r"رموز (?:الاسترداد|الاستعادة|النسخ الاحتياطي)|رمز الاسترداد",  # Arabic
+    r"kody (?:zapasowe|odzyskiwania)|kod odzyskiwania",  # Polish
+)
+BACKUPS_NO_SPACES = (
+    "备份码|備份碼|备份代码|恢复码|恢復碼|恢复密钥|バックアップコード|リカバリーコード|リカバリーキー|回復コード|復旧コード|"
+    "백업 ?코드|복구 ?코드|복구 ?키"
+)
+
+# Words that join a label to its value: "code is", "Passwort lautet", "mot de passe est", "密码是", "has been set to".
+JOINERS = (
+    r"is|are|was|were|ist|sind|war|lautet|lauten|est|sont|était|es|son|era|é|são|eram|è|sono|zijn|jest|są|är|это|является|هو|هي",
+    r"(?:has |have )?been (?:set|changed|reset|updated) to|(?:set|changed|reset|updated) to|equals?",
+    r"now|jetzt|maintenant|ahora|agora|ora|nu|teraz|сейчас",
+)
+JOINERS_NO_SPACES = "是|为|為|は|を|이|가|은|는|입니다"
+
+# --- shared pieces ----------------------------------------------------------------------------------------------------
 
 _DIGITS = r"\d(?:[ -]?\d){3,9}(?!\d)"  # 4 to 10 digits, in groups ("482 913", "482-913")
 _NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}\b)"
 
 # "Postal code", "ZIP code" and the like name a number that is no credential.
-_NOT_A_LABEL = "".join(f"(?<!{label} )" for label in ("postal", "zip", "post", "area", "country", "dialing", "promo", "discount", "coupon", "tracking", "source", "product", "item", "colour", "color"))
+_NOT_A_LABEL = "".join(
+    f"(?<!{label} )"
+    for label in ("postal", "zip", "post", "area", "country", "dialing", "promo", "discount", "coupon", "tracking", "source", "product", "item", "colour", "color")
+)
 # What follows a code in the same sentence ("... 4 8 2 9 1 3 (also written 482 913)"): more digit groups are the same code.
 _SAME_SENTENCE = r"((?:[^\n.!?。！？]|\.(?!\s|$)){0,80})"
 _MORE_DIGITS = re.compile(r"(?<![\w-])" + _NOT_A_DATE + _DIGITS)
-# Words that join a label to its value: "code is", "Passwort lautet", "mot de passe est", "密码是", "has been set to".
-_IS = r"(?:is|are|was|ist|sind|lautet|est|sont|es|è|é)"
-# Codes with letters: "code is A7K2-9QXM"
-_CODE_WORDS = re.compile(
-    r"(?i)\b(" + _NOT_A_LABEL + r"code|passcode|otp|pin|recovery key|backup code)((?:\s*(?:" + _IS + r"|:|=)(?!\w)\s*){1,3})([A-Z0-9]{3,10}(?:-[A-Z0-9]{3,10})*)\b" + _SAME_SENTENCE
+
+_WORDS = "|".join(PASSWORDS)
+_SPACED = r"(?<!\w)(?:" + _WORDS + r")(?!\w)"
+_PASSWORD_WORD = r"(?:" + _SPACED + "|" + "|".join(PASSWORDS_NO_SPACES) + r")"
+_QUALIFIER = r"(?:[ \t]+(?:" + "|".join(QUALIFIERS) + r")(?!\w)|[ \t]*\([^)\n]{1,24}\))?"  # "temporary", "(temporary)"
+_IS = r"(?:" + "|".join(JOINERS[:1]) + r")"
+# The joiners, each one a non-space token with the spaces after it, so no space can be matched two ways (the run of spaces
+# in front belongs to the first alternative only).
+_JOIN = (
+    r"[ \t]*(?:(?:(?<!\w)(?:" + "|".join(JOINERS) + r")(?!\w)|[:：=→]|(?<=\s)[-–—]+|" + JOINERS_NO_SPACES + r")[ \t]*)+"
 )
 
-# More names for a code: German compounds, Italian and Spanish, and the Chinese and Japanese ones (no word edge there).
-_GERMAN_CODE = (
-    r"(?:bestätigungs|bestaetigungs|verifizierungs|verifikations|sicherheits|einmal|zugangs|anmelde|login|aktivierungs|freischalt"
-    r"|authentifizierungs|wiederherstellungs|sicherungs|entsperr|registrierungs|sms-?)(?:code|kode)"
+# A paragraph's rest: up to a blank line (so a value wrapped over two lines is one), or a full stop of the Chinese or Japanese kind.
+_TO_PARAGRAPH_END = r"(?:[^\r\n。！？]|\r?\n(?![ \t]*(?:\r?\n|$)))*"
+
+# --- codes ------------------------------------------------------------------------------------------------------------
+
+# Codes with letters: "code is A7K2-9QXM"
+_CODE_WORDS = re.compile(
+    r"(?i)\b(" + _NOT_A_LABEL + r"code|passcode|otp|pin|recovery key|backup code)(\s*(?:(?:" + _IS + r"|:|=)(?!\w)\s*){1,3})"
+    r"([A-Z0-9]{3,10}(?:-[A-Z0-9]{3,10})*)\b" + _SAME_SENTENCE
 )
-_OTHER_CODE = r"(?:codice|c[oó]digo|codigo)"
-_CJK_CODE = (
-    "验证码|驗證碼|校验码|校驗碼|动态码|動態碼|安全码|安全碼|确认码|確認碼|认证码|認證碼|验证代码|驗證代碼|短信码|短信验证码|"
-    "認証コード|認証番号|確認コード|確認番号|暗証番号|セキュリティコード|ワンタイムパスワード|ワンタイムコード"
-)
-_CJK_AFTER = re.compile(r"(" + _CJK_CODE + r")([^\d。！？\n]{0,20}?)(?<![\d-])(" + _DIGITS + r")")
-_CJK_BEFORE = re.compile(r"(?<![\w-])" + _DIGITS + r"(?=[^\n。]{0,15}?(?:" + _CJK_CODE + r"))")
+
+_CODE_NAMES = "|".join(CODES)
+_CJK_AFTER = re.compile(r"(" + CODES_NO_SPACES + r")([^\d。！？\n]{0,20}?)(?<![\d-])(" + _DIGITS + r")")
+_CJK_BEFORE = re.compile(r"(?<![\w-])" + _DIGITS + r"(?=[^\n。]{0,15}?(?:" + CODES_NO_SPACES + r"))")
 
 # "verification code: 482913", "your code is G-482913", "PIN 4829", and a code on the next line. Between the word
 # and the digits there are at most 40 characters of one phrase: no sentence end (a full stop inside "example.test"
@@ -82,42 +196,42 @@ _GAP = (
     r")){0,40}?"
 )
 _CODE_AFTER = re.compile(
-    r"(?i)(\b(?:" + _NOT_A_LABEL + r"code|passcode|pin|otp|verification|one[- ]time|" + _GERMAN_CODE + "|" + _OTHER_CODE + r")\b" + _GAP + r")(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")" + _SAME_SENTENCE
+    r"(?i)(\b(?:" + _NOT_A_LABEL + r"(?:" + _CODE_NAMES + r"))(?!\w)" + _GAP + r")(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")" + _SAME_SENTENCE
 )
 # "482913 is your verification code", "G-482913 is your Google code"
 _CODE_BEFORE = re.compile(
     r"(?i)(?:\b[A-Z]-)?" + _NOT_A_DATE + r"\b" + _DIGITS + r"(?=[^\n]{0,30}\b(?:is|as)\b[^\n]{0,25}\b(?:code|passcode|pin|otp|verification)\b)"
 )
-# A password: the word (English, German compounds, French, Spanish, Portuguese, Dutch, Chinese, Japanese), then what joins it to
-# the value, then the rest of the line. "password-protected" and "Reset your password from the settings" join nothing.
-_PASSWORD_WORD = (
-    r"(?:(?<!\w)(?:[\wäöüß]*(?:passwort|kennwort)|passwords?|passphrases?|mots? de passe|contrase[ñn]as?|senhas?|wachtwoord(?:en)?)(?!\w)"
-    r"|密码|密碼|口令|パスワード)"
-)
-_JOIN = (
-    r"(?:[ \t]*(?:(?<!\w)(?:" + _IS + r"|set to|(?:has |have )?been (?:set|changed|reset|updated) to|(?:changed|reset|updated) to|now)(?!\w)"
-    r"|[:：=]|(?<=\s)[-–—]+|是|为|為|は|を)[ \t]*)+"
-)
-_PASSWORD = re.compile(r"(?i)(" + _PASSWORD_WORD + _JOIN + r")([^\r\n。！？]*)")
+
+# --- passwords --------------------------------------------------------------------------------------------------------
+
+# The word, what joins it to the value, then the rest of the paragraph. "password-protected" and "Reset your password from the
+# settings" join nothing.
+_PASSWORD = re.compile(r"(?i)(" + _PASSWORD_WORD + _QUALIFIER + _JOIN + r")(" + _TO_PARAGRAPH_END + r")")
 # The value on the next line: the word ends a line after something that joins it ("Your password:"), or stands alone on one.
 _LABEL_WORDS = r"(?:(?:your|the|new|temporary|temp|initial|one[- ]time|wi-?fi|account|login|ihr|ihre|votre|su|tu)\s+)*"
 _PASSWORD_NEXT = re.compile(
-    r"(?im)^(?P<head>(?:[^\r\n]*?" + _PASSWORD_WORD + _JOIN + r"|[ \t>*•·-]*" + _LABEL_WORDS + _PASSWORD_WORD + r"[ \t:：]*)[ \t]*)$"
-    r"(?P<gap>(?:[ \t]*\r?\n)+)(?P<next>[ \t]*[^\r\n]*\S[^\r\n]*)"
+    r"(?im)^(?P<head>(?:[^\r\n]*?" + _PASSWORD_WORD + _QUALIFIER + _JOIN + r"|[ \t>*•·-]*" + _LABEL_WORDS + _PASSWORD_WORD + _QUALIFIER + r"[ \t:：]*))$"
+    r"(?P<gap>(?:[ \t]*\r?\n)+)(?P<next>[ \t]*[^\s](?:[^\r\n]|\r?\n(?![ \t]*(?:\r?\n|$)))*)"
 )
 
-# Backup and recovery codes: every code-shaped token up to the next blank line is one, so a list of ten is ten masks.
-_BACKUP_WORD = re.compile(
-    r"(?i)(?<!\w)(?:(?:backup|back-up|recovery|rescue|emergency|reserve)[- ]?(?:codes?|keys?)"
-    r"|(?:sicherungs|wiederherstellungs|notfall|backup-?)(?:codes?|kodes?|schlüssel)"
-    r"|codes? de (?:récupération|recuperation|secours|sauvegarde)|clés? de récupération|clé de récupération"
-    r"|c[oó]digos? de (?:recuperaci[oó]n|respaldo|recupera[cç][aã]o|seguridad)|clave de recuperaci[oó]n"
-    r"|codici di (?:ripristino|backup|recupero))(?!\w)"
-    r"|备份码|備份碼|备份代码|恢复码|恢復碼|恢复密钥|バックアップコード|リカバリーコード|リカバリーキー|回復コード|復旧コード"
+# The value first: "tango-61 is your new password", "Use tango-61 as your password". A word that is only a word ("it", "that") is
+# not a value, a token with a digit or a symbol, or any other word, is.
+_PASSWORD_BEFORE = re.compile(
+    r"(?i)(?<!\S)(\S{3,})(\s+(?:is|as|was)\s+(?:your|the|my|his|her|their|our)\s+(?:(?:new|temporary|temp|initial|one[- ]time|wi-?fi|login|account)\s+)*" + _SPACED + ")"
 )
+_NOT_A_VALUE = frozenset("it that this there here what which who something one nothing everything the a an".split())
+
+# --- backup and recovery codes ---------------------------------------------------------------------------------------
+
+_BACKUP_WORD = re.compile(r"(?i)(?<!\w)(?:" + "|".join(BACKUPS) + r")(?!\w)|" + BACKUPS_NO_SPACES)
 _BACKUP_TOKEN = re.compile(r"(?<![\w.@/-])(?:[A-Za-z0-9]{3,}(?:-[A-Za-z0-9]{2,})+|(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{3,})(?![\w@-])")
+_CODE_SHAPED = re.compile(r"(?<![\w-])(?:[A-Za-z0-9]{2,}(?:-[A-Za-z0-9]+)+|(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{2,}|[A-Z0-9]{4,})")
+_ITEM_LABEL = re.compile(r"(?i)(?:codes?|keys?|no\.?|nr\.?|n°|#|\d{1,2}[.):]?)")
 _BLANK_LINE = re.compile(r"\n[ \t\r]*\n")
-_MOST_BACKUP = 3000  # how far past the word a list of codes is looked for
+_MOST_BACKUP = 6000  # how far past the word a list of codes is looked for
+_MOST_ITEMS = 80  # paragraphs: the items of a list that is a table or has blank lines between them
+
 _TOTP = re.compile(r"(?i)otpauth://\S+")
 
 _URL = re.compile(r"(?i)\bhttps?://[^\s<>\"'\])]+")
@@ -127,6 +241,7 @@ _LINK_WORDS = re.compile(
     re.IGNORECASE,
 )
 _OPAQUE = re.compile(r"[A-Za-z0-9_~-]{24,}")  # a long token in a path or query
+_SPACE_RUN = re.compile(r"[ \t 　]{16,}")  # no wording needs more than a few spaces: a run is folded to one
 
 
 def _link(match: re.Match) -> str:
@@ -152,11 +267,22 @@ def _after(match: re.Match) -> str:
 
 def _password(match: re.Match) -> str:
     rest = match.group(2).strip()
-    return match.group(0) if not rest or rest.startswith("[") else match.group(1) + PASSWORD  # nothing there, or already masked
+    if not rest or rest.startswith("["):
+        return match.group(0)  # nothing there, or already masked
+    lead = match.group(2)[: len(match.group(2)) - len(match.group(2).lstrip("\r\n"))]  # a value that starts on the next line
+    return match.group(1) + lead + PASSWORD
 
 
 def _password_next(match: re.Match) -> str:
     return match.group(0) if match.group("next").lstrip().startswith("[") else match.group("head") + match.group("gap") + PASSWORD
+
+
+def _password_before(match: re.Match) -> str:
+    token = match.group(1)
+    word = token.strip(".,;:!?()\"'").casefold()
+    if not word or token.endswith("]") or token.startswith("[") or word in _NOT_A_VALUE:
+        return match.group(0)
+    return PASSWORD + match.group(2)
 
 
 def _backup_token(match: re.Match) -> str:
@@ -168,22 +294,43 @@ def _backup_token(match: re.Match) -> str:
     return token
 
 
+def _list_like(paragraph: str) -> bool:
+    """A paragraph that is only codes and the numbering or labels around them: an item of a list, a cell of a table."""
+    seen = False
+    for token in re.split(r"[\s|,;•·*]+", paragraph):
+        token = token.strip("()[]<>.:-–—")
+        if not token:
+            continue
+        if not _ITEM_LABEL.fullmatch(token) and not _CODE_SHAPED.fullmatch(token):
+            return False
+        seen = True
+    return seen
+
+
 def _backup_codes(text: str) -> str:
-    """Every code-shaped token after "backup codes", "recovery key" and the like, up to the next blank line. A word that
-    only heads a list ("Backup codes:") reaches on to the paragraph under it."""
+    """Every code-shaped token after "backup codes", "recovery key" and the like: the rest of its paragraph, and the next
+    ones for as long as they are only codes (the items of a list or the cells of a table, with blank lines between). A word
+    that only heads a list ("Backup codes:", or a table's label cell with no colon) reaches on to the paragraph under it."""
     out, done = [], 0
     for word in _BACKUP_WORD.finditer(text):
         if word.start() < done:
             continue
         start = word.end()
-        line = text[start : text.find("\n", start) if "\n" in text[start:] else len(text)]
+        newline = text.find("\n", start)
+        line = text[start : newline if newline >= 0 else len(text)]
         end = _paragraph_end(text, start)
         if not re.search(r"\w", line):
             end = _paragraph_end(text, _skip_blank(text, start))  # the word is all there is on its line
-        for _ in range(2):  # "...listed below:", a blank line, and then the codes
-            if not text[start:end].rstrip().endswith((":", "：")) or end >= len(text):
+        if text[start:end].rstrip().endswith((":", "：")) and end < len(text):
+            end = _paragraph_end(text, _skip_blank(text, end))  # "...listed below:", a blank line, and then the codes
+        for _ in range(_MOST_ITEMS):
+            if end >= len(text) or end - start > _MOST_BACKUP:
                 break
-            end = _paragraph_end(text, _skip_blank(text, end))
+            following = _skip_blank(text, end)
+            after = _paragraph_end(text, following)
+            if following >= len(text) or not _list_like(text[following:after]):
+                break
+            end = after
         end = min(end, start + _MOST_BACKUP)
         out.append(text[done:start])
         out.append(_apart(text[start:end], lambda piece: _BACKUP_TOKEN.sub(_backup_token, piece)))
@@ -192,26 +339,34 @@ def _backup_codes(text: str) -> str:
     return "".join(out)
 
 
+_WHITESPACE = re.compile(r"\s*")
+
+
 def _skip_blank(text: str, at: int) -> int:
-    """The start of the next line that has something on it."""
-    match = re.compile(r"\s*").match(text, text.find("\n", at) if "\n" in text[at:] else len(text))
-    return match.end() if match else at
+    """The start of the next line that has something on it, after the line ``at`` is on."""
+    newline = text.find("\n", at)
+    if newline < 0:
+        return len(text)
+    return _WHITESPACE.match(text, newline).end()
 
 
 def _paragraph_end(text: str, at: int) -> int:
-    blank = _BLANK_LINE.search(text, at)
-    return blank.start() if blank else len(text)
+    """Where the paragraph that ``at`` is in ends: at a blank line, or at most ``_MOST_BACKUP`` characters on."""
+    blank = _BLANK_LINE.search(text, at, at + _MOST_BACKUP)
+    return blank.start() if blank else min(len(text), at + _MOST_BACKUP)
 
 
-def redact(text: str) -> str:
+def _redact(text: str) -> str:
     """The text with codes, sign-in and recovery links, and spelled-out passwords masked, and then everything
     else the full redactor knows (card numbers, keys, tokens)."""
     if not text:
         return text
+    text = _SPACE_RUN.sub(" ", text[:MOST_TEXT]) + ("[long text removed]" if len(text) > MOST_TEXT else "")
     text = _TOTP.sub(LINK, text)
     text = _URL.sub(_link, text)
     text = _PASSWORD.sub(_password, text)
     text = _PASSWORD_NEXT.sub(_password_next, text)
+    text = _PASSWORD_BEFORE.sub(_password_before, text)
     text = _backup_codes(text)
     text = _CODE_WORDS.sub(_code_words, text)
     text = _CODE_AFTER.sub(_after, text)
@@ -221,10 +376,10 @@ def redact(text: str) -> str:
     return _apart(text, _rest)
 
 
-def redact_all(text: str) -> str:
+def _redact_all(text: str) -> str:
     """``redact``, and then the full redactor's one-time code rule over the rest too. For text that goes into the wiki,
     where a masked "room 1204" costs less than a code that got through."""
-    return _apart(redact(text), _full)
+    return _apart(_redact(text), _full)
 
 
 def _apart(text: str, mask) -> str:
@@ -243,3 +398,127 @@ def _rest(piece: str) -> str:
     piece = _LONG_RUN.sub("[long text removed]", piece)
     found = _scan(piece)
     return piece if set(found.kinds) <= {"otp"} else found.text
+
+
+# --- a time budget for every text -------------------------------------------------------------------------------------
+
+_WORK = {"mail": _redact, "all": _redact_all}
+_KIND = {"mail": b"m", "all": b"a"}
+_HELPER = (
+    "import sys, struct\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from june_server import redact_text as r\n"
+    "work = {b'm': r._redact, b'a': r._redact_all}\n"
+    "inp, out = sys.stdin.buffer, sys.stdout.buffer\n"
+    "out.write(b'ready'); out.flush()\n"
+    "while True:\n"
+    "    head = inp.read(9)\n"
+    "    if len(head) < 9: break\n"
+    "    size = struct.unpack('>Q', head[1:])[0]\n"
+    "    text = inp.read(size).decode('utf-8', 'surrogatepass')\n"
+    "    done = work[head[:1]](text).encode('utf-8', 'surrogatepass')\n"
+    "    out.write(struct.pack('>Q', len(done)) + done); out.flush()\n"
+)
+
+
+class _Helper:
+    """One small process that masks the longer texts, one at a time. It is killed when a text takes longer than the
+    budget, and started again for the next."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+
+    def _start(self) -> subprocess.Popen:
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-c", _HELPER, str(Path(__file__).resolve().parents[1])],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+        )
+        if self._read(proc, 5, time.monotonic() + 30) != b"ready":
+            self._kill(proc)
+            raise OSError("the helper did not start")
+        return proc
+
+    @staticmethod
+    def _read(proc: subprocess.Popen, size: int, deadline: float) -> bytes | None:
+        """``size`` bytes from the helper, or None when the deadline passes first."""
+        fd, got = proc.stdout.fileno(), b""
+        while len(got) < size:
+            wait = deadline - time.monotonic()
+            if wait <= 0 or not select.select([fd], [], [], wait)[0]:
+                return None
+            chunk = os.read(fd, min(size - len(got), 1 << 16))
+            if not chunk:
+                return None
+            got += chunk
+        return got
+
+    @staticmethod
+    def _kill(proc: subprocess.Popen) -> None:
+        try:
+            proc.kill()
+            proc.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    @staticmethod
+    def _write(proc: subprocess.Popen, data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            view = view[proc.stdin.write(view) :]
+
+    def run(self, kind: str, text: str, budget: float) -> str | None:
+        """The masked text, or None when it could not be had in time (the helper is gone then). ``OSError`` when no helper
+        can be run at all."""
+        data = text.encode("utf-8", "surrogatepass")
+        with self._lock:
+            for attempt in (1, 2):
+                try:
+                    if self._proc is None or self._proc.poll() is not None:
+                        self._proc = self._start()
+                    proc = self._proc
+                    self._write(proc, _KIND[kind] + struct.pack(">Q", len(data)) + data)
+                    deadline = time.monotonic() + budget
+                    head = self._read(proc, 8, deadline)
+                    body = self._read(proc, struct.unpack(">Q", head)[0], deadline) if head else None
+                except (OSError, ValueError, struct.error):
+                    if self._proc is not None:
+                        self._kill(self._proc)
+                    self._proc = None
+                    if attempt == 1:
+                        continue  # it was gone before it was asked: one more start
+                    raise OSError("the helper could not be used") from None
+                if body is None:
+                    self._kill(proc)  # too slow: it is not waited for
+                    self._proc = None
+                    return None
+                return body.decode("utf-8", "surrogatepass")
+        return None
+
+
+_helper = _Helper()
+
+
+def _guarded(kind: str, text: str) -> str:
+    if not text or len(text) <= INLINE:
+        return _WORK[kind](text)
+    try:
+        masked = _helper.run(kind, text, BUDGET)
+    except (OSError, subprocess.SubprocessError):
+        log.warning("The helper that masks long texts could not run")
+        return WITHHELD if len(text) > _BIG_FALLBACK else _WORK[kind](text)
+    if masked is None:
+        log.warning("A text took longer than %.1f s to check and was withheld (%d characters)", BUDGET, len(text))
+        return WITHHELD
+    return masked
+
+
+def redact(text: str) -> str:
+    """The text with codes, sign-in and recovery links, and spelled-out passwords masked, and then everything else the full
+    redactor knows but its one-time code rule. A text that can't be checked in time comes back as ``WITHHELD``."""
+    return _guarded("mail", text)
+
+
+def redact_all(text: str) -> str:
+    """``redact``, and the full redactor's one-time code rule too: for every place that hands text on."""
+    return _guarded("all", text)

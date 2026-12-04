@@ -118,7 +118,7 @@ _CODE = (
     r"(?=[A-Z0-9]{5,8}(?![\w-]))(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{5,8})(?![\w-])"
 )
 _AFTER_CUE = re.compile(rf"{_CUE}(?s:.{{0,80}}?)({_CODE})")
-_BEFORE_CUE = re.compile(rf"({_CODE})\s+(?i:(?:is|was|=)?\s*(?:your|the|an|a|my|our|their|his|her)\s+(?:[\w'’-]+\s+){{0,5}}?(?:code|pin|otp|passcode|password)\b)")
+_BEFORE_CUE = re.compile(rf"({_CODE})\s+(?i:(?:(?:is|was|=)\s*)?(?:your|the|an|a|my|our|their|his|her)\s+(?:[\w'’-]+\s+){{0,5}}?(?:code|pin|otp|passcode|password)\b)")
 # A plain "code" with the value a few words after it, in a question as well as a statement: "the locker code 7731", "the code for
 # the locker is 7731". Not when the word before says it is another kind of code (a postal code, an error code, a bar code),
 # not with a number, a sentence end or a line end in between, and not a bare year unless it is right by the word.
@@ -128,7 +128,7 @@ _OTHER_CODES = (
     "iata", "icao", "language", "iso", "stock", "sku", "model", "part", "bios", "beep", "obd", "machine", "byte", "open", "the source",
 )
 _WORD_AFTER = re.compile(
-    "(?i)" + "".join(f"(?<!{label} )" for label in _OTHER_CODES) + rf"\bcode\b((?:[^\d.!?\n\[\]]|\.(?!\s|$)){{0,30}}?)({_CODE})"
+    "(?i)(?=code\\b)" + "".join(f"(?<!{label} )" for label in _OTHER_CODES) + rf"\bcode\b((?:[^\d.!?\n\[\]]|\.(?!\s|$)){{0,30}}?)({_CODE})"
 )
 # SMS that is tied to a site: an at sign, the site, then a # and the code.
 _WEB_OTP = re.compile(r"@[\w.-]+\.[A-Za-z]{2,}\s+#(\d{4,8})\b")

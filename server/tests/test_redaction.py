@@ -101,7 +101,7 @@ def mailbox_with_secrets(rig):
         "INBOX",
         when(days=2),
         make_mail(
-            "robin", "owner", f"Locked out? Use code {OTP}", f"Hi. Your verification code is {OTP}. Or reset: {RESET}\nRecovery code: {RECOVERY}\nTemporary password: {TEMP}\nAlso free for dinner Saturday?",
+            "robin", "owner", f"Locked out? Use code {OTP}", f"Hi. Your verification code is {OTP}. Or reset: {RESET}\nRecovery code: {RECOVERY}\nTemporary password: {TEMP}\n\nAlso free for dinner Saturday?",
             when(days=2), "s1", name="Robin Vale",
         ),
     )

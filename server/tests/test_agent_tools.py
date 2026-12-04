@@ -228,8 +228,8 @@ def test_a_chat_read_never_holds_a_password_a_list_of_codes_or_a_code_in_other_w
     state = seeded(home)
     values = ["tango-61-lemon-zebra", "ABCD-EFGH-IJKL", "1234-5678-9012", "482913", "582913", "Sonnenblume42"]
     body = (
-        "Your temporary password is: tango-61-lemon-zebra\nKeep these backup codes safe: ABCD-EFGH-IJKL, 1234-5678-9012\n"
-        "Ihr Bestätigungscode lautet 482913.\n您的验证码是 582913，10分钟内有效。\nIhr Passwort lautet Sonnenblume42\nSee you Saturday."
+        "Your temporary password is: tango-61-lemon-zebra\n\nKeep these backup codes safe: ABCD-EFGH-IJKL, 1234-5678-9012\n\n"
+        "Ihr Bestätigungscode lautet 482913.\n\n您的验证码是 582913，10分钟内有效。\n\nIhr Passwort lautet Sonnenblume42\n\nSee you Saturday."
     )
     seed(state, mail_entry(30, 7, "Your account", "Cedar and Co", 1, body))
     for said in (
@@ -239,6 +239,21 @@ def test_a_chat_read_never_holds_a_password_a_list_of_codes_or_a_code_in_other_w
         for value in values:
             assert value not in said, value
     assert "See you Saturday." in use(home, state, "read_message", id=thread_id(state, "mail", "Your account"))
+
+
+def test_a_fact_stored_when_less_was_masked_comes_back_masked_when_recalled(home):
+    state = seeded(home)
+    store = state.mine.store
+    page = store.create("person", "Dana Reyes")
+    old = "Her temporary password is: tango-61-lemon-zebra"  # written straight to the page: as a fact stored under older rules is
+    store.add_fact(page.id, old, by="you")
+    store.add_fact(page.id, "Keep these backup codes safe: ABCD-EFGH-IJKL, 1234-5678-9012", by="you")
+    store.add_fact(page.id, "Dana likes the blue mug.", by="you")
+    state.mine.index.rebuild(store.pages(), store.head())
+    said = use(home, state, "search_memory", query="Dana password codes mug")
+    for value in ("tango-61-lemon-zebra", "ABCD-EFGH-IJKL", "1234-5678-9012"):
+        assert value not in said, value
+    assert "Dana likes the blue mug." in said
 
 
 def test_an_unknown_id_is_not_a_thread(home):

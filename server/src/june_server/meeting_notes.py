@@ -52,7 +52,9 @@ JOIN = (
 
 
 def _numbered(segments: list[tuple[int, TranscriptSegment]]) -> str:
-    return "\n".join(f"[{number}] {(segment.who + ': ') if segment.who else ''}{segment.text}" for number, segment in segments)
+    """The lines of a run as the notes model reads them: masked first, with the same function as everything else that is
+    handed on (what it writes is masked again, as a second line)."""
+    return "\n".join(f"[{number}] {(segment.who + ': ') if segment.who else ''}{redact(segment.text)}" for number, segment in segments)
 
 
 def _pieces(text: str, size: int) -> list[str]:

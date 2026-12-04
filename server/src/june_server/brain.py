@@ -37,6 +37,7 @@ from .memory.categories import about, leaks
 from .memory.pagefile import Fact, Page
 from .memory.review import counts_as, held, summary_counts_as, summary_held, title_counts_as
 from .redact import fence
+from .redact_text import redact_all
 from .voice import Hit, explain
 
 # Words that say nothing about what a message is about.
@@ -743,12 +744,15 @@ def describe(page: Page, words: list[str] = ()) -> str:
     yours = title_counts_as(page) == "yours"
     mine, rest = _parts(page, words, plain=yours)
     heading = f"### {page.title}"
+    # Masked here, with the same function as every other text handed to a model, so a fact written when fewer things were
+    # masked comes back masked now.
+    # One line at a time: a fact is one line, and a password in one must not take the facts next to it with it.
     if not yours:
-        return fence("\n".join([heading, *rest]), "memory")  # its name came from elsewhere too: all of it is fenced
-    lines = [heading, *mine]
+        return fence("\n".join(redact_all(line) for line in [heading, *rest]), "memory")  # its name came from elsewhere too: all of it is fenced
+    text = "\n".join(redact_all(line) for line in [heading, *mine])
     if rest:
-        lines.append(fence("\n".join(rest), "memory"))
-    return "\n".join(lines)
+        text += "\n" + fence("\n".join(redact_all(line) for line in rest), "memory")
+    return text
 
 
 def skill_counts_as(skill) -> str:

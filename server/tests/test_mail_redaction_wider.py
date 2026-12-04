@@ -46,6 +46,36 @@ MASKED = [
     ("Password\ntango-61-lemon-zebra\nThanks, Robin", ["tango-61-lemon-zebra"]),
     ("Your temporary password:\n\ntango-61-lemon-zebra\nThanks, Robin", ["tango-61-lemon-zebra"]),
     ("Username: robin\nPassword\nSunflower-42", ["Sunflower-42"]),
+    # a qualifier between the word and its value, in several languages
+    ("Mot de passe temporaire : tournesol-42", ["tournesol-42"]),
+    ("Contraseña temporal: girasol-42", ["girasol-42"]),
+    ("Passwort (temporär): Sonnenblume42", ["Sonnenblume42"]),
+    ("La password temporanea è girasole-42", ["girasole-42"]),
+    ("Senha temporária: girassol-42", ["girassol-42"]),
+    ("Uw wachtwoord is zonnebloem-42", ["zonnebloem-42"]),
+    ("Twoje hasło jest slonecznik42", ["slonecznik42"]),
+    # other scripts
+    ("Ваш пароль: Подсолнух-42", ["Подсолнух-42"]),
+    ("Ваш код подтверждения: 582913", ["582913"]),
+    ("Резервные коды: ABCD-EFGH-IJKL, 1234-5678-9012", ["ABCD-EFGH-IJKL", "1234-5678-9012"]),
+    ("비밀번호는 Sunflower42 입니다", ["Sunflower42"]),
+    ("인증번호는 582913 입니다", ["582913"]),
+    ("كلمة المرور هي Sunflower42", ["Sunflower42"]),
+    ("رمز التحقق: 582913", ["582913"]),
+    ("Uw verificatiecode is 482913", ["482913"]),
+    # the value before the word
+    ("tango-61-lemon is your new password", ["tango-61-lemon"]),
+    ("Use Sunflower-42 as your password.", ["Sunflower-42"]),
+    ("pw: hunter2x", ["hunter2x"]),
+    # a value that wraps over two lines is one value
+    ("Your password is correct horse battery\nstaple orchard sunrise\n\nSee you soon", ["staple", "sunrise", "horse"]),
+    ("Password:\ncorrect horse battery\nstaple orchard sunrise\n\nSee you soon", ["staple", "sunrise", "horse"]),
+    # lists and tables of codes: blank lines between items, cells, numbering, pipes
+    ("Backup codes\n\nA1B2-C3D4\n\nE5F6-G7H8\n\n1234-5678\n\nKeep them safe.", ["A1B2-C3D4", "E5F6-G7H8", "1234-5678"]),
+    ("Recovery codes\n\n1.\n\nA1B2-C3D4\n\n2.\n\nE5F6-G7H8\n\nBye", ["A1B2-C3D4", "E5F6-G7H8"]),
+    ("Backup codes | A1B2-C3D4 | E5F6-G7H8 | 1234-5678", ["A1B2-C3D4", "E5F6-G7H8", "1234-5678"]),
+    ("Recovery key\n\nQWER-TYUI-OPAS-DFGH\n\nBye", ["QWER-TYUI-OPAS-DFGH"]),
+    ("Your backup codes are listed below:\n\n- A1B2-C3D4\n- E5F6-G7H8\n\n- 1234-5678\n\nStore them well.", ["A1B2-C3D4", "E5F6-G7H8", "1234-5678"]),
     # lists of codes: every one
     ("Recovery codes:\n\nA1B2-C3D4\nE5F6-G7H8\n1a2b3c4d5e 6f7g8h9i0j\n\nKeep them safe.", ["A1B2-C3D4", "E5F6-G7H8", "1a2b3c4d5e", "6f7g8h9i0j"]),
     ("Your recovery key is listed below:\n\nQWER-TYUI-OPAS-DFGH\n\nBye", ["QWER-TYUI-OPAS-DFGH"]),
@@ -89,6 +119,8 @@ LEFT_ALONE = [
     "Dinner on 2026-12-05 at 19:30 with Robin",
     "Postal code: 94107 and ZIP code 94107",
     "Recovery of the old files starts Monday. The key point is that nothing is lost.",
+    "That is your password manager's job.",
+    "It is the password policy that changed.",
 ]
 
 
@@ -113,9 +145,15 @@ def test_every_code_in_a_list_is_a_mask_of_its_own():
     assert out.count(CODE) == 10
 
 
-def test_the_rest_of_the_line_goes_and_the_next_line_stays():
-    assert redact("Your password is: tango lemon zebra, change it\nSee you soon") == f"Your password is: {PASSWORD}\nSee you soon"
-    assert redact("Password:\nOne two three\nSee you soon") == f"Password:\n{PASSWORD}\nSee you soon"
+def test_the_rest_of_the_paragraph_goes_and_the_next_paragraph_stays():
+    assert redact("Your password is: tango lemon zebra, change it\nSee you soon") == f"Your password is: {PASSWORD}"
+    assert redact("Your password is: tango lemon zebra\n\nSee you soon") == f"Your password is: {PASSWORD}\n\nSee you soon"
+    assert redact("Password:\nOne two three\n\nSee you soon") == f"Password:\n{PASSWORD}\n\nSee you soon"
+
+
+def test_a_list_of_codes_ends_at_the_first_paragraph_that_is_something_else():
+    out = redact("Backup codes:\n\nA1B2-C3D4\n\nE5F6-G7H8\n\nKeep these safe, and 1234 is a number.")
+    assert out == f"Backup codes:\n\n{CODE}\n\n{CODE}\n\nKeep these safe, and 1234 is a number."
 
 
 def test_a_code_written_twice_in_a_sentence_is_masked_twice_and_a_later_sentence_is_left():
@@ -212,3 +250,115 @@ def test_facts_held_under_the_old_rules_are_dropped_at_start_when_they_now_mask(
     assert not any(value in f"{item.title} {item.detail}" for item in told for _, value in WORDS)
     rig.inbox._drop_unsafe_held()  # and again at the next start: nothing more to drop, nothing more said
     assert len([i for i in rig.state.activity.page().items if "waiting for your review" in i.title]) == 1
+
+
+# --- what one text may cost ---------------------------------------------------------------------------------------------
+
+TRIGGERS = [
+    "password", "password is", "password:", "password\n", "Password is:", "your temporary password is ", "Passwort lautet", "密码是", "パスワードは",
+    "비밀번호는", "пароль:", "code", "code is", "code is 1234", "the code ", "code 7731", "7731 is", "7731 is the", "482913 is your", "4 8 2 9",
+    "verification code is", "Use code", "pin", "otp:", "backup codes:", "recovery key", "backup codes:\n", "backup codes\n\n", "Backup codes: A1B2-C3D4",
+    "验证码", "验证码是", "582913 是", "Ihr Bestätigungscode lautet", "인증번호는", "https://example.test/reset?token=", "key=", "password hunter2 ",
+    "password ", "set to ", "has been set to ", "Recovery codes\n\n", "Backup codes\n\nA1B2-C3D4\n\n",
+]
+FILLERS = [" ", "\t", ".", "a", "1", "-", "\n", " \n", "\n ", "1 ", "a ", ". ", "\r\n", " ", "\n\n", "A1B2-C3D4\n\n"]
+MOST_SECONDS = 1.5  # a linear rule takes a small fraction of this on 20,000 characters; a square one takes seconds
+
+
+def test_no_rule_takes_long_on_a_long_run_of_spaces_dots_or_one_letter():
+    """Each rule, after each of its trigger words, with 20,000 characters of the same few things: no rule's time grows with
+    the square of such a run."""
+    import time
+
+    from june_server import redact as base
+    from june_server import redact_text as rt
+
+    slow = []
+    for trigger in TRIGGERS:
+        for filler in FILLERS:
+            text = trigger + filler * (20_000 // len(filler))
+            for name, mask in (("redact_all", rt._redact_all), ("redact", rt._redact), ("full", base.redact)):
+                started = time.perf_counter()
+                mask(text)
+                took = time.perf_counter() - started
+                if took > MOST_SECONDS:
+                    slow.append((round(took, 1), name, trigger, filler))
+    assert not slow, slow
+
+
+def test_no_pattern_in_the_module_takes_long_on_a_long_run_by_itself():
+    import re
+    import time
+
+    from june_server import redact_text as rt
+
+    slow = []
+    for name, pattern in vars(rt).items():
+        if not isinstance(pattern, re.Pattern):
+            continue
+        for filler in FILLERS:
+            text = filler * (20_000 // len(filler))
+            started = time.perf_counter()
+            pattern.sub("x", text)
+            took = time.perf_counter() - started
+            if took > MOST_SECONDS:
+                slow.append((round(took, 1), name, filler))
+    assert not slow, slow
+
+
+def test_a_text_that_cannot_be_checked_in_time_is_withheld_whole_and_the_next_one_is_checked(monkeypatch):
+    from june_server import redact_text as rt
+
+    text = "Hello. Your password is hunter2 today. " * 200  # past INLINE
+    assert len(text) > rt.INLINE
+    assert rt.redact_all(text).count(PASSWORD) >= 1  # checked in the helper: masked
+    monkeypatch.setattr(rt, "BUDGET", 0.0001)
+    assert rt.redact_all(text) == rt.WITHHELD  # no time: not passed on
+    assert rt.redact(text) == rt.WITHHELD
+    monkeypatch.undo()
+    assert "hunter2" not in rt.redact_all(text)  # a new helper takes the next one
+
+
+def test_without_a_helper_a_long_text_is_withheld_and_a_short_one_still_masked(monkeypatch):
+    from june_server import redact_text as rt
+
+    def no_helper(self):
+        raise OSError("no helper")
+
+    monkeypatch.setattr(rt._Helper, "_start", no_helper)
+    monkeypatch.setattr(rt._helper, "_proc", None)
+    long_text = "Your password is hunter2. " * 1000  # past what is masked without a helper
+    assert len(long_text) > rt._BIG_FALLBACK
+    assert rt.redact_all(long_text) == rt.WITHHELD
+    middle = "Your password is hunter2. " * 100  # past INLINE, under the limit
+    assert "hunter2" not in rt.redact_all(middle)
+
+
+def test_the_server_keeps_running_while_a_long_text_is_checked():
+    import asyncio
+    import time
+
+    from june_server import redact_text as rt
+
+    big = "Your code is 1234 and your password is hunter2. " * 2000  # about 100,000 characters
+
+    async def go():
+        gaps, running = [], True
+
+        async def tick():
+            last = time.perf_counter()
+            while running:
+                await asyncio.sleep(0.01)
+                now = time.perf_counter()
+                gaps.append(now - last)
+                last = now
+
+        ticker = asyncio.create_task(tick())
+        masked = await asyncio.to_thread(rt.redact_all, big)
+        running = False
+        await ticker
+        return masked, max(gaps)
+
+    masked, longest = asyncio.run(go())
+    assert masked == rt.WITHHELD or "hunter2" not in masked
+    assert longest < 0.4, longest  # the loop was never held up for long: the checking was elsewhere
