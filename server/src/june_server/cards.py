@@ -18,6 +18,9 @@ card of its own:
 - **The charge is matched to what was approved** (``Cards.check``): the amount, the shop and the time. A match is
   recorded as ``charged`` and the card is closed. A charge that differs closes the card and puts a card on Today. A
   card nobody charged within the hour is closed.
+- **A card made after June stopped waiting is closed.** A service that answers a request for a card too late (or not
+  before a restart) has made it all the same. Each request leaves a note with a mark that is also in the card's memo;
+  ``Cards.sweep`` looks for the unclosed card with that mark and closes it.
 
 The issuer is Privacy.com's card API (``PrivacyIssuer``), chosen because a person can get it on their own account:
 cards of type ``SINGLE_USE`` with a ``spend_limit`` in cents, closed with ``PATCH``, and transactions listed by card.
@@ -54,13 +57,26 @@ EARLY = dt.timedelta(minutes=5)  # a charge this much before the card was made i
 LATE = dt.timedelta(minutes=30)  # and this long after it closed, a charge that was authorized in time and posted later
 STAND_IN = "june-card-"
 FILE = "cards.json"
+PENDING = "cards-pending.json"  # cards June asked the service for and may not have heard back about
+LOOK_FOR = 60 * 60.0  # how long June keeps looking for a card whose answer she never got
+MOST_PENDING = 50
+MARK = re.compile(r"#[0-9a-f]{8}")  # what a request's mark looks like: the end of a card's memo
+LOOK_AT_MOST = 24 * 60 * 60.0  # a note whose look keeps failing is dropped after a day, with a warning
+MOST_PAGES = 10  # pages of cards the service lists, 50 a page, when she looks for one
 MOST_KEPT = 500
 PRIVACY = "https://api.privacy.com/v1"
 PRIVACY_SANDBOX = "https://sandbox.privacy.com/v1"
 
 
 class CardError(Exception):
-    """A card couldn't be made, closed or looked at. The words are plain and never hold a number or a key."""
+    """A card couldn't be made, closed or looked at. The words are plain and never hold a number or a key.
+
+    ``none_left`` says that the service made no card, or closed the one it made: there is nothing left to find. A failure
+    without it (no answer in time, a server error) may have made a card that June never heard of."""
+
+    def __init__(self, message: str = "", *, none_left: bool = False) -> None:
+        super().__init__(message)
+        self.none_left = none_left
 
 
 # --- the number, kept in memory only ------------------------------------------------------------
@@ -167,6 +183,8 @@ class Issuer(Protocol):
 
     async def charges(self, token: str) -> list[Charge]: ...
 
+    async def find(self, mark: str, since: dt.datetime) -> list[str]: ...  # cards not closed, made since then, whose memo ends with the mark
+
 
 def cents(amount: Decimal) -> int:
     return int((amount * 100).to_integral_value(rounding=ROUND_CEILING))
@@ -210,11 +228,13 @@ class PrivacyIssuer:
         except Exception as problem:  # never its words: an error can quote the request
             raise CardError(f"{self.name} didn't answer ({type(problem).__name__}).") from None
         if answer.status_code == 401:
-            raise CardError(f"{self.name} didn't accept the API key.")
+            raise CardError(f"{self.name} didn't accept the API key.", none_left=True)
         if answer.status_code == 429:
-            raise CardError(f"{self.name} says June is asking too often. Try again in a minute.")
-        if answer.status_code >= 400:
-            raise CardError(f"{self.name} said no ({answer.status_code}).")
+            raise CardError(f"{self.name} says June is asking too often. Try again in a minute.", none_left=True)
+        if answer.status_code >= 500:  # a server error may have made a card, and is not the service saying no
+            raise CardError(f"{self.name} had a problem on its side ({answer.status_code}).")
+        if answer.status_code >= 400:  # a refusal made no card
+            raise CardError(f"{self.name} said no ({answer.status_code}).", none_left=True)
         try:
             return answer.json()
         except ValueError:
@@ -229,15 +249,13 @@ class PrivacyIssuer:
             raise CardError(f"{self.name}'s answer had no card in it.")
         number = "".join(ch for ch in str(card.get("pan") or "") if ch.isdigit())
         if len(number) < 12 or not card.get("cvv"):
-            with contextlib.suppress(CardError):
-                await self.close(str(card["token"]))
-            raise CardError(f"{self.name} didn't give the card's number. The API key's plan may not include it.")
+            shut = await self._shut(str(card["token"]))
+            raise CardError(f"{self.name} didn't give the card's number. The API key's plan may not include it.", none_left=shut)
         secret = CardSecret(number, str(card.get("cvv") or ""), str(card.get("exp_month") or ""), str(card.get("exp_year") or ""))
         made = Decimal(int(card.get("spend_limit") or body["spend_limit"])) / 100
         if made > limit:  # a limit above what was approved is a card June won't use
-            with contextlib.suppress(CardError):
-                await self.close(str(card["token"]))
-            raise CardError(f"{self.name} made the card with a higher limit than approved, so June closed it.")
+            shut = await self._shut(str(card["token"]))
+            raise CardError(f"{self.name} made the card with a higher limit than approved, so June closed it.", none_left=shut)
         return Issued(str(card["token"]), str(card.get("last_four") or number[-4:])[-4:], made, secret)
 
     async def open(self, token: str) -> None:
@@ -245,6 +263,38 @@ class PrivacyIssuer:
 
     async def close(self, token: str) -> None:
         await self._call("PATCH", f"/cards/{token}", body={"state": "CLOSED"})
+
+    async def _shut(self, token: str) -> bool:
+        """Close a card June won't use. Whether it worked: when it didn't, the card is still there to find."""
+        try:
+            await self.close(token)
+        except CardError:
+            return False
+        return True
+
+    async def find(self, mark: str, since: dt.datetime) -> list[str]:
+        """The cards made since ``since`` that are not closed and whose memo ends with ``mark``: the card of a request that
+        June stopped waiting for, which the service may have made after all."""
+        if not MARK.fullmatch(mark):
+            return []  # a short or empty mark would match every card
+        begin = (since - dt.timedelta(hours=1)).astimezone(dt.UTC).date().isoformat()
+        found: list[str] = []
+        for page in range(1, MOST_PAGES + 1):
+            said = await self._call("GET", "/cards", query={"begin": begin, "page": page, "page_size": 50})
+            if not isinstance(said, dict):
+                break
+            listed = said.get("data")
+            for card in listed if isinstance(listed, list) else []:
+                if not isinstance(card, dict) or not card.get("token"):
+                    continue
+                if str(card.get("memo") or "").endswith(mark) and str(card.get("state") or "").upper() != "CLOSED":
+                    found.append(str(card["token"]))
+            try:
+                if page >= int(said.get("total_pages") or 1):
+                    break
+            except (TypeError, ValueError):
+                break
+        return found
 
     async def charges(self, token: str) -> list[Charge]:
         said = await self._call("GET", "/transactions", query={"card_token": token, "page_size": 50})
@@ -283,18 +333,26 @@ class FakeIssuer:
         self.made: list[tuple[Decimal, str]] = []  # (limit, memo)
         self.closed: list[str] = []
         self.fail: str = ""  # set to make the next call fail with these words
+        self.lose_answer = False  # set to make the next card, but lose the answer: the service made it after June stopped waiting
 
     def _maybe_fail(self) -> None:
         if self.fail:
             words, self.fail = self.fail, ""
-            raise CardError(words)
+            raise CardError(words, none_left=True)  # a refusal: no card was made
 
     async def create(self, limit: Decimal, memo: str) -> Issued:
         self._maybe_fail()
         token = f"tok_{len(self.cards) + 1}"
-        self.cards[token] = {"limit": limit, "state": "PAUSED", "charges": []}
+        self.cards[token] = {"limit": limit, "state": "PAUSED", "charges": [], "memo": memo}
         self.made.append((limit, memo))
+        if self.lose_answer:
+            self.lose_answer = False
+            raise CardError("Test issuer didn't answer (ReadTimeout).")  # the card is there, and June never learns of it
         return Issued(token, self.number[-4:], limit, CardSecret(self.number, "123", "12", "2030"))
+
+    async def find(self, mark: str, since: dt.datetime) -> list[str]:
+        self._maybe_fail()
+        return [token for token, card in self.cards.items() if card.get("memo", "").endswith(mark) and card["state"] != "CLOSED"]
 
     async def open(self, token: str) -> None:
         self._maybe_fail()
@@ -421,11 +479,15 @@ class Cards:
         self.vault = CardVault()
         self.on_change = on_change  # a card's status or receipt changed: update its proposal, maybe a Today card
         self.on_extra: Callable[[OneTimeCard, Decimal], None] | None = None  # a charge above the approved total
+        self.on_unconfirmed: Callable[[], None] | None = None  # June gave up looking for a card the service made late: you check it
         self.close_after = close_after
         self._items: dict[str, OneTimeCard] = {}
+        self._pending: dict[str, str] = {}  # mark -> when the card was asked for: one the service may have made that June never heard of
+        self._in_flight: set[str] = set()  # the marks whose answer June is waiting for right now (after a restart there are none)
         self._lock = threading.RLock()
         self._job: asyncio.Task | None = None
         self._load()
+        self._load_pending()
 
     # --- keeping them ---
 
@@ -448,6 +510,34 @@ class Cards:
         with self._lock:
             kept = list(self._items.values())[-MOST_KEPT:]
             _write(self.path, json.dumps([dataclasses.asdict(card) for card in kept], indent=1))
+
+    def _load_pending(self) -> None:
+        try:
+            raw = json.loads(self.path.with_name(PENDING).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            log.warning("%s can't be read; June can't look for cards made late", PENDING)
+            return
+        for mark, asked in raw.items() if isinstance(raw, dict) else []:
+            if isinstance(mark, str) and isinstance(asked, str) and MARK.fullmatch(mark):  # an odd one could match every card
+                self._pending[mark] = asked
+
+    def _save_pending(self) -> None:
+        with self._lock:
+            while len(self._pending) > MOST_PENDING:
+                self._pending.pop(next(iter(self._pending)))
+            _write(self.path.with_name(PENDING), json.dumps(self._pending))
+
+    def _forget(self, mark: str) -> None:
+        """Nothing is left to look for under this mark."""
+        with self._lock:
+            if self._pending.pop(mark, None) is None:
+                return
+            try:
+                self._save_pending()
+            except OSError as problem:  # it is looked for again, and found closed, at the next look
+                log.warning("couldn't update %s: %s", PENDING, problem.strerror)
 
     def _changed(self, card: OneTimeCard) -> None:
         self._save()
@@ -483,12 +573,37 @@ class Cards:
         total = _money(amount)
         if total <= 0:
             raise CardError("There's no total to make a card for.")
-        issued = await self.issuer.create(total, f"June: {merchant}"[:60])
+        # A note first: if the answer never comes (no answer in time, a restart in the middle) the service may have made the
+        # card all the same, and the mark in its memo is how June finds it again to close it (``sweep``).
+        mark = "#" + secrets.token_hex(4)
+        now = clock.now()
+        with self._lock:
+            self._pending[mark] = now.isoformat()
+            self._in_flight.add(mark)
+        try:
+            self._save_pending()
+        except OSError:
+            self._in_flight.discard(mark)
+            self._pending.pop(mark, None)
+            raise CardError("June couldn't write down the card she was about to ask for", none_left=True) from None
+        try:
+            issued = await self.issuer.create(total, f"June: {merchant[:40]} {mark}")
+        except CardError as problem:
+            if problem.none_left:
+                self._forget(mark)
+            raise
+        finally:
+            self._in_flight.discard(mark)  # a call cut short (a stop) leaves its note: the next look closes the card
         if issued.limit > total:  # never a card that could take more than was approved
             issued.secret.forget()
-            with contextlib.suppress(CardError):
+            shut = True
+            try:
                 await self.issuer.close(issued.token)
-            raise CardError(f"{self.issuer.name} made the card with a higher limit than approved, so June closed it.")
+            except CardError:
+                shut = False  # its note stays, and the next look tries again
+            if shut:
+                self._forget(mark)
+            raise CardError(f"{self.issuer.name} made the card with a higher limit than approved, so June closed it.", none_left=shut)
         now = clock.now()
         card = OneTimeCard(
             id="otc_" + secrets.token_hex(6), proposal_id=proposal_id, issuer=self.issuer.name, token=issued.token,
@@ -502,7 +617,47 @@ class Cards:
         stand_in = self.vault.hold(issued.secret, origin)
         issued.secret = None  # the vault has the only copy
         self._changed(card)
+        self._forget(mark)  # June has the card now
         return card, stand_in
+
+    async def sweep(self) -> None:
+        """Close the card the service made after June stopped waiting for its answer, or that she never heard of because
+        she restarted first. Each request for a card left a note with a mark that is in the card's memo; this looks for the
+        unclosed card with that mark and closes it. A card June has a record of is looked after as any other, and a request
+        still waiting for its answer is left alone. A look that fails is tried again at the next one, and a note is dropped
+        once its card was closed, or after an hour in which none showed."""
+        if self.issuer is None or not self._pending:
+            return
+        for mark, asked in list(self._pending.items()):
+            # Each note is looked at when its turn comes, not as the sweep began: a request that was waiting for its answer may have
+            # been answered while an earlier note was looked up, and then its card is June's, not one to close.
+            if mark not in self._pending or mark in self._in_flight:
+                continue
+            when = _time(asked)
+            try:
+                tokens = await self.issuer.find(mark, when)
+            except CardError as problem:
+                log.info("couldn't look for a one-time card made late: %s", problem)
+                if clock.now() >= when + dt.timedelta(seconds=LOOK_AT_MOST):
+                    log.warning("gave up looking for a one-time card made late: the card service hasn't answered in a day")
+                    self._forget(mark)
+                    if self.on_unconfirmed is not None:  # the card is paused and capped, but whether it is closed is yours to check
+                        self.on_unconfirmed()
+                continue
+            known = {card.token for card in self._items.values()}
+            shut = True
+            for token in tokens:
+                if token in known:
+                    continue
+                try:
+                    await self.issuer.close(token)
+                except CardError as problem:
+                    shut = False
+                    log.info("a one-time card made late couldn't be closed yet: %s", problem)
+                    continue
+                log.warning("closed a one-time card that the card service made after June stopped waiting for it")
+            if shut and (tokens or clock.now() >= when + dt.timedelta(seconds=LOOK_FOR)):
+                self._forget(mark)
 
     async def cancel(self, card_id: str, why: str, stand_in: str = "") -> None:
         """The purchase didn't go ahead: the card is closed now, and its number forgotten."""
@@ -617,6 +772,10 @@ class Cards:
 
     async def _loop(self) -> None:
         while True:
+            try:
+                await self.sweep()  # first, so a card the service made while June was down is closed as she starts
+            except Exception:
+                log.exception("looking for one-time cards made late failed")
             await asyncio.sleep(CHECK_EVERY)
             try:
                 await self.check()

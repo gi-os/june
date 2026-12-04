@@ -123,7 +123,7 @@ def observe(importer: Importer, store) -> dict[str, Seen]:
     pages: dict[str, object] = {}  # a name's page, looked up once
     found: dict[str, Seen] = {}
     for source in PLACED_SOURCES:
-        for item in importer.items(source).values():
+        for item in importer.view(source).values():
             name = clean(item.get("place"), 80)
             moment = _moment(item.get("at"))
             if not name or moment is None:
@@ -214,7 +214,7 @@ class Plan:
 def calendar_days(importer: Importer) -> set[dt.date]:
     """The days with something on the calendar: a photo group of such a day gets a model's reading."""
     days = set()
-    for item in importer.items("calendar").values():
+    for item in importer.view("calendar").values():
         moment = _local(item.get("at"))
         if moment is not None:
             days.add(moment.date())

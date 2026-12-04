@@ -17,7 +17,6 @@ from . import clock
 from .activity import ActivityLog, Undo
 from .commands import MOST_FILE
 from .errors import ApiError
-from .proposals import draft_card
 from .push import DESK_PROPOSAL
 from .memory.store import WikiError
 
@@ -72,6 +71,7 @@ class Changes:
         self.log.on_undo("schedule.restore", self._undo_unschedule)
         self.log.on_undo("draft.discard", self._undo_draft_made)
         self.log.on_undo("draft.revert", self._undo_draft_changed)
+        self.log.on_undo("draft.unsave", self._undo_draft_saved, available=self._copy_is_there)
 
     # --- files June writes ---
 
@@ -243,6 +243,29 @@ class Changes:
             undo=Undo("draft.revert", "Undo", {"id": draft.id, "before": before, "after": self._draft_sha(draft)}),
         )
 
+    def draft_saved(self, draft, copy, *, by_owner: bool, replaced: bool, key: str | None = None) -> None:
+        """A copy of the draft went into the owner's Drafts folder. Its Undo takes that copy out."""
+        who = ", ".join(draft.to or [])
+        self.log.record(
+            "filed",
+            f"Saved the draft {draft.kind}" + (f" to {who}" if who else "") + " in your Drafts folder",
+            detail="It takes the place of the copy from before, if that one was still there." if replaced else None,
+            on_her_own=not by_owner,
+            noun="draft",
+            key=key,
+            undo=Undo("draft.unsave", "Remove", {"id": draft.id, "message_id": copy.message_id}),
+        )
+
+    def draft_unsaved(self, draft) -> None:
+        """The copy of the draft was taken out of the owner's Drafts folder."""
+        who = ", ".join(draft.to or [])
+        self.log.record(
+            "removed",
+            f"Took the draft {draft.kind}" + (f" to {who}" if who else "") + " out of your Drafts folder",
+            on_her_own=False,
+            noun="draft",
+        )
+
     def _draft_untouched(self, args: dict):
         try:
             draft = self.state.drafts.get(args["id"])
@@ -252,17 +275,46 @@ class Changes:
             raise _conflict("That draft changed since June wrote it")  # your words are not thrown away
         return draft
 
-    def _undo_draft_made(self, args: dict) -> None:
-        self._draft_untouched(args)
-        self.state.drafts.discard(args["id"])
+    async def _undo_draft_made(self, args: dict) -> None:
+        """Remove a draft June wrote. A copy of it in the owner's Drafts folder goes out first, so the draft is not gone
+        from the app while its copy stays in the mailbox. A copy they changed there is left, and says so (409): it is
+        theirs now, and Remove can be pressed again."""
+        draft = self._draft_untouched(args)
+        drafts = self.state.drafts
+        if drafts.copy_of(draft.id) is not None:
+            if drafts.yours(draft.id):
+                raise _conflict("This draft is yours now")  # said before anything is taken out of their mailbox
+            await self.state.save_to_mail(draft.id, owner=True, undo=True)
+        drafts.discard(draft.id)
 
-    def _undo_draft_changed(self, args: dict) -> None:
+    async def _undo_draft_changed(self, args: dict) -> None:
+        """Put a draft's earlier words back. A copy in the owner's Drafts folder gets them too, in the same way a save
+        replaces it. If the mailbox won't, the newer words stay: the folder and the app say the same thing."""
         from .models import DraftPatch
 
-        self._draft_untouched(args)
+        draft = self._draft_untouched(args)
+        newer = DraftPatch(text=draft.text, subject=draft.subject or "", to=draft.to or [])
         before = args["before"]
-        draft = self.state.drafts.revise(args["id"], DraftPatch(text=before["text"], subject=before["subject"] or "", to=before["to"] or []))
-        self.state.today.put(draft_card(draft))  # the card copies the words: put the restored ones on Today
+        restored = self.state.drafts.revise(draft.id, DraftPatch(text=before["text"], subject=before["subject"] or "", to=before["to"] or []))
+        if self.state.drafts.copy_of(draft.id) is not None:
+            try:
+                await self.state.save_to_mail(draft.id, owner=True)
+            except ApiError:
+                restored = self.state.drafts.revise(draft.id, newer)
+                self.state.today.put(self.state.drafts.card(restored))
+                raise
+        self.state.today.put(self.state.drafts.card(restored))  # the card copies the words: put the restored ones on Today
+
+    def _copy_is_there(self, args: dict) -> bool:
+        """Whether the copy this entry is about is the one in the Drafts folder now: not after a later save replaced it
+        or it was taken out. An entry never offers to remove a copy that is gone."""
+        copy = self.state.drafts.copy_of(str(args.get("id", "")))
+        return copy is not None and copy.get("message_id") == args.get("message_id")
+
+    async def _undo_draft_saved(self, args: dict) -> None:
+        if not self._copy_is_there(args):
+            raise _conflict("That copy is not in your Drafts folder any more")
+        await self.state.save_to_mail(str(args["id"]), owner=True, undo=True)
 
     # --- proposals and Desk tasks that finished ---
 

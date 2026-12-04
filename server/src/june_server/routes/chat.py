@@ -2,13 +2,14 @@
 
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from .. import sse
 from ..deps import OUT, SSE, get_state
 from ..models import ChatBody, Message, Queue, Steer, SteerBody, TaskSteerBody, Thread, ThreadBody, ThreadPatch
 from ..state import State
+from ..streams import guarded
 from ..threads import Reply
 
 router = APIRouter(tags=["Chat"])
@@ -19,7 +20,7 @@ router = APIRouter(tags=["Chat"])
 new = APIRouter(tags=["Chat"], include_in_schema=False)
 
 
-def _stream(state: State, reply: Reply | None, first: list[tuple[str, dict]], start: int = 0) -> StreamingResponse:
+def _stream(request: Request, state: State, reply: Reply | None, first: list[tuple[str, dict]], start: int = 0) -> StreamingResponse:
     """The events that open the stream, then the reply's from ``start`` on, until it ends."""
 
     async def stream() -> AsyncIterator[str]:
@@ -30,7 +31,7 @@ def _stream(state: State, reply: Reply | None, first: list[tuple[str, dict]], st
         async for item in reply.follow(start, lambda: state.chat.closing):
             yield sse.KEEP_ALIVE if item is None else sse.event(*item)
 
-    return sse.response(stream())
+    return sse.response(guarded(request, stream()))
 
 
 @router.get("/chat/messages", response_model=list[Message], **OUT)
@@ -45,20 +46,20 @@ async def messages(
 
 
 @router.post("/chat/messages", response_class=StreamingResponse, responses=SSE)
-async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingResponse:
+async def send(body: ChatBody, request: Request, state: State = Depends(get_state)) -> StreamingResponse:
     images = state.uploads.refs(body.images, "images")
     # Leaving `agent` out means the server's own brain: the model at home, as it did before `auto` existed (an older
     # app must never find its messages going to the cloud), or Claude on a server that runs on Claude. The reply runs
     # in the background: this stream only follows it, so closing it never stops June.
     reply, _ = state.chat.send(body.text, images, body.agent, body.thread)
-    return _stream(state, reply, [])
+    return _stream(request, state, reply, [])
 
 
 @new.get("/chat/messages/{message_id}/reply", response_class=StreamingResponse, responses=SSE)
-async def reply(message_id: str, state: State = Depends(get_state)) -> StreamingResponse:
+async def reply(message_id: str, request: Request, state: State = Depends(get_state)) -> StreamingResponse:
     following, first = state.chat.follow(message_id)
     start = len(following.events) if following is not None else 0
-    return _stream(state, following, first, start)
+    return _stream(request, state, following, first, start)
 
 
 @new.get("/chat/threads", response_model=list[Thread], **OUT)

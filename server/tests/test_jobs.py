@@ -4,6 +4,7 @@ import asyncio
 import datetime as dt
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,6 +44,11 @@ def client(real_settings, when):
 
 def june(client):
     return client.app.state.june
+
+
+def paired_id(client):
+    """The id of the device the test client is: a grant a phone signed names a device that is still paired, or it has ended."""
+    return next(device["id"] for device in client.get("/v1/devices").json() if device["this_device"])
 
 
 def run(client, coroutine):
@@ -103,7 +109,7 @@ def test_a_task_asks_until_a_grant_makes_it_act(client):
     job = make(client, kind="task", title="Morning sweep", when_text="2026-12-02 07:00").json()["job"]
     assert job["acts"] == "asks" and job["prompt"].startswith("Look at the news") and "grant_ids" not in job
     grant = june(client).grants.add(kind="file.write", target="notes", mode="until", until=grant_until(), trigger="schedule",
-                                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+                                     source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "tap"})
     again = client.get(f"/v1/jobs/{job['id']}").json()
     assert again["acts"] == "acts" and again["grant_ids"] == [grant.id]
 
@@ -235,6 +241,39 @@ def run_due(client, now):
     return asyncio.run(june(client).schedule.tick(now))
 
 
+def test_a_job_starts_within_seconds_of_its_time(tmp_path):
+    """The schedule looks every second, not every half minute: a reminder for 17:04 comes at 17:04, not up to 30 s later.
+    This one has a schedule of its own, no server and the real clock, so a moment a second and a half ahead really arrives."""
+    from june_server import schedule as module
+
+    assert module.POLL <= 2  # the budget: a job starts within 2 s of its minute
+    state = SimpleNamespace(settings=SimpleNamespace(server=SimpleNamespace(data_dir=tmp_path)), real=False, phone=SimpleNamespace(sweep=lambda now: None))
+    schedule = module.Schedule(state)
+    schedule._sync_cards = lambda now=None: None
+    started: list[dt.datetime] = []
+
+    async def step(item, now):
+        started.append(clock.now())
+        schedule.items.remove(item)
+        return True
+
+    schedule._step = step
+    due = clock.now() + dt.timedelta(seconds=1.5)
+    schedule.items = [Item(id="sch_soon", kind="reminder", title="Soon", at=due)]
+
+    async def go():
+        job = asyncio.create_task(schedule._loop())
+        deadline = time.monotonic() + 15
+        while not started and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+
+    asyncio.run(go())
+    assert started, "the job never started"
+    assert (started[0] - due).total_seconds() < 5  # about a second late at most, more on a busy machine; it was up to 30
+
+
 def test_a_new_time_repeat_or_prompt_applies_at_once_on_a_job_that_asks(client):
     job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
     changed = client.patch(f"/v1/jobs/{job['id']}", json={"at": "2026-12-04 06:30", "repeat": "weekdays", "prompt": "Sweep the mail"}).json()
@@ -247,7 +286,7 @@ def test_a_change_to_a_job_that_acts_is_a_proposal_whose_content_is_the_job_as_i
     state = june(client)
     job = make(client, kind="task", title="File my newsletters", when_text="2026-12-02 07:30", repeat="weekdays").json()["job"]
     grant = state.grants.add(kind="file.write", target="Newsletters", mode="until", until=grant_until(), trigger="schedule",
-                              source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+                              source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "tap"})
     answer = client.patch(f"/v1/jobs/{job['id']}", json={"at": "2026-12-03 08:00", "prompt": "File the newsletters and the receipts"}).json()
     proposal = answer["proposal"]
     assert answer["job"]["when"] == "Weekdays at 7:30"  # not yet
@@ -265,7 +304,7 @@ def test_the_tier_is_auth_when_a_grant_was_signed_with_auth(client):
     state = june(client)
     job = make(client, kind="task", title="Pay the rent", when_text="2026-12-02 07:30").json()["job"]
     state.grants.add(kind="file.write", target="Bills", mode="until", until=grant_until(), trigger="schedule",
-                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "auth"})
+                     source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "auth"})
     proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "Pay the rent twice"}).json()["proposal"]
     assert proposal["tier"] == "auth"
 
@@ -279,7 +318,7 @@ def test_a_change_june_asks_for_is_always_a_proposal(client):
 
 def test_a_proposal_for_a_job_that_changed_since_does_not_apply(client):
     job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
-    june(client).grants.add(kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    june(client).grants.add(made_by="job", kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "A new plan"}).json()["proposal"]
     june(client).schedule.items[0].prompt = "Edited in between"
     assert approve(client, proposal["id"])["status"] == "failed"
@@ -346,11 +385,11 @@ def test_run_now_says_a_reminder_and_leaves_its_time_alone(client):
 def test_stopping_pauses_a_job_and_ends_its_grants_and_removing_takes_it_off(client):
     state = june(client)
     job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
-    grant = state.grants.add(kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    grant = state.grants.add(made_by="job", kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     stopped = client.post(f"/v1/jobs/{job['id']}/stop").json()
     assert stopped["paused"] is True and "grant_ids" not in stopped and state.grants.get(grant.id).ended_at is not None
     assert client.get("/v1/jobs").json()[0]["paused"] is True  # still listed
-    state.grants.add(kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    state.grants.add(made_by="job", kind="file.write", target="x", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     assert client.delete(f"/v1/jobs/{job['id']}").status_code == 204
     assert client.get(f"/v1/jobs/{job['id']}").status_code == 404 and client.get("/v1/jobs").json() == []
     assert state.grants.active() == [] and did(client)[-1]["kind"] == "removed"
@@ -477,11 +516,11 @@ def test_an_approval_does_not_apply_after_the_job_got_a_new_grant(client):
     state = june(client)
     job = make(client, kind="task", title="File", when_text="2026-12-02 07:30").json()["job"]
     state.grants.add(kind="file.write", target="a", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]),
-                     approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+                     approved_by={"device_id": paired_id(client), "signed_with": "tap"})
     proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "File and archive"}).json()["proposal"]
     assert proposal["tier"] == "tap"
     state.grants.add(kind="browser.click", target="https://shop.example", mode="until", until=grant_until(), trigger="schedule",
-                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "auth"})
+                     source=item_id(job["id"]), approved_by={"device_id": paired_id(client), "signed_with": "auth"})
     done = approve(client, proposal["id"], proposal["revision"])
     assert done["status"] == "failed" and "grants changed" in done["result"]
     assert state.schedule.items[0].prompt != "File and archive"
@@ -509,7 +548,7 @@ def test_putting_a_removed_job_back_brings_back_its_runs_and_budget(client):
 def test_undo_from_what_june_did_goes_through_the_gate_and_ends_grants(client):
     state = june(client)
     job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
-    grant = state.grants.add(kind="file.write", target="a", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
+    grant = state.grants.add(made_by="job", kind="file.write", target="a", mode="until", until=grant_until(), trigger="schedule", source=item_id(job["id"]))
     made = [e for e in did(client) if e["kind"] == "scheduled"][-1]
     state.gate.sentinel.pause()
     try:

@@ -127,9 +127,11 @@ def test_a_bad_answer_changes_nothing(client):
 
 
 def away(settings, address, **changes):
-    """A paired client that reaches the server from somewhere else."""
-    client = TestClient(create_app(dataclasses.replace(settings, **changes)), client=(address, 50000))
-    token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
+    """A paired client that reaches the server from somewhere else. It paired from this machine (pairing needs a
+    private link too, see test_pairing.py) and uses its token from ``address``."""
+    app = create_app(dataclasses.replace(settings, **changes))
+    token = TestClient(app, client=("127.0.0.1", 50000)).post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
+    client = TestClient(app, client=(address, 50000))
     client.headers["Authorization"] = f"Bearer {token}"
     return client
 

@@ -23,7 +23,7 @@ def source(client, source_id):
 
 
 def paired(app):
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))
     token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
     client.headers["Authorization"] = f"Bearer {token}"
     return client
@@ -108,19 +108,22 @@ def test_one_bad_item_does_not_sink_the_batch(client):
         item(3, image_id="img_nope"),
         item(4, text="x" * 70_000),
         {"kind": "photo"},  # no id at all
-        {"id": "contact-1", "kind": "contact", "title": "Sam"},  # a contact has no time: fine
+        {"id": "contact-1", "kind": "contact", "title": "Sam"},  # a contact is not a photo: photos can't use it
+        {"id": "photo-6", "kind": "photo"},  # a photo has no time: the day it was taken is all there is to it
     ]
     result = ok(client.post("/v1/ingest", json={"source": "photos", "items": sent}), contract.INGEST)
     assert result == {
-        "accepted": 2,
+        "accepted": 1,
         "refused": [
             {"id": "photo-2", "reason": "invalid"},
             {"id": "photo-3", "reason": "unknown_image"},
             {"id": "photo-4", "reason": "too_big"},
             {"id": "", "reason": "invalid"},
+            {"id": "contact-1", "reason": "invalid"},
+            {"id": "photo-6", "reason": "invalid"},
         ],
     }
-    assert source(client, "photos")["items"] == 2
+    assert source(client, "photos")["items"] == 1
 
 
 def test_an_item_deleted_on_the_phone_is_dropped(client):

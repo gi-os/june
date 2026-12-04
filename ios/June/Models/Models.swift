@@ -234,7 +234,7 @@ struct Message: Codable, Hashable, Identifiable, Sendable {
     var proposals: [Proposal]?
     /// Contract 0.11: `main` or a side thread's id; left out by older servers.
     var thread: String?
-    /// Side threads that started from this message, so the chat can say "3 replies".
+    /// Side threads that started from this message, so the chat can say "3 messages".
     var threads: [ThreadLink]?
     /// A note you sent while June was working, which she read there.
     var steer: Bool?
@@ -433,12 +433,17 @@ struct Night: Codable, Hashable, Identifiable, Sendable {
         var summary: String? {
             var parts: [String] = []
             if checked > 0 {
-                parts.append(flagged == 0 ? "Never sounded like a bot · \(checked) checked"
-                                          : "Sounded like a bot \(flagged) of \(checked) \(checked == 1 ? "time" : "times") · \(rewritten) rewritten")
+                if flagged == 0 {
+                    parts.append("Never sounded like a bot · \(checked) checked")
+                } else {
+                    let things = checked == 1 ? "thing" : "things"
+                    let rewrote = rewritten == 0 ? "none" : "\(rewritten)"
+                    parts.append("\(flagged) of \(checked) \(things) June wrote sounded like a bot, and she rewrote \(rewrote)")
+                }
             }
             if let tf = testFlagged, let tq = testQuestions, tq > 0 {
-                parts.append(parts.isEmpty ? "Sounded like a bot \(tf) of \(tq) \(tq == 1 ? "time" : "times") on the test set"
-                                           : "\(tf) of \(tq) on the test set")
+                let answers = tq == 1 ? "answer" : "answers"
+                parts.append(parts.isEmpty ? "\(tf) of \(tq) test \(answers) sounded like a bot" : "\(tf) of \(tq) test \(answers) did")
             }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }

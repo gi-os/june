@@ -105,13 +105,17 @@ class KeysClient:
             response = connection.getresponse()
             kept = {name.lower(): value for name, value in response.getheaders()}
             raw = response.read(most)
-            if response.status >= 400 and kept.get("content-type", "").startswith("application/json"):
+            kind = kept.pop("x-june-keys", "")  # set by Keys on its own answers only, never passed on from Graph
+            if kind:
                 try:
                     said = json.loads(raw)
                 except ValueError:
-                    said = None
-                if isinstance(said, dict) and said.get("kind") in ("sign_in", "later", "refused"):  # Keys' own answer, not Graph's
-                    raise KeysError(str(said.get("error") or "June's keys said no."), response.status, said["kind"], str(said.get("code") or ""))
+                    said = {}
+                said = said if isinstance(said, dict) else {}
+                raise KeysError(
+                    str(said.get("error") or "June's keys said no."), response.status, kind if kind in ("sign_in", "later", "refused") else "later",
+                    str(said.get("code") or ""),
+                )
             return response.status, kept, raw
         except (OSError, http.client.HTTPException):
             raise KeysError("June's keys don't answer. Check that the Keys service runs on the home server.") from None
