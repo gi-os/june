@@ -317,7 +317,8 @@ def test_a_removal_that_cannot_be_saved_is_a_503_and_the_phone_stays_gone(client
     else:
         answer = client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"})
     assert answer.status_code == 503 and answer.json()["error"]["code"] == "unavailable"
-    assert "could not be saved" in answer.json()["error"]["message"] and "restart" in answer.json()["error"]["message"]
+    message = answer.json()["error"]["message"]
+    assert "could not be saved" in message and "remove the device again" in message and "restarts" in message  # freeing space alone is not enough: nothing retries
     # In memory it is gone: the token is refused, what it held has ended.
     assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
     assert opened.ended.wait(5)
