@@ -186,6 +186,19 @@ def current(data_dir: Path) -> HomeKey | None:
     return HomeKey(name=name, key_file=where / "key.pem", cert_file=where / "cert.pem", pin=pin_of(spki), spki=spki)
 
 
+def usable(data_dir: Path) -> bool:
+    """A key and certificate the server can serve with: made, and the key file a P-256 key."""
+    home = current(data_dir)
+    return home is not None and _load_key(home.key_file) is not None
+
+
+def ready(data_dir: Path, on: bool, container: bool) -> bool:
+    """Whether a phone pairs here over https with the server's own key pinned: home Wi-Fi on, not in a container (the
+    server can't tell who calls behind published ports, so it never serves home Wi-Fi there), and a usable key. A key
+    that is missing or can't be used falls back to what plain http says."""
+    return on and not container and usable(data_dir)
+
+
 def rotate(data_dir: Path) -> None:
     """``june tls rotate``: a new key (and so a new certificate) at the next start. Every phone pairs again."""
     where = folder(data_dir)

@@ -181,7 +181,10 @@ def test_june_doctor_checks_the_key(tmp_path):
 
     config = tmp_path / "june.toml"
     config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\nhome_wifi = true\n')
+    from types import SimpleNamespace
+
     doctor = Doctor.__new__(Doctor)
+    doctor.t = SimpleNamespace(container=False)
     doctor.view = config_files.load_view(config)
     assert [line.state for line in doctor.home_wifi()] == ["warn"]  # no key yet
     made = home_tls.ensure(tmp_path / "data", ADDRESSES)

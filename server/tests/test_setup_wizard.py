@@ -7,6 +7,7 @@ Nothing here touches the real launchd or systemd, the real keyboard or the inter
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import plistlib
 import stat
@@ -660,10 +661,10 @@ def test_tailscale_sets_the_public_address_and_turns_on_serve(setup, running_jun
 
 
 def test_the_home_network_choice_says_a_phone_cannot_pair_or_approve(setup, running_june, claude):
-    """The home network is the default, and over plain http the server refuses a pairing and an approval."""
-    script, service = Script(FIRST_RUN, [KEY]), FakeService()
-    setup.pair_when_asked(script)
-    assert run_wizard(setup, script, service) == 0
+    """In a container the home network stays plain http (the server can't tell who calls behind published ports), and
+    over plain http the server refuses a pairing and an approval."""
+    script = Script(["", "", "", ""], [KEY])  # data, name, brain, phone access (home): no background step in Docker
+    run_wizard(setup, script, None, container=True)
 
     out = script.out
     assert "Home network only. Nothing to install. Your phone can't pair or approve, and only this machine can use June." in out  # the menu
@@ -672,12 +673,47 @@ def test_the_home_network_choice_says_a_phone_cannot_pair_or_approve(setup, runn
         "Use it only on a Wi-Fi you trust."
     ) in out  # and what it costs, where the choice is made
     assert "Tailscale. Works anywhere, and your phone can pair and approve." in out
-    assert "Works on your Wi-Fi at home" not in out  # the old line, which said it just works
-    assert out.count(PLAIN_HTTP_NOTE) == 2  # when the choice is made, and again where pairing would show a link
-    assert "To use a phone, run june setup again and pick Tailscale." in out
-    assert "To pair a phone, run june setup and pick Tailscale. Here is the code for a client on this machine:" in out
-    assert out.index(PLAIN_HTTP_NOTE) < out.index(f"Code: {PAIR_CODE}")
-    assert "june://" not in out and "pair#code=" not in out  # no link or QR code for a phone
+    assert PLAIN_HTTP_NOTE in out and "To use a phone, run june setup again and pick Tailscale." in out
+    assert "home_wifi" not in setup.toml().get("server", {})  # never home Wi-Fi in a container
+
+
+def test_the_home_network_choice_serves_home_wifi_with_its_own_key(setup, running_june, claude):
+    """Not in a container, the home network is https with the server's own key: the phone pairs and approves there."""
+    script, service = Script(FIRST_RUN, [KEY]), FakeService()
+    setup.pair_when_asked(script)
+    assert run_wizard(setup, script, service) == 0
+
+    out = script.out
+    assert wizard.HOME_WIFI_CHOICE in out  # the menu
+    assert "can't pair or approve" not in out.split("Pick one")[0]
+    assert "On your Wi-Fi June uses https with its own key" in out
+    assert setup.toml()["server"]["home_wifi"] is True
+    # No key yet (the server makes it when it starts with home_wifi): pairing falls back to the plain-http answer.
+    assert out.count(PLAIN_HTTP_NOTE) == 1 and "june://" not in out
+
+
+def test_with_its_key_june_pair_shows_the_pinned_link_and_no_note(setup, running_june, claude):
+    from june_server import home_tls
+
+    script, service = Script(FIRST_RUN, [KEY]), FakeService()
+    setup.pair_when_asked(script)
+    made = home_tls.ensure(setup.data, [str(ipaddress.ip_address("203.0.113.7"))])  # as the server makes it at start
+    assert run_wizard(setup, script, service) == 0
+
+    out = script.out
+    assert PLAIN_HTTP_NOTE not in out and "To pair a phone, run june setup and pick Tailscale" not in out
+    assert f"pin={made.pin}" in out and home_tls.typed_string(PAIR_CODE, made.spki) in out
+
+
+def test_a_key_that_cant_be_used_falls_back_to_the_plain_http_answer(setup, running_june, claude):
+    from june_server import home_tls
+
+    made = home_tls.ensure(setup.data, [str(ipaddress.ip_address("203.0.113.7"))])
+    made.key_file.write_text("not a key")
+    script, service = Script(FIRST_RUN, [KEY]), FakeService()
+    setup.pair_when_asked(script)
+    assert run_wizard(setup, script, service) == 0
+    assert PLAIN_HTTP_NOTE in script.out and "june://" not in script.out
 
 
 def test_the_tailscale_mac_app_is_found_when_the_command_is_not_on_path(setup, running_june, claude, tmp_path, monkeypatch):
@@ -1399,6 +1435,38 @@ def test_the_doctor_says_a_phone_on_plain_http_cannot_pair_or_approve(setup, ser
     assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 0  # worth a look, not a failure
     assert "??  Phone" in script.out and PLAIN_HTTP_NOTE in script.out
     assert "Fix: run june setup and pick Tailscale" in script.out
+
+
+def with_home_wifi(setup) -> None:
+    setup.config.write_text(setup.config.read_text().replace("[server]\n", "[server]\nhome_wifi = true\n", 1))
+
+
+def test_the_doctor_with_home_wifi_and_its_key_says_the_phone_can_pair(setup, serve, claude, monkeypatch):
+    from june_server import home_tls
+
+    fake = serve(june_server)
+    monkeypatch.setattr(doctor, "healthy", lambda address, timeout=3.0: True)
+    good_install(setup, fake, claude, host="0.0.0.0")
+    with_home_wifi(setup)
+    made = home_tls.ensure(setup.data, [str(ipaddress.ip_address("203.0.113.7"))])
+    script = Script()
+    run_doctor(setup, script, FakeService(installed=True, running=True))
+    assert PLAIN_HTTP_NOTE not in script.out and "??  Phone" not in script.out
+    assert "ok  Home Wi-Fi" in script.out and home_tls.fingerprint(made.pin) in script.out
+
+
+def test_the_doctor_in_a_container_says_home_wifi_is_off_there(setup, serve, claude, monkeypatch):
+    from june_server import home_tls
+
+    fake = serve(june_server)
+    monkeypatch.setattr(doctor, "healthy", lambda address, timeout=3.0: True)
+    good_install(setup, fake, claude, host="0.0.0.0")
+    with_home_wifi(setup)
+    home_tls.ensure(setup.data, [str(ipaddress.ip_address("203.0.113.7"))])
+    script = Script()
+    run_doctor(setup, script, None, container=True)
+    assert "??  Home Wi-Fi" in script.out and "Off in a container" in script.out
+    assert PLAIN_HTTP_NOTE in script.out  # and the phone can't pair there
 
 
 def test_the_doctor_says_nothing_when_a_phone_can_approve(setup, serve, claude, monkeypatch):

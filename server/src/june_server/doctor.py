@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import CONTRACT_VERSION, __version__, hardening, rooms, sandbox, zones
+from . import CONTRACT_VERSION, __version__, hardening, home_tls, rooms, sandbox, zones
 from .autonomy import Autonomy
 from .budgets import KEYS, Budgets
 from .brain_watch import SWITCH_FIX, first_words, switch_note
@@ -102,6 +102,8 @@ class Doctor:
         raw = self.view.raw.get("server", {}).get("home_wifi") is True
         if not raw:
             return []
+        if self.t.container:
+            return [warn("Home Wi-Fi", "Off in a container: behind published ports June can't tell who is calling", "run june setup and pick Tailscale")]
         if self.view.public_url:
             return [warn("Home Wi-Fi", "home_wifi is on, but public_url is set, so the server's own key isn't used",
                          "remove home_wifi, or public_url, with june setup")]
@@ -247,7 +249,8 @@ class Doctor:
         """A phone that reaches June only over plain http can't pair or approve: the server takes both over https,
         from this machine or over Tailscale (routes/pairing.py, routes/proposals.py). Said when that is the case."""
         view = self.view
-        if plain_http_only(view.public_url, view.host, self.t.container):
+        home = home_tls.ready(view.data_dir, view.home_wifi, self.t.container)
+        if plain_http_only(view.public_url, view.host, self.t.container, home_ready=home):
             return [warn("Phone", PLAIN_HTTP_NOTE, "run june setup and pick Tailscale")]
         return []
 

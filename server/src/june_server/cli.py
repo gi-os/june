@@ -15,7 +15,7 @@ import uvicorn
 
 from . import CONTRACT_VERSION, __version__, started
 from .config import find_config, load_or_exit, load_settings
-from .home import base_folder, resolve_config
+from .home import base_folder, in_container, resolve_config
 from .limits import LOW, make_room_for_files
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -99,6 +99,12 @@ def installed_config(explicit: Path | None) -> Path | None:
         installed = installed.absolute()  # it must still be found after changing folders
         os.chdir(base_folder(installed))
     return installed
+
+
+def serves_home_wifi(settings) -> bool:
+    """Whether this server serves home Wi-Fi with its own key (``home_listener``): ``[server] home_wifi``, no
+    ``public_url``, and never in a container, where the server can't tell who is calling behind published ports."""
+    return settings.server.home_wifi and not settings.server.public_url and not in_container()
 
 
 def tls(argv: list[str]) -> int:
@@ -464,7 +470,9 @@ def main(argv: list[str] | None = None) -> None:
         print("Pairing is open with a fixed code (development only).")
     else:
         print("Pairing is closed unless you open it. To pair a phone, run: june pair")
-    home_wifi = settings.server.home_wifi and not settings.server.public_url
+    home_wifi = serves_home_wifi(settings)
+    if settings.server.home_wifi and in_container():
+        print("Home Wi-Fi is off in a container: behind published ports June can't tell who is calling. Use Tailscale.")
     if home_wifi:
         print("Home Wi-Fi: https with this server's own key on the network, plain http on 127.0.0.1 only.")
         print("            Phones pin the key when they pair (june pair). No browser on this listener.")

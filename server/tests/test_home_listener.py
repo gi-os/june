@@ -208,3 +208,28 @@ def test_every_route_outside_v1_is_decided_for_the_home_listener(real_settings):
     assert {path: decide(path) for path in outside} == OUTSIDE_V1
     assert {decide(path) for path in paths - outside} <= {"serve", "browser_api"}
     assert all(decide(path) == "browser_api" for path in paths if path.startswith("/v1/web"))
+
+
+def test_no_home_listener_in_a_container(monkeypatch, real_settings):
+    import dataclasses
+
+    from june_server import cli, home
+
+    settings = dataclasses.replace(real_settings, server=dataclasses.replace(real_settings.server, home_wifi=True, public_url=""))
+    monkeypatch.setattr(cli, "in_container", lambda: False)
+    assert cli.serves_home_wifi(settings)
+    monkeypatch.setattr(cli, "in_container", lambda: True)
+    assert not cli.serves_home_wifi(settings)  # behind published ports the server can't tell who calls
+    path = real_settings.source
+    path.write_text("[server]\nhome_wifi = true\n")
+    monkeypatch.setattr(home, "in_container", lambda: True)
+    assert home.load_view(path).home_wifi is False
+
+
+def test_a_pairing_over_the_home_listener_says_home_wifi():
+    from types import SimpleNamespace
+
+    from june_server.routes.pairing import _reached
+
+    request = SimpleNamespace(scope={"june_home": True}, url=SimpleNamespace(scheme="https"), client=SimpleNamespace(host=NEARBY), headers={})
+    assert _reached(request) == "home Wi-Fi"  # from the listener's mark, never a header

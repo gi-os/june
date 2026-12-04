@@ -115,8 +115,9 @@ class View:
 
     @property
     def home_wifi(self) -> bool:
-        """The server's own key on home Wi-Fi (``home_listener``): on only without a ``public_url``."""
-        return self.raw.get("server", {}).get("home_wifi") is True and not self.public_url
+        """The server's own key on home Wi-Fi (``home_listener``): on only without a ``public_url``, and never in a
+        container (behind published ports the server can't tell who is calling)."""
+        return self.raw.get("server", {}).get("home_wifi") is True and not self.public_url and not in_container()
 
     @property
     def connect_url(self) -> str:

@@ -160,6 +160,13 @@ def devices_in(folder: Path) -> dict:
     return found if isinstance(found, dict) else {}
 
 
+# The home network choice when June serves home Wi-Fi with its own key (not in a container: see reach_home).
+HOME_WIFI_CHOICE = (
+    "Home network only. Nothing to install. On your Wi-Fi June uses https with its own key, which your phone checks.\n"
+    "     Your phone pairs and approves there. No browser on your Wi-Fi: use Tailscale for one."
+)
+
+
 class Wizard:
     def __init__(self, path: Path, tools: Tools, data_dir: Path | None = None) -> None:
         self.path = path
@@ -499,10 +506,13 @@ class Wizard:
     def step_reach(self) -> None:
         self.title(4, "How the phone reaches June")
         self.say("The phone talks to June over the network. How should it get here?")
-        options = [
+        home_line = HOME_WIFI_CHOICE if not self.t.container else (
             "Home network only. Nothing to install. Your phone can't pair or approve, and only this machine can use June.\n"
             "     On plain http anyone on the same Wi-Fi can read what the phone and June say to each other, the phone's token included. "
-            "Use it only on a Wi-Fi you trust.",
+            "Use it only on a Wi-Fi you trust."
+        )
+        options = [
+            home_line,
             "Tailscale. Works anywhere, and your phone can pair and approve. Private and encrypted. Free for personal use.",
             "Tailscale or home Wi-Fi for the phone, and a Cloudflare tunnel for the Claude app. Needs a domain.",
         ]
@@ -525,10 +535,15 @@ class Wizard:
         return (urlsplit(address).hostname or "").endswith(".ts.net")
 
     def reach_home(self) -> None:
-        self.say(PLAIN_HTTP_NOTE)
-        self.say("To use a phone, run june setup again and pick Tailscale.")
         host = self.view.host
-        self.save({"server": {"host": host if host not in LOOPBACK | WILDCARD else "0.0.0.0", "public_url": DELETE, "home_wifi": True}})
+        address = host if host not in LOOPBACK | WILDCARD else "0.0.0.0"
+        if self.t.container:
+            # Behind published ports the server can't tell who is calling, so it never serves home Wi-Fi in a container.
+            self.save({"server": {"host": address, "public_url": DELETE, "home_wifi": DELETE}})
+            self.say(PLAIN_HTTP_NOTE)
+            self.say("To use a phone, run june setup again and pick Tailscale.")
+            return
+        self.save({"server": {"host": address, "public_url": DELETE, "home_wifi": True}})
         self.say("On your Wi-Fi June uses https with its own key, which the phone checks every time. Browsers aren't")
         self.say("served there: use the app at home, or Tailscale for a browser.")
 
@@ -735,7 +750,8 @@ class Wizard:
             self.say("Start it with june start (or june serve), then run june pair.")
             return False
         host: str | None = view.host
-        if plain_http_only(view.public_url, host, self.t.container):
+        home_ready = home_tls.ready(folder, view.home_wifi, self.t.container)
+        if plain_http_only(view.public_url, host, self.t.container, home_ready=home_ready):
             # The server refuses a pairing that comes over plain http (routes/pairing.py), so no link would work.
             self.say(PLAIN_HTTP_NOTE)
             self.say("To pair a phone, run june setup and pick Tailscale. Here is the code for a client on this machine:")
@@ -753,7 +769,7 @@ class Wizard:
             for _ in range(WAIT_SECONDS):
                 code = self.read_code() or code
                 if code != shown:
-                    home = home_tls.current(folder) if view.home_wifi else None
+                    home = home_tls.current(folder) if home_ready else None
                     link = pairing_link(code, view.public_url, host, view.port, home=home) if host is not None or home is not None else None
                     self.show_link(link, first=shown is None, code=code, typed=home_tls.typed_string(code, home.spki) if home else "")
                     shown = code

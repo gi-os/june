@@ -43,14 +43,19 @@ def private_address(name: str) -> bool:
     return address.is_loopback or any(address in network for network in TAILSCALE)
 
 
-def plain_http_only(public_url: str, host: str, container: bool = False) -> bool:
+def plain_http_only(public_url: str, host: str, container: bool = False, home_ready: bool = False) -> bool:
     """Whether a phone reaches June only over plain http, from a network that is not Tailscale.
 
     The server refuses a pairing and an approval that come that way: they must come over https, from this machine or
     over Tailscale (``came_privately`` in routes/proposals.py). A phone paired before can still read.
 
     The phone uses ``public_url`` when there is one, else the home network at ``host``. In a container the
-    config's host says nothing, because compose publishes the port."""
+    config's host says nothing, because compose publishes the port.
+
+    ``home_ready`` is home Wi-Fi with the server's own key in place (``home_tls.ready``): the phone pairs over https with
+    that key pinned, so this is not plain http. It is the one place `june setup`, `june pair` and `june doctor` ask."""
+    if home_ready and not public_url and not container:
+        return False
     if public_url:
         address = urlsplit(public_url)
         name = address.hostname or ""
