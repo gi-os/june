@@ -22,7 +22,7 @@ final class MockJobsState: @unchecked Sendable {
     private static func seedRuns() -> [String: [JobRun]] {
         [
             "job_mail": [
-                JobRun(id: "run_m3", at: ago(26), result: .done, summary: "Filed 12 mails", activityIds: ["atv_1"]),
+                JobRun(id: "run_m3", at: ago(26), result: .done, summary: "Filed 12 emails", activityIds: ["atv_1"]),
                 JobRun(id: "run_m2", at: ago(50), result: .asked, summary: "Wants to file mail from a new sender", proposalIds: ["prop_x"]),
                 JobRun(id: "run_m1", at: ago(74), result: .failed, summary: "The mail connection was offline"),
             ],

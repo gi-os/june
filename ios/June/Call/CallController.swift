@@ -202,7 +202,7 @@ final class CallController {
         case .card(let card):
             self.card = card
         case .error(_, let message):
-            notice = message.isEmpty ? "Something went wrong." : message
+            notice = message.isEmpty ? "Could not answer that. Try again." : message
         }
     }
 

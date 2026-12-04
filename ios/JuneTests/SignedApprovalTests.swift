@@ -311,7 +311,7 @@ struct SignedApprovalTests {
         #expect(ProposalCheck.message(code: "signature_required", serverText: "", hasKeys: false)?.contains("Pair") == true)
         #expect(ProposalCheck.message(code: "over_limit", serverText: "Over your daily limit", hasKeys: true) == "Over your daily limit")
         #expect(m("not_found") == nil)
-        #expect(ProposalCheck.message(for: .cancelled) == "Cancelled. Nothing was approved.")
+        #expect(ProposalCheck.message(for: .cancelled) == "Canceled. Nothing was approved.")
     }
 
     // MARK: Where keys are kept
