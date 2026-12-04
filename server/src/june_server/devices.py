@@ -195,6 +195,7 @@ def _public(record: dict) -> dict:
         "keys": dict(record["keys"]) if record.get("keys") else None,
         "let_in": bool(record.get("let_in", True)),  # a device paired before this field existed was let in
         "waiting_on": record.get("waiting_on"),
+        "waiting_since": record.get("waiting_since"),  # when it began to wait for a device that signs to let it in
         "client": record.get("client"),  # None: an iPhone (or a program); "web": a browser
         "passkey": dict(record["passkey"]) if record.get("passkey") else None,
         "sessions_after": record.get("sessions_after"),
@@ -235,6 +236,11 @@ class Devices:
         # Called with a device's id once it is removed, however that happened (here, by id, or by `june devices revoke`
         # while the server runs): what it held (streams, grants, sign-ins) ends there, in one place.
         self.on_removed: Callable[[str, str], None] | None = None
+        # Called with a device that has not been let in whenever its token is used. True when that device had run out of
+        # time and was removed (the answer is then "no such device"): a request nobody answered ends the device, whenever
+        # something looks, not only when a sweep does.
+        self.check_waiting: Callable[[dict], bool] | None = None
+        self._not_approved: dict[str, str] = self._read_not_approved()  # the hash of such a token -> when it was removed
         # Told of each new device, each one let in and each removal, for the gate's log: (kind, the device's id, words
         # about it, who did it, and the id of the device that did it, if one did). Set to ``Sentinel.admin``.
         self.note: Callable[[str, str, str, str, str], None] | None = None
@@ -452,6 +458,8 @@ class Devices:
             # The pairing code is the proof while no device signs. Once one does, a new app device waits for it to
             # let it in, keys or not: leaving the keys out mustn't skip that step.
             record["let_in"] = scope == "app" and not self._signers()
+            if scope == "app" and not record["let_in"]:  # only an app device waits to be let in: a read or tool token never does
+                record["waiting_since"] = stamp
             if scope == "app":
                 # The first one decides whether signed only starts on. Written first: if it can't be, nothing is paired.
                 self.moving.app_paired(record["id"], signs=bool(record.get("keys")))
@@ -527,8 +535,43 @@ class Devices:
         record = self._devices.get(digest)
         if record is None:
             return False
+        if self.check_waiting is not None and scope_of(record) == "app" and not record.get("let_in", True) and self.check_waiting(_public(record)):
+            return False  # its request ran out: it is removed now
         self._seen(digest, record)
         return True
+
+    # -- devices that were removed because nobody let them in --
+
+    def _not_approved_path(self) -> Path:
+        return self._dir / "not-approved.json"
+
+    def _read_not_approved(self) -> dict[str, str]:
+        try:
+            found = json.loads(self._not_approved_path().read_text())
+        except (OSError, ValueError):
+            return {}
+        return {str(digest): str(when) for digest, when in found.items()} if isinstance(found, dict) else {}
+
+    def remember_not_approved(self, digest: str) -> None:
+        """Keep the hash of a removed device's token, to tell it why when it comes back (``was_not_approved``). The last
+        fifty are kept. Best effort: a removal never fails over this."""
+        with self._lock:
+            self._not_approved.pop(digest, None)
+            self._not_approved[digest] = iso(self._moment())
+            while len(self._not_approved) > 50:
+                del self._not_approved[next(iter(self._not_approved))]
+            try:
+                self._dir.mkdir(parents=True, exist_ok=True)
+                scratch = self._not_approved_path().with_suffix(".tmp")
+                scratch.write_text(json.dumps(self._not_approved))
+                os.chmod(scratch, 0o600)
+                scratch.replace(self._not_approved_path())
+            except OSError:
+                log.warning("Could not save which devices were removed for not being approved.")
+
+    def was_not_approved(self, token: str | None) -> bool:
+        """Whether this token belonged to a device that was removed because its request to be let in ran out."""
+        return bool(token) and _digest(token) in self._not_approved
 
     def _seen(self, digest: str, record: dict) -> None:
         """Note that this device was used, at most every few minutes."""
@@ -624,8 +667,18 @@ class Devices:
             others_sign = bool(self._signers())  # before its own keys are set, or it would count itself
             found["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
             found["let_in"] = scope_of(found) == "app" and not others_sign
+            self._begin_wait(found)
             self._save()
             return _public(found)
+
+    def _begin_wait(self, found: dict) -> None:
+        """A device that is not let in waits from now, for a request that has not been made yet. One that is let in waits
+        for nothing. (A request that was replaced is not the one it waits on any more: it never counts as run out.)"""
+        found.pop("waiting_on", None)
+        if scope_of(found) == "app" and not found.get("let_in"):
+            found["waiting_since"] = iso(self._moment())
+        else:
+            found.pop("waiting_since", None)
 
     def let_in(self, device_id: str, keys: dict | None = None, by: str = "", actor: str = "") -> bool:
         """A new device may approve now: one of yours that signs said so. ``keys`` are what was shown when it was
@@ -636,15 +689,18 @@ class Devices:
                 if record["id"] == device_id:
                     if proof(record) != (keys or None):
                         return False
-                    waiting = record.get("waiting_on")
+                    waiting, since = record.get("waiting_on"), record.get("waiting_since")
                     record["let_in"] = True
                     record.pop("waiting_on", None)
+                    record.pop("waiting_since", None)
                     try:
                         self._save(takes=False)  # lets it approve: written first, and not done if it can't be
                     except (OSError, NotSaved):
                         record["let_in"] = False
                         if waiting:
                             record["waiting_on"] = waiting
+                        if since:
+                            record["waiting_since"] = since  # its day is still running: nothing it had is lost
                         raise
                     self._noted("device_let_in", record, by or "approval", actor, "can approve now")  # a line only for what was saved
                     return True
@@ -706,7 +762,7 @@ class Devices:
                 self.moving.passkey_made(device_id)
             found["passkey"] = dict(passkey)
             found["let_in"] = scope_of(found) == "app" and not others_sign
-            found.pop("waiting_on", None)
+            self._begin_wait(found)
             self._save()
             return _public(found)
 
