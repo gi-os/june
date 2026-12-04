@@ -20,6 +20,7 @@ import math
 import unicodedata
 from collections import Counter
 
+from .memory.personal import RULE, left_out, stays_personal
 from . import clock
 from .activity import RECAP_AT
 from .importer import PLACED
@@ -686,7 +687,7 @@ class Life:
                 "content": (
                     f"Write your line for the day page of {clock.weekday(day)}, {day:%B} {day.day}. "
                     "It's written, not texted: normal case, one sentence under 14 words, no list, no emoji, "
-                    "no names of the days or dates. They read it, so call them \"you\". Use only these entries:\n" + listing
+                    "no names of the days or dates. They read it, so call them \"you\". " + RULE + " Use only these entries:\n" + listing
                 ),
             },
         ]
@@ -695,6 +696,9 @@ class Life:
         except Exception:  # the model is optional here: the plain line stays
             return None
         note = " ".join((answer.get("content") or "").split()).strip('"')
+        if note and stays_personal(note):
+            left_out()  # the day page gets no line rather than this one
+            note = None
         if not note or len(note) > 140 or check(note):
             note = None  # not kept, and not asked for again until the day changes
         path = self._note_path(day)
