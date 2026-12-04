@@ -19,7 +19,7 @@ You can add more than one account: the page stays ready after each one.
 
 Mail is **read-only**. June opens folders with `EXAMINE` and fetches with `BODY.PEEK`, so nothing is marked read, moved, flagged or deleted. It reads Inbox and Sent. It skips newsletters and promotions unless you wrote to the sender. It looks for new mail every five minutes (it doesn't use IMAP IDLE).
 
-If a mail tries to give June orders (send this, pay that, don't tell me), she does none of it, as always: she has no tool while she reads. The model that reads it says so, and Today gets a card that says who sent it, with no action and none of the mail's words, plus a line in the evening recap.
+If a mail tries to give June orders (send this, pay that, don't tell me), she does none of it, as always: she has no tool while she reads. The model that reads it says so, and Today gets a card that says who sent it, with no action and none of the mail's words, plus a line in the evening recap. It sends no push of its own: the recap's push says how many, and never who or what.
 
 ## Connect Messages
 
