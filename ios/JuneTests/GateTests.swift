@@ -647,3 +647,21 @@ struct GateLinkTests {
         #expect(GateRoute.autonomy.screen(gateAvailable: nil, autonomyAvailable: nil) == .loading)
     }
 }
+
+/// A link that arrives behind another sheet is kept, not dropped: the sheet on top asks `AppStore` which route is set.
+@Suite(.serialized) @MainActor
+struct LinkBehindSheetTests {
+    @Test func aLinkWaitsWhileSetupOrAnotherSheetIsUp() {
+        let app = AppStore(defaults: UserDefaults(suiteName: "LinkBehindSheetTests-\(UUID().uuidString)")!)
+        app.showWelcome = false
+        app.setupDismissed = false          // Setup is showing
+        app.open(URL(string: "june://settings/autonomy")!)
+        #expect(app.gateRoute == .autonomy)
+        app.setupDismissed = true           // Setup closes: the route is still there for the next sheet
+        #expect(app.gateRoute == .autonomy)
+        // A sheet that was already up (Activity) is closed by the link, and the route is the one that shows.
+        app.activityRoute = true
+        app.open(URL(string: "june://gate")!)
+        #expect(app.gateRoute == .gate && !app.activityRoute)
+    }
+}

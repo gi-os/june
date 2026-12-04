@@ -142,7 +142,7 @@ class Connect:
         found = self.store.access(token)
         if found:
             return Caller(name=(found.claims or {}).get("name") or "Claude", how="connection")
-        if self.devices.knows(token) and self.devices.takes_mcp(token):
+        if self.devices.knows(token) and self.devices.takes_mcp(token) and not self.devices.is_waiting(token):
             return Caller(name=self.devices.name_of(token) or "Claude", how="device")
         return None
 

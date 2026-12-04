@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from .autonomy import plain
+from .devices import clean_name
 from .models import IsoTime, Model, Money
 from .sentinel import Sentinel
 
@@ -98,9 +99,9 @@ def by_words(pause: dict) -> str | None:
         return "server"
     if kind == "gate" or (not kind and by == "sentinel"):
         return "June"
-    if kind == "device" and by.strip().casefold() in ("server", "june"):
-        return f"{by.strip()} (device)"  # a phone called "June" is not the gate stopping itself
-    return by or None
+    if kind == "device" and by.strip().casefold() in ("server", "june", "terminal", "sentinel"):
+        return f"{clean_name(by)} (device)"  # a phone called "June" or "terminal" is not the gate stopping herself or the command line
+    return clean_name(by) or None  # a device's name as the devices show it: plain, on one line, cut
 
 
 def problem_words(sentinel: Sentinel, summary: dict) -> str | None:
@@ -167,7 +168,7 @@ def audit_entry(raw: dict, currency: str) -> AuditEntry | None:
         amount=_money(spent, currency) if spent not in (None, "") else None,
         trigger=raw.get("trigger") if raw.get("trigger") in _TRIGGERS else None,
         source=str(raw["source"]) if raw.get("source") else None,
-        by=str(raw["by"]) if raw.get("by") else None,
+        by=(clean_name(raw["by"]) or None) if raw.get("by") else None,  # a name as the devices show it, however it was sent
         hash=str(raw["hash"]),
     )
 

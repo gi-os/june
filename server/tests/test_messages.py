@@ -302,7 +302,7 @@ def test_messages_the_source_has_older_than_90_days_are_read_in_the_background(r
 
 def test_messages_are_in_never_send_by_default_and_their_facts_say_so(rig, chat):
     assert "messages" in DEFAULT_NEVER_SEND
-    assert hidden.hidden_kinds(DEFAULT_NEVER_SEND) == {"message", "mail"}  # mail joined the default in 0.11
+    assert hidden.hidden_kinds(DEFAULT_NEVER_SEND) == {"message", "mail", "meeting"}  # mail joined the default in 0.11, meetings later
     assert hidden.hidden_kinds(["messages", "health", "money", "location"]) == {"message"}  # what an older setup kept
     assert hidden.hidden_kinds(["messages", "mail"]) == {"message", "mail"}
     fill(rig, chat)
@@ -326,5 +326,5 @@ def test_claude_reading_through_mcp_does_not_see_facts_from_messages(rig, chat):
     found = said(rig.client, token, "search_memory", query="dinner Saturday")
     assert "invited you to dinner" not in found
     # Mail is the same once the owner adds it to never_send.
-    set_privacy(rig.client, {"never_send": ["messages", "health", "money", "location", "mail"]})
-    assert hidden.hidden_kinds(rig.state.privacy.settings.never_send) == {"message", "mail"}
+    set_privacy(rig.client, {"never_send": ["messages", "health", "money", "location", "mail", "meetings"]})
+    assert hidden.hidden_kinds(rig.state.privacy.settings.never_send) == {"message", "mail", "meeting"}

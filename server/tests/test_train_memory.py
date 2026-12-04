@@ -95,7 +95,7 @@ def test_each_left_out_fact_is_counted_by_its_reason(data):
     assert left["redactor_flagged"] == 1 and left["reads_like_an_order"] == 1
     assert left["never_send_source"] == 1
     assert left["not_yours"] > 2 and manifest["facts_considered"] > 10  # your_data and outside, and the sample's facts from before
-    assert manifest["never_send"] == ["mail", "messages", "health", "money", "location"]  # mail joined the default in 0.11
+    assert manifest["never_send"] == ["mail", "messages", "meetings", "health", "money", "location"]  # mail joined the default in 0.11, meetings later
     assert "memory/categories.py" in manifest["excluded_by"]
 
 
