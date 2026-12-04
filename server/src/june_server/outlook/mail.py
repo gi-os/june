@@ -97,10 +97,12 @@ class GraphMail:
             await self.sleep(min(max(wait, 1.0), MOST_WAIT))
         raise Busy()
 
-    async def window(self, folder: str, since: dt.date, before: dt.date | None) -> list[tuple[str, dt.datetime]]:
-        """(message id, when it arrived) of every message in the window, as Graph lists them."""
+    async def window(self, folder: str, since: dt.date, before: dt.date | None) -> tuple[list[tuple[str, dt.datetime]], bool]:
+        """(message id, when it arrived) of the messages in the window, as Graph lists them, and whether the listing
+        reached its end: one cut short (``MOST_PAGES``, or a next page June won't follow) can't say what was deleted."""
         found: list[tuple[str, dt.datetime]] = []
         target: str | None = window_target(folder, since, before)
+        whole = False
         for _ in range(MOST_PAGES):
             if target is None:
                 break
@@ -117,9 +119,11 @@ class GraphMail:
                     found.append((item["id"], at))
             link = page.get("@odata.nextLink") if isinstance(page, dict) else None
             target = next_target(link)
-            if link is not None and target is None:
+            if link is None:
+                whole = True
+            elif target is None:
                 log.warning("%s: a next page Graph named isn't one June reads: the listing stops there", ID)
-        return found
+        return found, whole
 
     async def raw(self, message_id: str) -> bytes | None:
         """One message's MIME, at most ``FETCH_BYTES``. None when Graph doesn't give it (gone since, say)."""

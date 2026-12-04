@@ -79,6 +79,9 @@ ID = "con_outlook"
 NAME = "Outlook"
 # What this release does, in the Setup row and after "June could" on the OK card. Reading comes with the mail reader.
 DOES = "Read your work mail. Calendar and contacts come later"
+# What an OK covers. It goes up whenever ``DOES`` gains power, and an OK for less asks again before the new power is used:
+# 0 was 0.7.0's ("keep your work account signed in"), 1 reads the mail.
+COVERS = 1
 STATE_LIFETIME = 600.0  # seconds a sign-in's state is good for
 LIMIT = 70.0  # seconds any one call to Microsoft or Keys may take under the lifecycle lock (rule 1)
 REFRESH_BEFORE = 300.0  # seconds before an access token runs out that it is refreshed
@@ -97,6 +100,11 @@ REFUSED = {
     "tenant": "That account isn't in the tenant the server's config names",
     "account": f"That's another account. Disconnect {NAME} first to change accounts",
 }
+
+
+def _covered(saved) -> bool:
+    """Approved, by an OK for what June does now (``COVERS``)."""
+    return saved is not None and saved.approved and saved.covers >= COVERS
 
 
 class SignedOut(Exception):
@@ -156,8 +164,12 @@ class Outlook:
         self._retrying: asyncio.Task | None = None
         saved = self._saved()
         moved = self._move_out(saved)
-        self.status: str = "on" if saved is not None and saved.approved and self.blocked is None else "off"
+        self.status: str = "on" if _covered(saved) and self.blocked is None else "off"
         self.detail: str | None = None if self.status == "on" else self.blocked
+        # An OK from before this release was for less than June does now: asked again (``ask_again``) before anything is read.
+        self.ask_again = saved is not None and saved.approved and not _covered(saved) and self.blocked is None
+        if self.ask_again:
+            self.status, self.detail = "connecting", WAITING_FOR_OK
         if self.status == "on" and (moved or (self.keys is None and not saved.refresh_token)):
             self.status, self.detail = "error", SIGN_IN_AGAIN  # its tokens are where June no longer looks: sign in once more
         # Set by the State.
@@ -258,7 +270,7 @@ class Outlook:
     @property
     def approved(self) -> bool:
         saved = self._saved()
-        return saved is not None and saved.approved
+        return _covered(saved)
 
     async def approve(self, about: str | None = None) -> None:
         """The owner said yes (the ``mcp.connect`` proposal, run by the gate). ``about`` is the sign-in the card asked
@@ -267,7 +279,7 @@ class Outlook:
             saved = self._saved()
             if saved is None or (about is not None and saved.sign_in != about):
                 raise RuntimeError("signed out")  # signed out, or signed in again, while the card waited
-            if self.vault.update(approved=True) is None:
+            if self.vault.update(approved=True, covers=COVERS) is None:
                 raise RuntimeError("signed out")
             self.generation += 1
             self.status, self.detail = "on", None
@@ -400,7 +412,7 @@ class Outlook:
     async def _begin_locked(self, device: str | None) -> ConnectResult:
         await self._settle()  # a clear owed from a disconnect goes first, before a new sign-in
         saved = self._saved()
-        if self.status == "on" and saved is not None and saved.approved:
+        if self.status == "on" and _covered(saved):
             try:
                 await self.check()
                 return ConnectResult(next="done")
@@ -492,10 +504,10 @@ class Outlook:
             self._failed(REFUSED["account"], "refused:account")  # never saved under another pin's OK (rule 5)
             return
         fresh = saved is None
-        approved = saved is not None and saved.approved  # an OK is for one account: the same tenant and user, checked above
+        approved = _covered(saved)  # an OK is for one account (the same tenant and user, checked above) and for what June does now
         self.vault.save(Saved(
             refresh_token=granted.refresh_token, access_token=granted.access_token, expires_at=self._wall() + granted.expires_in,
-            tenant=granted.tenant, user=granted.user, sign_in=Vault.new_sign_in(), approved=approved,
+            tenant=granted.tenant, user=granted.user, sign_in=Vault.new_sign_in(), approved=approved, covers=saved.covers if approved else 0,
             label=saved.label if saved is not None else "",
         ))
         self.generation += 1
@@ -513,7 +525,7 @@ class Outlook:
 
     def _usable(self) -> Saved:
         saved = self._saved()
-        if saved is None or not saved.approved or self.status != "on":
+        if not _covered(saved) or self.status != "on":
             raise SignedOut()
         return saved
 
@@ -591,7 +603,7 @@ class Outlook:
             self._lock = asyncio.Lock()
         async with self._lock:
             saved = self._saved()
-            if saved is None or not saved.approved or self.status != "on":
+            if not _covered(saved) or self.status != "on":
                 raise SignedOut()
             if saved.access_token and saved.expires_at - self._wall() > REFRESH_BEFORE:
                 return saved.access_token

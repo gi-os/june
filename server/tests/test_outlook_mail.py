@@ -241,3 +241,56 @@ def test_keys_on_or_off_read_the_same(real_settings, start_keys, ms, tmp_path):
 
 def test_graph_mail_waits_no_longer_than_its_limit():
     assert graph.MOST_WAIT <= 120 and graph.FETCH_BYTES == 60_000
+
+
+def test_an_ok_from_before_reading_came_asks_again_before_anything_is_read(real_settings, ms):
+    """The reviewer's change: 0.7.0's OK was to stay signed in. An updated server asks again before it reads any mail."""
+    import json as json_module
+
+    from test_connectors import decide, waiting_ok
+    from test_outlook_signin import source, vault_file
+
+    first = start(outlook_settings(real_settings))
+    try:
+        first.app.state.june.outlook.transport = ms.transport
+        sign_in(first, ms)
+        kept = json_module.loads(vault_file(first).read_text())
+    finally:
+        first.__exit__(None, None, None)
+    kept.pop("covers", None)  # as 0.7.0 wrote it: approved, and nothing about what for
+    vault_file_path = real_settings.server.data_dir / "secrets" / "outlook.json"
+    vault_file_path.write_text(json_module.dumps(kept))
+    inbox_file = real_settings.server.data_dir / "inbox" / "outlook.sqlite"
+    inbox_file.unlink(missing_ok=True)
+
+    again = start(outlook_settings(real_settings))
+    try:
+        again.app.state.june.outlook.transport = ms.transport
+        state = again.app.state.june
+        assert (source(again)["status"], source(again)["detail"]) == ("connecting", "Waiting for your OK")
+        assert not state.inbox.outlook_on()
+        read_all(again)
+        assert not inbox_file.exists() or not subjects(again)  # nothing read before the new OK
+        card = waiting_ok(again)
+        assert "read your work mail" in card["summary"].lower()
+        decide(again, card)
+        from helpers import until
+
+        until(lambda: source(again)["status"] == "on")
+        read_all(again)
+        assert "Sign in" in subjects(again)
+        assert json_module.loads(vault_file(again).read_text())["covers"] >= 1
+    finally:
+        again.__exit__(None, None, None)
+
+
+def test_a_listing_cut_short_drops_nothing(home, ms):
+    sign_in(home, ms)
+    read_all(home)
+    before = home.app.state.june.inbox.outlook_store.count("mail")
+    ms.page_size, ms.next_host = 1, "graph.example.org"  # every listing stops after its first page
+    inbox = home.app.state.june.inbox
+    inbox._next_poll.clear()
+    inbox.outlook_store.set_cursor("outlook:history", clock.today().isoformat())  # read every window again
+    read_all(home)
+    assert inbox.outlook_store.count("mail") == before

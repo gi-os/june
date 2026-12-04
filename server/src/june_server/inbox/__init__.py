@@ -536,13 +536,13 @@ class Inbox:
         store = self.outlook_store
         read = 0
         for folder, role in FOLDERS:
-            listed = await reader.window(folder, since, before)
+            listed, whole = await reader.window(folder, since, before)
             prefix = f"mail:{OUTLOOK_ID}:{folder}:"
             known = await asyncio.to_thread(store.known_ids, "mail", OUTLOOK_ID, folder)
             present = {prefix + message_id for message_id, _ in listed}
             low, high = since.isoformat(), before.isoformat() if before else None
             gone = [i for i, (_, day) in known.items() if i not in present and day and low <= day and (high is None or day < high)]
-            if gone:
+            if gone and whole:  # only a listing that reached its end says what is gone
                 await asyncio.to_thread(self._commit, "outlook", gen, lambda: store.drop(gone))
             entries, sent_to = [], []
             for message_id, arrived in listed:

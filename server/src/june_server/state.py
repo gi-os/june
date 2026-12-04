@@ -607,6 +607,10 @@ class State:
         self.notifier.start()
         self.brain_watch.start()
         self.outlook.start()  # a clear Keys owes from before is tried again
+        if self.outlook.ask_again and not any(  # an OK from before reading came: the card again, once (not one per restart)
+            p.intent is not None and (p.intent.kind, p.intent.target) == ("mcp.connect", self.outlook.id) for p in self.proposals.all("waiting")
+        ):
+            self._ask_to_connect(self.outlook)
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
         if self.real:
