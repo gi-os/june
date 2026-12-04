@@ -173,3 +173,30 @@ def test_a_restart_ends_the_request_and_the_device_that_waited_on_it_goes_too(re
         again = Device(second, phone.paired, phone.phone)
         assert names(again) == ["iPhone"]
         assert titles(again) == ["Removed iPad: June restarted before it was approved"]
+
+
+def test_the_schedule_goes_on_when_the_look_at_the_devices_is_missing_or_fails(tmp_path):
+    """The look is part of the schedule's tick, which also starts what is due: a state that has no such look (a test's stand-in), or
+    one whose look fails, never keeps the schedule from its work, and a look is not repeated straight away."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from june_server import schedule as module
+
+    state = SimpleNamespace(settings=SimpleNamespace(server=SimpleNamespace(data_dir=tmp_path)), real=False, phone=SimpleNamespace(sweep=lambda now: None))
+    schedule = module.Schedule(state)
+    schedule._sync_cards = lambda now=None: None
+    looked = []
+
+    def failing():
+        looked.append(1)
+        raise OSError("the disk is gone")
+
+    async def ticks():
+        await schedule.tick()  # no look on this state: nothing is raised
+        state.sweep_devices = failing
+        await schedule.tick()  # the look fails, and the tick goes on
+        await schedule.tick()  # and it is not tried again for SWEEP_EVERY seconds
+
+    asyncio.run(ticks())
+    assert looked == [1]
