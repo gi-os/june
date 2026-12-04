@@ -5,12 +5,16 @@ struct DeskListView: View {
     @Environment(AppStore.self) private var store
     @Environment(DeskStore.self) private var desk
     @State private var creating = false
+    @State private var headerHeight: CGFloat = 0
 
     var body: some View {
         ZStack {
-            Color.paper.ignoresSafeArea()
+            // Water Lilies, as `docs/design.md` says, with the same light wash and header scrim as the Map.
+            PaintingBackground(name: "WaterLilies", focus: UnitPoint(x: 0.5, y: 0.6))
+            Color.paper.opacity(0.35).ignoresSafeArea().allowsHitTesting(false)
+            EdgeScrim(height: headerHeight + 4)
             VStack(alignment: .leading, spacing: 0) {
-                header
+                header.readHeight($headerHeight)
                 if desk.tasks.isEmpty {
                     empty
                 } else {
@@ -55,6 +59,10 @@ struct DeskListView: View {
             Spacer()
             Text(desk.isLoading ? "Loading" : (desk.errorMessage ?? "No tasks yet. Tap the plus button to give June one."))
                 .font(.subheadline).foregroundStyle(Color.ink2)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.line, lineWidth: 1))
+                .padding(.horizontal, 20)
             Spacer()
         }
         .frame(maxWidth: .infinity)
