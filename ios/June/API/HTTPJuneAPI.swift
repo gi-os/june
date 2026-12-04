@@ -84,6 +84,12 @@ struct HTTPJuneAPI: JuneAPI {
         return req
     }
 
+    /// What to say for an answer that is not June's JSON: a 404 from a proxy, a 502 from a gateway in front of the server.
+    static func unreadableMessage(status: Int) -> String {
+        status >= 500 ? "The server had a problem. Try again in a moment."
+                      : "Could not reach the server. Check that it is running, then try again."
+    }
+
     /// The error for a non-2xx answer: the server's `{"error": {...}}` when it sent one.
     /// An `unauthorized` answer to a request with a token also tells the app to drop that token.
     private func failure(status: Int, data: Data) -> JuneAPIError {
@@ -95,7 +101,7 @@ struct HTTPJuneAPI: JuneAPI {
                 error = .server(status: status, code: body.error.code, message: body.error.message)
             }
         } else {
-            error = .server(status: status, code: "http_\(status)", message: "Request failed")
+            error = .server(status: status, code: "http_\(status)", message: Self.unreadableMessage(status: status))
         }
         if token != nil, status == 401, error.isUnauthorized { onUnauthorized?() }
         return error
@@ -793,13 +799,13 @@ extension Error {
     /// What to show for this error. Network errors get a short plain sentence instead of iOS's
     /// wording ("A server with the specified hostname could not be found.").
     var userMessage: String {
+        // A decoding error's own text is the system's ("The data couldn't be read because it is missing.").
+        if self is DecodingError { return JuneAPIError.unreadableAnswer }
         guard let code = (self as? URLError)?.code else { return localizedDescription }
         switch code {
-        case .cannotFindHost, .dnsLookupFailed:
-            return "Could not find the server. Check that Tailscale is on."
-        case .cannotConnectToHost, .timedOut, .networkConnectionLost, .notConnectedToInternet,
+        case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .timedOut, .networkConnectionLost, .notConnectedToInternet,
              .internationalRoamingOff, .dataNotAllowed, .callIsActive:
-            return "Could not reach the server. Check that Tailscale is on."
+            return "Could not reach the server. Check that it is on, and that this phone is on home Wi-Fi or Tailscale."
         case .appTransportSecurityRequiresSecureConnection:
             return "Use https for this server."
         case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
@@ -807,7 +813,7 @@ extension Error {
              .clientCertificateRequired:
             return "Could not connect securely to the server."
         default:
-            return localizedDescription
+            return JuneAPIError.unreadableAnswer
         }
     }
 }
