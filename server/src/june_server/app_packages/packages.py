@@ -35,7 +35,7 @@ from typing import Any
 
 from .. import clock, intents
 from ..app_models import clean_blocks
-from ..errors import ApiError
+from ..errors import ApiError, not_found
 from ..sentinel import AuditError
 from ..models import Proposal, ProposalDetail
 from ..redact import contains_secret
@@ -43,7 +43,7 @@ from ..taint import scalars
 from .acting import Acting_, links_of
 from .catalog import Catalog, Index
 from .notes import Note, NoteBook, NotesError, check as check_notes
-from .manifest import Manifest, ManifestError, Package, Tool, card, classify, install_id, more_reach, reach, read
+from .manifest import Manifest, ManifestError, Package, PackageFile, Tool, card, classify, files_of, install_id, more_reach, reach, read
 from .runtime import AppRuntime, Limits, RunFailed, definition, pin
 from .store import MODES, AccountRecord, Record, Store, mode_of
 
@@ -168,6 +168,18 @@ class Hooks:
         """A notification. Pushes wait until quiet hours end (``Packages.push``)."""
 
 
+
+@dataclass(frozen=True)
+class Shown:
+    """The files an install or update card shows (``GET /proposals/{id}/files``): the staged copy that approving it
+    installs, and for an update the installed version's files as they were when the card was made."""
+
+    staged: Path
+    files: tuple[PackageFile, ...]
+    old: Path | None = None
+    old_files: tuple[PackageFile, ...] = ()
+
+
 class Packages:
     def __init__(
         self, gate, proposals, *, root: Path, backend, grants=None, connect=None, upstream=None, python: str = "python3",
@@ -187,6 +199,7 @@ class Packages:
         self._task: asyncio.Task | None = None
         self.hooks = Hooks()
         self.acting = Acting_(self)
+        self._shown: dict[str, Shown] = {}  # proposal id -> the files its card shows, while its staged copy is kept
 
     # --- the catalog, and packages handed in on the command line ---------------------------------------
 
@@ -486,6 +499,7 @@ class Packages:
             proposal, action=approved, on_deny=denied, on_changed=denied,
             intent=intents.parts("app.install", manifest.id, text, at_least="auth"),
         )
+        self._show(proposal.id, Shown(staged, package.files))
         return proposal
 
     def _can_run(self, manifest: Manifest) -> None:
@@ -608,6 +622,8 @@ class Packages:
             revision=1, can_undo=True, status="waiting",
         )  # fmt: skip
         digest, over = package.digest, record.digest
+        installed = self.store.package_dir(install_id)
+        old_files = tuple(files_of(installed)[0])
 
         async def approved() -> tuple[bool, str]:
             from .. import gate as hands
@@ -635,7 +651,69 @@ class Packages:
             proposal, action=approved, on_deny=lambda: shutil.rmtree(staged, ignore_errors=True),
             intent=intents.parts("app.install", install_id, "".join(f"{line}\n" for line in lines), at_least="auth"),
         )
+        self._show(proposal.id, Shown(staged, package.files, installed, old_files))
         return {"done": "asked", "proposal": proposal}
+
+    # --- the files a card shows (contract 0.11: GET /proposals/{id}/files) ----------------------------------------
+
+    def _show(self, proposal_id: str, shown: Shown) -> None:
+        """Keep what this card shows, and forget cards whose staged copy is gone (approved, denied or ended)."""
+        for gone in [key for key, kept in self._shown.items() if not kept.staged.is_dir()]:
+            del self._shown[gone]
+        self._shown[proposal_id] = shown
+
+    def _shown_for(self, proposal_id: str) -> Shown:
+        shown = self._shown.get(proposal_id)
+        if shown is None:
+            raise not_found("Package files")  # not an install or update card, or one from before a restart
+        if not shown.staged.is_dir():
+            del self._shown[proposal_id]
+            raise ApiError(404, "not_found", "This card has ended, so its files aren't kept")
+        return shown
+
+    def files(self, proposal_id: str) -> list[dict]:
+        """The contract's ``[PackageFile]`` for an install or update card. For an update, ``change`` marks each file
+        that is ``added``, ``changed`` (its bytes or its mode) or ``removed``; a file left as it was has none."""
+        shown = self._shown_for(proposal_id)
+
+        def entry(file: PackageFile) -> dict:
+            return {"path": file.path, "size": file.size, "sha256": file.sha256, "text": file.text}
+
+        if shown.old is None:
+            return [entry(file) for file in shown.files]
+        old = {file.path: file for file in shown.old_files}
+        new = {file.path: file for file in shown.files}
+        found = []
+        for path in sorted(old.keys() | new.keys(), key=lambda name: name.encode("utf-8")):
+            if path not in new:
+                found.append(entry(old[path]) | {"change": "removed"})
+            elif path not in old:
+                found.append(entry(new[path]) | {"change": "added"})
+            elif (old[path].sha256, old[path].mode) != (new[path].sha256, new[path].mode):
+                found.append(entry(new[path]) | {"change": "changed"})
+            else:
+                found.append(entry(new[path]))
+        return found
+
+    def file(self, proposal_id: str, path: str, *, old: bool = False) -> bytes:
+        """One file a card lists, as it is in the copy the card pins (``old``: as the installed version had it). Only a
+        path on the card's own list is read, and only a text file; bytes that no longer match the list are ``409``."""
+        shown = self._shown_for(proposal_id)
+        if old and shown.old is None:
+            raise ApiError(404, "not_found", "This is an install, so no file has an old version")
+        listed = {file.path: file for file in (shown.old_files if old else shown.files)}.get(path)
+        if listed is None:
+            raise not_found("File")
+        if not listed.text:
+            raise ApiError(404, "not_found", "This file isn't text, so it isn't shown")
+        folder = shown.old if old else shown.staged
+        try:
+            data = (folder / listed.path).read_bytes()
+        except OSError:
+            data = b""
+        if hashlib.sha256(data).hexdigest() != listed.sha256:
+            raise ApiError(409, "conflict", "The app changed since this card was made" if old else "This file isn't the one the card showed")
+        return data
 
     async def _apply_update(self, record: Record, package: Package, origin: str, reviewed: str, new_reach: dict) -> None:
         manifest = package.manifest
