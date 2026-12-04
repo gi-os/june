@@ -1,6 +1,7 @@
 """June's browser (contract 0.5), with a fake browser and a fake password manager."""
 
 import asyncio
+import datetime as dt
 import dataclasses
 import json
 import os
@@ -793,7 +794,7 @@ def test_your_turn_ends_by_itself_after_two_minutes(browsing, monkeypatch):
 
 def test_a_desk_task_stops_waiting_in_the_end(browsing, monkeypatch):
     client, june, fake = browsing
-    monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.05)
+    monkeypatch.setattr(state_module, "wait_ends", lambda now, seconds, quiet: now + dt.timedelta(seconds=0.05))
     result, *_ = tool(client, june, "browser_ask_for_help", yes, note="Enter the code")
     assert result.startswith("They didn't take over in time")
     assert client.get("/v1/browser").json()["state"] == "idle"  # nobody came: the browser is free again
