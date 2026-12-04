@@ -135,7 +135,9 @@ struct ChatView: View {
                                         queuedPosition: store.queuedPositions[message.id],
                                         queued: store.queuedInfo(for: message),
                                         failed: store.failedMessageIDs.contains(message.id),
+                                        cutOff: store.cutOffAnswers[message.id] != nil,
                                         onRetry: { store.retry(message.id) },
+                                        onRetryCutOff: { store.retryCutOff(message.id) },
                                         onOpenImage: { viewing = $0 })
                                 .id(message.id)
                         }
@@ -192,23 +194,9 @@ struct ChatView: View {
     // MARK: Composer
 
     private var slashRow: some View {
-        HStack(spacing: 6) {
-            ForEach(["/remember", "/brief", "/map"], id: \.self) { command in
-                Button {
-                    draft = command + " "
-                    composerFocused = true
-                } label: {
-                    Text(command)
-                        .font(.mono())
-                        .foregroundStyle(Color.ink3)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 32)
-                        .background(Color.card.opacity(0.75), in: Capsule())
-                        .overlay(Capsule().stroke(Color.chipLine, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Command \(command)")
-            }
+        SlashChips { command in
+            draft = command + " "
+            composerFocused = true
         }
     }
 
@@ -371,7 +359,10 @@ private struct MessageView: View {
     /// This message of yours waits its turn: where, and what to do about it.
     var queued: QueuedInfo?
     var failed = false
+    /// June's answer stopped short (the server stopped in the middle of it).
+    var cutOff = false
     var onRetry: () -> Void = {}
+    var onRetryCutOff: () -> Void = {}
     var onOpenImage: (ImageRef) -> Void = { _ in }
 
     /// A message the server knows by its own id (not one still being sent) can start a thread.
@@ -413,7 +404,7 @@ private struct MessageView: View {
         }
     }
 
-    /// "3 replies" under a message that threads started from.
+    /// "3 messages" under a message that threads started from.
     @ViewBuilder private var repliesLine: some View {
         if !threadLinks.isEmpty, threads.available == true {
             ForEach(threadLinks) { link in
@@ -423,7 +414,7 @@ private struct MessageView: View {
                         else { await threads.start(.message, id: message.id, title: titleHint) }
                     }
                 } label: {
-                    Label(link.repliesText, systemImage: "text.bubble")
+                    Label(link.messagesText, systemImage: "text.bubble")
                         .font(.caption.weight(.semibold)).foregroundStyle(Color.ink3)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
@@ -483,6 +474,19 @@ private struct MessageView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(message.text.isEmpty && queuedPosition != nil
                                         ? QueueText.line(position: queuedPosition ?? 1) : "June: \(message.text)")
+                if cutOff {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                        Text("This answer was cut off.")
+                        Button("Try again", action: onRetryCutOff)
+                            .fontWeight(.semibold)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("retryCutOff")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color(hex: 0x8A3F24))
+                    .accessibilityIdentifier("cutOffNote")
+                }
                 imageGrid(alignment: .leading)
                 MessageExtras(message: message)
                 ForEach(message.memory, id: \.self) { ref in
