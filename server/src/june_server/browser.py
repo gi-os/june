@@ -774,6 +774,12 @@ _SIGN_IN = """
   const form = el.form;
   if (location.href !== approved) return 'moved';
   if (!form) return 'unsafe';
+  // No method means GET, which would put the password in the address. Most such forms are sent by their page's script
+  // anyway, so, as in the card fill (_FORM_ACTION), it is made a POST form first: a script still sends it, and a plain
+  // submit can't put the password in the address. A form that says GET (or anything but POST) is still refused.
+  if (own(Element.prototype, 'getAttribute').value.call(form, 'method') === null) {
+    own(Element.prototype, 'setAttribute').value.call(form, 'method', 'post');
+  }
   const elements = () => [...own(HTMLFormElement.prototype, 'elements').get.call(form)];
   // Include controls outside the form that name it; form.elements omits image submitters.
   const submitters = () => [...document.querySelectorAll('button, input')].filter(b =>
