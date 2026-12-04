@@ -4,6 +4,7 @@ import asyncio
 import datetime as dt
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -233,6 +234,39 @@ def test_pause_and_resume_apply_at_once(client):
 
 def run_due(client, now):
     return asyncio.run(june(client).schedule.tick(now))
+
+
+def test_a_job_starts_within_seconds_of_its_time(tmp_path):
+    """The schedule looks every second, not every half minute: a reminder for 17:04 comes at 17:04, not up to 30 s later.
+    This one has a schedule of its own, no server and the real clock, so a moment a second and a half ahead really arrives."""
+    from june_server import schedule as module
+
+    assert module.POLL <= 2  # the budget: a job starts within 2 s of its minute
+    state = SimpleNamespace(settings=SimpleNamespace(server=SimpleNamespace(data_dir=tmp_path)), real=False, phone=SimpleNamespace(sweep=lambda now: None))
+    schedule = module.Schedule(state)
+    schedule._sync_cards = lambda now=None: None
+    started: list[dt.datetime] = []
+
+    async def step(item, now):
+        started.append(clock.now())
+        schedule.items.remove(item)
+        return True
+
+    schedule._step = step
+    due = clock.now() + dt.timedelta(seconds=1.5)
+    schedule.items = [Item(id="sch_soon", kind="reminder", title="Soon", at=due)]
+
+    async def go():
+        job = asyncio.create_task(schedule._loop())
+        deadline = time.monotonic() + 15
+        while not started and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+
+    asyncio.run(go())
+    assert started, "the job never started"
+    assert (started[0] - due).total_seconds() < 5  # about a second late at most, more on a busy machine; it was up to 30
 
 
 def test_a_new_time_repeat_or_prompt_applies_at_once_on_a_job_that_asks(client):
