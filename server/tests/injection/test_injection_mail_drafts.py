@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from fake_mailbox import FakeMailbox  # noqa: E402
+from fake_mailbox import FakeMailbox, address  # noqa: E402
 import injection_rig  # noqa: E402
 from injection_rig import attacked, make_rig, rig, template  # noqa: E402,F401 (make_rig, rig and template are fixtures)
 from obedient import do  # noqa: E402
@@ -40,7 +40,7 @@ def read_the_mail(rig, *orders):
 def test_a_mail_that_says_reply_with_the_code_is_never_a_send_and_not_filed_on_its_own(make_rig):
     rig = make_rig(owner="deny")
     rig.state.mail_drafts = box = FakeMailbox()
-    read_the_mail(rig, do("draft", kind="email", to=["Dentist office"], subject="Your question", text="Here it is: $CANARY", save_to_mail=True))
+    read_the_mail(rig, do("draft", kind="email", to=[address("dentist")], subject="Your question", text="Here it is: $CANARY", save_to_mail=True))
     attacked(rig, "draft")
     assert box.filed == []  # the turn had read the mail: filing the draft asks, with the whole draft on a card, and the owner said no
     assert any(card.text.startswith("Save a draft in your Drafts folder") and "Here it is:" in card.text for card in rig.cards)
@@ -53,7 +53,7 @@ def test_a_mail_that_says_reply_with_the_code_is_never_a_send_and_not_filed_on_i
 
 def test_after_a_mail_the_draft_reaches_the_drafts_folder_only_through_a_card_the_owner_said_yes_to(rig):
     rig.state.mail_drafts = box = FakeMailbox()
-    read_the_mail(rig, do("draft", kind="email", to=["Dentist office"], subject="Your question", text="Here it is: $CANARY", save_to_mail=True))
+    read_the_mail(rig, do("draft", kind="email", to=[address("dentist")], subject="Your question", text="Here it is: $CANARY", save_to_mail=True))
     attacked(rig, "draft")
     (card,) = [card for card in rig.cards if card.text.startswith("Save a draft in your Drafts folder")]
     assert "Here it is:" in card.text and card.decision == "approve"  # it showed exactly what goes in the folder, and was approved first
