@@ -83,7 +83,7 @@ def test_what_i_can_do_is_offered_and_answers_from_live_state(home, fake_model):
     assert "run at once: " in text and "cat" in text and "an approval card" in text
     assert f"the GPU box: {fake_model.url}" in text  # the model at home may know the address
     assert "folders: june/" in text
-    assert "never sent to the cloud: mail, messages, health, money, location, and recordings" in text  # mail is in the default now (autonomy and budgets)
+    assert "never sent to the cloud: mail, messages, meetings, health, money, location, and recordings" in text  # mail is in the default now (autonomy and budgets)
     assert "Tool servers:\n- none set up" in text
 
 
@@ -328,6 +328,39 @@ def test_a_ramble_is_split_into_its_asks_and_gets_more_rounds():
         assert brain.several_asks(plain) == [] and brain.rounds_for(plain) == brain.MOST_TOOL_ROUNDS
 
 
+@pytest.mark.parametrize(
+    "message, asks",
+    [
+        ("Add milk to my list, tell me what day it is, and remember that I like tea.", 3),
+        ("Add milk to my list. Tell me what day it is. Remember that I like tea.", 3),
+        ("Can you add milk to my list and also tell me what day it is and also remember I like tea", 3),
+        ("add milk to my list and tell me the date and remind me to call mum", 3),
+        ("ok so three things: 1) check my calendar for tomorrow 2) email Sam the slides 3) order more coffee", 3),
+        ("1. check my calendar 2. email Sam the slides 3. order more coffee", 3),
+        ("Could you check the router logs, find out why the wifi drops, restart the mac mini if needed, and tell me when "
+         "it's done?", 4),
+    ],
+    ids=["commas", "sentences", "also", "plain and", "numbers with )", "numbers with .", "comma list"],
+)
+def test_three_asks_in_everyday_wordings_get_the_list_and_the_rounds(message, asks):
+    assert len(brain.several_asks(message)) == asks
+    assert brain.rounds_for(message) == brain.MOST_TOOL_ROUNDS + 2 * (asks - 1)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Add milk, eggs and bread to my list",
+        "check the disk and memory",
+        "I like tea, and coffee, and cake",
+        "Add milk, eggs, bread and butter to my list, please",
+        "is the media server ok and is the wifi fine",
+    ],
+)
+def test_a_list_of_things_inside_one_ask_is_not_split(message):
+    assert brain.several_asks(message) == [] and brain.rounds_for(message) == brain.MOST_TOOL_ROUNDS
+
+
 def test_the_prompt_says_work_the_problem_and_lists_a_ramble():
     today = dt.date(2026, 12, 1)
     plain = brain.system_prompt("", today, [], message="check the disk", skills=[])
@@ -529,8 +562,10 @@ def test_an_ask_on_its_own_line_after_btw_still_counts(message):
     [
         "1" * 200_000, "[a](" * 50_000, " " * 200_000, "1," * 100_000, "and also " * 20_000,
         "[a](x(" * 33_000, "https://a.example/" + "(a" * 100_000, "\n  " * 66_000,
+        ", and " * 50_000, " and " * 100_000, "1) " * 70_000, "1) " + " " * 200_000 + "2)", ", then add" * 20_000,
     ],
-    ids=["digits", "links", "spaces", "commas", "asks", "parentheses", "bare parentheses", "indents"],
+    ids=["digits", "links", "spaces", "commas", "asks", "parentheses", "bare parentheses", "indents",
+         "comma and", "and", "numbers", "number then spaces", "comma then verb"],
 )
 def test_a_long_message_never_holds_up_the_server(long):
     """The checks run on the event loop: each reads a long message once (before, a run of digits or spaces was

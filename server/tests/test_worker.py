@@ -1204,7 +1204,7 @@ def test_on_a_cloud_brain_work_stops_at_the_daily_budget(tmp_path, lm, when, mon
 def test_what_you_keep_at_home_stays_out_of_cloud_calls(tmp_path, lm, when):
     state = build(tmp_path, lm.url)
     state.brain = Cloud()
-    assert state.privacy.settings.never_send == ["mail", "messages", "health", "money", "location"]
+    assert state.privacy.settings.never_send == ["mail", "messages", "meetings", "health", "money", "location"]
     state.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
     state.importer.take("location", [visit(1, "Harbor Cafe"), visit(2, "Harbor Cafe", day=2), visit(3, "Harbor Cafe", day=3)])
     state.importer.take("calendar", [event(1, "Dentist", 9, day=2)])

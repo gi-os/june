@@ -138,7 +138,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .inbox.drafts_folder import Copy, ImapDrafts
 from .inbox.imap import MailError
-from .life import HELD_DELETE, HELD_TRANSCRIBE, REMINDER_DONE, RESTART_SEEN, Life
+from .life import HELD_DELETE, HELD_TRANSCRIBE, MEETINGS_KEEP, MEETINGS_LET_CLAUDE, REMINDER_DONE, RESTART_SEEN, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
@@ -183,6 +183,28 @@ NOT_OFFERED = "Not offered: their profile holds nothing sexual or deeply persona
 _HAS_ADDRESS = re.compile(r"[^\s<>@,;]+@[^\s<>@,;]+")  # a recipient that is an email address, with or without a name before it
 MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
+LOG_NEWS = {  # what happened to the gate's log: (What June Did title, its words, and the line in the chat)
+    "audit_repaired": (
+        "Set aside half a line of the log", "The log ended in half a line, after a power cut or a full disk. It was kept apart, and the log goes on from the last whole line.",
+        "My log ended in half a line, after a power cut or a full disk. I kept the half line apart, and the log goes on from the last whole line.",
+    ),
+    "log_missing": (
+        "The log before this one is missing", "June's log of what she did was missing when she started, so she began a new one. What was in the old one is gone.",
+        "My log was missing when I started, so I began a new one. What was in the old one is gone.",
+    ),
+    "log_shorter": (
+        "The log is shorter than it was", "June's log has fewer lines than she last wrote, so the end of it is gone.",
+        "My log has fewer lines than I last wrote, so the end of it is gone.",
+    ),
+    "log_changed": (
+        "The last line of the log is not the one June wrote", "June's log ends in a different line from the one she last wrote, so it may have been changed.",
+        "My log ends in a different line from the one I last wrote, so it may have been changed.",
+    ),
+    "log_gap": (
+        "Some lines could not be written to the log", "June could not write some lines to her log before she stopped, so they are not in it. What June Did still has them.",
+        "I could not write some lines to my log before I stopped, so they are not in it. What June Did still has them.",
+    ),
+}
 DISK_CARD = "card_disk_full"  # a change couldn't be saved, or there is no room left to save one (saving.py)
 DISK_TITLES = {"waiting": "June couldn't save a change", "full": "The disk is full", "nearly": "The disk is nearly full"}
 DISK_WORDS = {  # what June says in the chat each time what is wrong with saving changes (the card holds the full sentence)
@@ -674,26 +696,27 @@ class State:
                 log.warning("Could not say that a restart ended %s (%s)", proposal_id, type(problem).__name__)
 
     def _tell_log(self) -> None:
-        """A half line cut off the end of the gate's log (a power cut, a full disk) is said to the owner once: an entry in What
-        June Did and a line in the chat. Both are keyed by the number of the log line that says so, so a second start adds nothing."""
-        repairs = getattr(self.gate.sentinel, "repairs", [])
-        while self._log_told < len(repairs):
-            seq, _bytes = repairs[self._log_told]
+        """What happened to the gate's log is said to the owner once: an entry in What June Did and a line in the chat, for a half
+        line cut off its end, a log that was missing or shorter than it was, a last line that is not the one June wrote, and
+        lines that could not be written before she stopped. Whoever wrote the line that says so (this server, or the terminal),
+        both are keyed by its number in the log, so a second start adds nothing."""
+        notes = getattr(self.gate.sentinel, "notes", [])
+        while self._log_told < len(notes):
+            seq, kind, _words = notes[self._log_told]
             self._log_told += 1
+            said = LOG_NEWS.get(kind)
+            if said is None:
+                continue
             try:
-                self.activity.record(
-                    "other", "Set aside half a line of the log",
-                    detail="The log ended in half a line, after a power cut or a full disk. It was kept apart, and the log goes on from the last whole line.",
-                    key=f"log-repaired:{seq}",
-                )
-                message_id = f"msg_say_log_repaired_{seq}"
+                repaired = kind == "audit_repaired"  # (the keys of the first kind stay what they were)
+                self.activity.record("other", said[0], detail=said[1], key=f"log-repaired:{seq}" if repaired else f"log-note:{kind}:{seq}")
+                message_id = f"msg_say_log_repaired_{seq}" if repaired else f"msg_say_log_{kind}_{seq}"
                 if message_id not in {m.id for m in self.messages}:
                     self.keep(Message(
-                        id=message_id, role="june", text="My log ended in half a line, after a power cut or a full disk. I kept the half line apart, and the log goes on from the last whole line.",
-                        created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model="",
+                        id=message_id, role="june", text=said[2], created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model="",
                     ))
             except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
-                log.warning("Could not say that half a line was cut off the log (%s)", type(problem).__name__)
+                log.warning("Could not say what happened to the log (%s)", type(problem).__name__)
 
     def _tell_tasks_cut_off(self) -> None:
         """A Desk task a restart cut off: a line in the chat, an entry in What June Did and a push, once (the activity key and
@@ -748,6 +771,8 @@ class State:
                 await asyncio.to_thread(self.saver.retry)  # one last try: space freed just before a restart still saves what waited
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(self.gate.sentinel.flush_waiting)  # and the lines of the gate's log that waited
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.gate.sentinel.leave)  # and if some are still owed, the count is left for the next start
         await self.notifier.stop()
         await self.brain_watch.stop()  # its late answers are chat turns: before the chat stops
         await self.chat.stop()
@@ -1096,6 +1121,14 @@ class State:
         if action_id == RESTART_SEEN and card.proposal_id:
             self.proposals.acknowledge(card.proposal_id)
             return card.model_copy(update={"actions": []})
+        if action_id in (MEETINGS_KEEP, MEETINGS_LET_CLAUDE):
+            # Keep at home changes nothing: they are already in never_send. The other is a request for the owner's key,
+            # the one a change on the phone makes: what the key signs names transcripts. It is asked before the card goes,
+            # so a request that can't be kept leaves the card on Today.
+            if action_id == MEETINGS_LET_CLAUDE:
+                self.privacy_service.ask_to_send("meetings")
+            self.privacy.meetings_card_answered()
+            return card.model_copy(update={"actions": []})
         raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
     # --- feedback ---
@@ -1246,8 +1279,9 @@ class State:
 
     def withheld_for(self, brain) -> frozenset[str]:
         """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
-        is in never_send, and recordings and what stays personal always. Decide from the brain that will send, and no brain on a
-        Claude server (a key that went away) counts as Claude: never as the model at home."""
+        is in never_send (meetings among them by default), and recordings (the audio) and what stays personal always. Decide
+        from the brain that will send, and no brain on a Claude server (a key that went away) counts as Claude: never as the
+        model at home."""
         if getattr(brain, "where", "cloud" if self.on_claude else "local") != "cloud":
             return frozenset()
         return frozenset([*self.privacy.settings.never_send, *ALWAYS_HOME, *self.privacy.kept_spaces()])
@@ -1320,8 +1354,10 @@ class State:
             return False
         if not self.on_claude and self.privacy.settings.cloud == "never":
             return True
-        # What is always kept home can't have got stricter: a job set up before one joined the list goes on (#457).
-        return was is not None and not (self.withheld_for(brain) - ALWAYS_HOME) <= set(was)
+        # What is always kept home can't have got stricter: a job set up before one joined the list goes on (#457). Nor has
+        # what an update put in never_send without you asking (meetings, issue 763): what was set up before goes on, and
+        # keeps it home as everything else does now.
+        return was is not None and not (self.withheld_for(brain) - ALWAYS_HOME - self.privacy.added_by_update) <= set(was)
 
     def model_down(self, brain, problem: Exception) -> str:
         """What the app is told when the model can't answer."""
