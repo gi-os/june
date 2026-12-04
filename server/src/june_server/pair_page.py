@@ -43,14 +43,19 @@ def private_address(name: str) -> bool:
     return address.is_loopback or any(address in network for network in TAILSCALE)
 
 
-def plain_http_only(public_url: str, host: str, container: bool = False) -> bool:
+def plain_http_only(public_url: str, host: str, container: bool = False, home_ready: bool = False) -> bool:
     """Whether a phone reaches June only over plain http, from a network that is not Tailscale.
 
     The server refuses a pairing and an approval that come that way: they must come over https, from this machine or
     over Tailscale (``came_privately`` in routes/proposals.py). A phone paired before can still read.
 
     The phone uses ``public_url`` when there is one, else the home network at ``host``. In a container the
-    config's host says nothing, because compose publishes the port."""
+    config's host says nothing, because compose publishes the port.
+
+    ``home_ready`` is home Wi-Fi with the server's own key in place (``home_tls.ready``): the phone pairs over https with
+    that key pinned, so this is not plain http. It is the one place `june setup`, `june pair` and `june doctor` ask."""
+    if home_ready and not public_url and not container:
+        return False
     if public_url:
         address = urlsplit(public_url)
         name = address.hostname or ""
@@ -69,8 +74,13 @@ def base_address(public_url: str) -> str:
     return base
 
 
-def pairing_link(code: str, public_url: str = "", host: str = "", port: int = 8787) -> str | None:
-    """The link to print for ``code``, or None when there is no address a phone could use."""
+def pairing_link(code: str, public_url: str = "", host: str = "", port: int = 8787, home=None) -> str | None:
+    """The link to print for ``code``, or None when there is no address a phone could use. ``home`` is the server's own
+    key (``home_tls.HomeKey``) when it serves https on home Wi-Fi: the link is then the app link, with the neutral name
+    and ``pin``, and never the web link (that listener serves no browser)."""
+    if home is not None and not public_url:
+        server = quote(home.base(port), safe="")
+        return f"june://pair?server={server}&code={quote(code, safe='')}&pin={home.pin}"
     if public_url:
         return f"{base_address(public_url)}/pair#code={quote(code, safe='')}"
     if host in LOOPBACK or host in WILDCARD:

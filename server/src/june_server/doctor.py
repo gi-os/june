@@ -11,13 +11,14 @@ import argparse
 import dataclasses
 import io
 import json
+import os
 import platform
 import urllib.error
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import CONTRACT_VERSION, __version__, hardening, rooms, sandbox, zones
+from . import CONTRACT_VERSION, __version__, hardening, home_tls, rooms, sandbox, zones
 from .autonomy import Autonomy
 from .budgets import KEYS, Budgets
 from .brain_watch import SWITCH_FIX, first_words, switch_note
@@ -91,6 +92,39 @@ class Doctor:
         except OSError as problem:
             return fail("Data folder", f"{folder} cannot be written: {problem.strerror or problem}", "june setup")
         return ok("Data folder", f"{folder} can be written")
+
+    def home_wifi(self) -> list[Line]:
+        """The server's own key on home Wi-Fi (issue 475): its files' modes and owner, the name on the network, and
+        whether it is in use while an https address is set, where it isn't needed."""
+        from . import home_tls
+        from .home_listener import announcer
+
+        raw = self.view.raw.get("server", {}).get("home_wifi") is True
+        if not raw:
+            return []
+        if self.t.container:
+            return [warn("Home Wi-Fi", "Off in a container: behind published ports June can't tell who is calling", "run june setup and pick Tailscale")]
+        if self.view.public_url:
+            return [warn("Home Wi-Fi", "home_wifi is on, but public_url is set, so the server's own key isn't used",
+                         "remove home_wifi, or public_url, with june setup")]
+        where = home_tls.folder(self.view.data_dir)
+        home = home_tls.current(self.view.data_dir)
+        if home is None:
+            return [warn("Home Wi-Fi", "No key yet. June makes it when it starts", "june start")]
+        lines = []
+        if home.key_file.exists() and home_tls._load_key(home.key_file) is None:
+            return [fail("Home Wi-Fi", "The key file is there but can't be used, so home Wi-Fi is off. June leaves it alone",
+                         "fix its owner or mode, or make a new key with june tls rotate (every phone pairs again)")]
+        bad = [p.name for p in (where, home.key_file, home.cert_file) if p.exists() and (p.stat().st_mode & 0o077)]
+        if bad or (home.key_file.exists() and home.key_file.stat().st_uid != os.getuid()):
+            lines.append(fail("Home Wi-Fi", "The key's files can be read by others, or belong to another account",
+                              f"chmod 700 {where} and chmod 600 its files"))
+        else:
+            lines.append(ok("Home Wi-Fi", f"https as {home.host}, key {home_tls.fingerprint(home.pin)}"))
+        if announcer(home.name, ["0.0.0.0"], self.view.port) is None:
+            lines.append(warn("Home Wi-Fi", "No dns-sd or avahi-publish, so phones can't find June by its name",
+                              "install Avahi (avahi-utils) on Linux"))
+        return lines
 
     def disk(self) -> Line:
         """Whether the disk has room to save what you change. June keeps a reserve there for the changes that make her safer
@@ -215,7 +249,8 @@ class Doctor:
         """A phone that reaches June only over plain http can't pair or approve: the server takes both over https,
         from this machine or over Tailscale (routes/pairing.py, routes/proposals.py). Said when that is the case."""
         view = self.view
-        if plain_http_only(view.public_url, view.host, self.t.container):
+        home = home_tls.ready(view.data_dir, view.home_wifi, self.t.container)
+        if plain_http_only(view.public_url, view.host, self.t.container, home_ready=home):
             return [warn("Phone", PLAIN_HTTP_NOTE, "run june setup and pick Tailscale")]
         return []
 
@@ -408,6 +443,7 @@ class Doctor:
             self.service(),
             self.public_address(),
             *self.phone(),
+            *self.home_wifi(),
             *self.tunnel(),
             self.browser(),
             self.bitwarden(),

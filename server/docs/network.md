@@ -48,6 +48,7 @@ What the server answered, from a throwaway script that calls `came_privately` wi
 | Tailnet IPv6 address, plain http | Yes |
 | From a proxy on this machine, which says https and names a WireGuard peer | Yes (https) |
 | From a proxy on this machine, which says http and names a public address | No |
+| June's own home Wi-Fi listener (`june setup`, Home network only), from a device on this network | Yes (decided by the listener, never a header) |
 | From a proxy on this machine, which sends no forwarded headers | **Yes, whoever is asking** |
 
 The app has a rule of its own: it refuses plain http except to Tailscale names and addresses, private IPv4 addresses, `.local` names and names with no dot ([`HTTPJuneAPI.swift`](../../ios/June/API/HTTPJuneAPI.swift)). So over Headscale, a MagicDNS name such as `june.<your-base-domain>` is turned down on plain http. Type the machine's tailnet address, or use https.
@@ -271,7 +272,15 @@ In the WireGuard app, the tunnel's settings:
 
 Do the https front above, with `<server-tunnel-address>` as the certificate's address. Then pair with the link that carries the `pin`. The phone's request now arrives with `X-Forwarded-Proto: https`, which June counts as private.
 
-At home, on the same Wi-Fi, you can keep using the home address. Over the home network, use https with the pin as well; without it, approvals stop working, because plain http on your home network does not count.
+At home, on the same Wi-Fi, you can keep using the home address. Over the home network, use https with the pin as well; without it, approvals stop working, because plain http on your home network does not count. Or let June do it: below.
+
+## Home Wi-Fi with June's own key
+
+`june setup`'s "Home network only" turns on `[server] home_wifi`. June then makes a key of its own and serves only https on your Wi-Fi addresses, under a name of its own (`june-` and four characters, under `.local`), and plain http on `127.0.0.1` only. The phone pins the key from the pairing QR (`june pair`), so it can pair and approve over your Wi-Fi with nothing to install. Browsers, `/mcp` and the other outside-app addresses aren't served there: use Tailscale for those. `june tls show` prints the key's fingerprint; `june tls rotate` makes a new key, and every phone pairs again.
+
+- It is never on in a container. Behind published ports June can't tell who is calling, so a container uses Tailscale or https.
+- An older server that listened on `0.0.0.0` keeps serving plain http until you run `june setup` and pick Home network only.
+- Never forward a port on your router to June's home Wi-Fi address.
 
 ### What you lose compared with Tailscale
 

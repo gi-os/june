@@ -21,7 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import segno
 
-from . import catalog, tomlwrite
+from . import catalog, home_tls, tomlwrite
 from .checks import Tools, claude_key_works, healthy
 from .devices import clean_name, close_window, data_folder, open_window
 from .home import (
@@ -158,6 +158,13 @@ def devices_in(folder: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
+
+
+# The home network choice when June serves home Wi-Fi with its own key (not in a container: see reach_home).
+HOME_WIFI_CHOICE = (
+    "Home network only. Nothing to install. On your Wi-Fi June uses https with its own key, which your phone checks.\n"
+    "     Your phone pairs and approves there. No browser on your Wi-Fi: use Tailscale for one."
+)
 
 
 class Wizard:
@@ -499,10 +506,13 @@ class Wizard:
     def step_reach(self) -> None:
         self.title(4, "How the phone reaches June")
         self.say("The phone talks to June over the network. How should it get here?")
-        options = [
+        home_line = HOME_WIFI_CHOICE if not self.t.container else (
             "Home network only. Nothing to install. Your phone can't pair or approve, and only this machine can use June.\n"
             "     On plain http anyone on the same Wi-Fi can read what the phone and June say to each other, the phone's token included. "
-            "Use it only on a Wi-Fi you trust.",
+            "Use it only on a Wi-Fi you trust."
+        )
+        options = [
+            home_line,
             "Tailscale. Works anywhere, and your phone can pair and approve. Private and encrypted. Free for personal use.",
             "Tailscale or home Wi-Fi for the phone, and a Cloudflare tunnel for the Claude app. Needs a domain.",
         ]
@@ -525,10 +535,17 @@ class Wizard:
         return (urlsplit(address).hostname or "").endswith(".ts.net")
 
     def reach_home(self) -> None:
-        self.say(PLAIN_HTTP_NOTE)
-        self.say("To use a phone, run june setup again and pick Tailscale.")
         host = self.view.host
-        self.save({"server": {"host": host if host not in LOOPBACK | WILDCARD else "0.0.0.0", "public_url": DELETE}})
+        address = host if host not in LOOPBACK | WILDCARD else "0.0.0.0"
+        if self.t.container:
+            # Behind published ports the server can't tell who is calling, so it never serves home Wi-Fi in a container.
+            self.save({"server": {"host": address, "public_url": DELETE, "home_wifi": DELETE}})
+            self.say(PLAIN_HTTP_NOTE)
+            self.say("To use a phone, run june setup again and pick Tailscale.")
+            return
+        self.save({"server": {"host": address, "public_url": DELETE, "home_wifi": True}})
+        self.say("On your Wi-Fi June uses https with its own key, which the phone checks every time. Browsers aren't")
+        self.say("served there: use the app at home, or Tailscale for a browser.")
 
     def tailscale_program(self) -> str | None:
         found = self.t.which("tailscale")
@@ -574,7 +591,7 @@ class Wizard:
                 if ran.returncode != 0:
                     self.say("Could not turn that on. Tailscale may need HTTPS turned on for your tailnet.")
                     self.say(f"Run this yourself, then run june setup again: tailscale serve --bg {port}")
-        self.save({"server": {"host": "127.0.0.1", "public_url": address}})
+        self.save({"server": {"host": "127.0.0.1", "public_url": address, "home_wifi": DELETE}})
 
     def reach_cloudflare(self) -> None:
         # An older setup sent the phone through this tunnel too, at public_url: it becomes the Claude app's address.
@@ -733,7 +750,8 @@ class Wizard:
             self.say("Start it with june start (or june serve), then run june pair.")
             return False
         host: str | None = view.host
-        if plain_http_only(view.public_url, host, self.t.container):
+        home_ready = home_tls.ready(folder, view.home_wifi, self.t.container)
+        if plain_http_only(view.public_url, host, self.t.container, home_ready=home_ready):
             # The server refuses a pairing that comes over plain http (routes/pairing.py), so no link would work.
             self.say(PLAIN_HTTP_NOTE)
             self.say("To pair a phone, run june setup and pick Tailscale. Here is the code for a client on this machine:")
@@ -751,8 +769,9 @@ class Wizard:
             for _ in range(WAIT_SECONDS):
                 code = self.read_code() or code
                 if code != shown:
-                    link = pairing_link(code, view.public_url, host, view.port) if host is not None else None
-                    self.show_link(link, first=shown is None, code=code)
+                    home = home_tls.current(folder) if home_ready else None
+                    link = pairing_link(code, view.public_url, host, view.port, home=home) if host is not None or home is not None else None
+                    self.show_link(link, first=shown is None, code=code, typed=home_tls.typed_string(code, home.spki) if home else "")
                     shown = code
                 paired = {token: info for token, info in devices_in(folder).items() if token not in known}
                 if paired:
@@ -769,7 +788,7 @@ class Wizard:
         self.say("No phone paired yet. Pairing is closed. Run june pair to open it again.")
         return False
 
-    def show_link(self, link: str | None, first: bool, code: str = "") -> None:
+    def show_link(self, link: str | None, first: bool, code: str = "", typed: str = "") -> None:
         if link is None:
             self.say("Pairing is open for 10 minutes." if first else "The pairing code changed. Use this one:")
         else:
@@ -781,6 +800,8 @@ class Wizard:
             self.say(f"  {link}")
         if code:
             self.say(f"  Code: {code}")
+        if typed:
+            self.say(f"  Typing the code instead? The phone shows this first, and it must match: {typed}")
         self.say()
         if first:
             self.say("Waiting for the phone... (Ctrl+C to stop waiting)")
