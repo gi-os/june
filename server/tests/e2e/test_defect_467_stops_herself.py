@@ -3,7 +3,7 @@
 The gate stops June for a reason of her own: it can't read its rules, or it can't write its log. Both stop her, as they
 should. But a Desk task that hits it ends with "June is paused, so this stopped" (nobody paused her) or with no word at all,
 and nothing on Today or in the status says anything. When June stops for a reason of her own the owner should see it plainly,
-on the task's step and as a card or a status line, until it is fixed.
+on the task's step and as a card or a status line, until it is fixed. Fixed in #600; these tests failed on the code before it.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import re
 
 import pytest
 
-from .harness.flows import known_defect
 from .harness.model import call
 
 
@@ -33,7 +32,6 @@ def owner_sees(phone, words: str) -> bool:
     return re.search(rf"\b{words}\b", shown.lower()) is not None
 
 
-@known_defect(467, "a damaged policy file stops June and nothing says that it did, or why")
 def test_a_damaged_policy_file_is_said_on_the_task_and_shown_to_the_owner(make_server, model):
     server = make_server()
     phone = server.pair("iPhone")
@@ -44,7 +42,6 @@ def test_a_damaged_policy_file_is_said_on_the_task_and_shown_to_the_owner(make_s
     assert owner_sees(phone, "policy"), "nothing on Today or in the status says that June stopped, or why"
 
 
-@known_defect(467, "a log June can't write stops her and nothing says that it did, or why")
 @pytest.mark.skipif(os.geteuid() == 0, reason="a file mode does not stop root from writing")
 def test_a_log_that_cannot_be_written_is_said_on_the_task_and_shown_to_the_owner(make_server, model):
     server = make_server()
