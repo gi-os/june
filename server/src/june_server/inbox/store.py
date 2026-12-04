@@ -379,6 +379,18 @@ class InboxStore:
         key = next((k for k in keys if short_id(k) == name), None)
         return self.thread(key) if key else None
 
+    def correspondents(self, key: str) -> list[tuple[str, str]]:
+        """The people on the other side of a thread, as (name, address), each once, the newest first: the senders of the
+        messages in it that are not yours. A name with no address (a sender whose address was not kept) is left out."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT sender, addr FROM messages WHERE thread = ? AND me = 0 AND addr != '' ORDER BY at DESC, id DESC", (key,)
+            ).fetchall()
+        found: dict[tuple[str, str], None] = {}
+        for name, addr in rows:
+            found.setdefault((name, addr.casefold()), None)
+        return [(name, addr) for name, addr in found]
+
     def messages_of(self, key: str) -> list[dict]:
         """Every message of a thread that is still kept, oldest first, with where it came from (for reading it again)."""
         with self._lock:

@@ -1049,13 +1049,56 @@ class Sentinel:
         self.record(kind, target, "ok", ref=decision.id, approval=approval, spent=cost if KINDS.get(decision.kind, UNKNOWN).spends else None)
         return Guarded(decision, ran=True, value=value, approval=approval)
 
-    def admin(self, kind: str, target: str = "", detail: str = "", by: str = "owner") -> None:
-        """An ``admin`` line in the log: a grant made or ended, say. Never raises."""
+    def admin(self, kind: str, target: str = "", detail: str = "", by: str = "owner", device: str = "") -> None:
+        """An ``admin`` line in the log: a grant made or ended, a device added or removed, say. ``device`` is the id of
+        the device that did it, when one did (``by`` is only the name it was given). Never raises."""
         entry: dict[str, Any] = {"ev": "admin", "kind": clean_text(kind, 40), "by": clean_text(by, 60)}
+        if device:
+            entry["device"] = clean_text(device, 60)
         if target:
             entry["target"] = clean_target(target)
         if detail:
             entry["detail"] = clean_text(detail, MOST_DETAIL)
+        with self._lock:
+            try:
+                self._append(entry)
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
+
+    def approval(
+        self, kind: str, target: str, result: str, *, proposal: str, device: str = "", by: str = "", signed_with: str = "",
+    ) -> None:
+        """An ``approval`` line: you said yes or no to a proposal (``result`` is ``approved`` or ``denied``), on which
+        device (its id, and the name you gave it) and with which key (``tap``, ``auth`` or ``none``). Written when the
+        answer is taken, before what was approved starts. Never raises: the action that follows writes its own line first,
+        and does not run when the log can't be written."""
+        entry: dict[str, Any] = {"ev": "approval", "kind": kind_name(kind), "target": clean_target(target), "result": clean_text(result, 20)}
+        entry["approval"] = clean_text(proposal, 60)
+        if device:
+            entry["device"] = clean_text(device, 60)
+        if by:
+            entry["by"] = clean_text(by, 60)
+        if signed_with:
+            entry["signed_with"] = clean_text(signed_with, 20)
+        with self._lock:
+            try:
+                self._append(entry)
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
+
+    def refused(self, kind: str, target: str, reason: str, *, rule: str, detail: str = "", source: str = "", trigger: str = "you") -> None:
+        """A ``check`` line for something turned away before the policy was asked (a request out of a room to a private
+        address): verdict ``deny``, with the ``rule`` and the ``reason``. It counts against no limit. Never raises."""
+        entry: dict[str, Any] = {
+            "ev": "check", "kind": kind_name(kind), "target": clean_target(target), "verdict": "deny", "rule": clean_text(rule, 20),
+            "reason": clean_text(reason, 200),
+        }
+        if detail:
+            entry["detail"] = clean_text(detail, MOST_DETAIL)
+        if source:
+            entry["source"] = clean_text(source, 60)
+        if trigger and trigger != "you":
+            entry["trigger"] = clean_text(trigger, 20)
         with self._lock:
             try:
                 self._append(entry)

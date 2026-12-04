@@ -66,7 +66,10 @@ def devices_command(argv: list[str], tools: Tools) -> int:
         if not args.device:
             say("Say which one: june devices revoke <id>. The ids are in june devices.")
             return 2
-        removed = devices.revoke_id(args.device)
+        from .sentinel import Sentinel  # late: only a removal writes to the log
+
+        devices.note = Sentinel(folder, repair=False).admin  # the gate's log, as the server writes it
+        removed = devices.revoke_id(args.device, by="terminal")
         if removed is None:
             say(f"There is no paired device {args.device}. See june devices.")
             return 1
