@@ -20,7 +20,7 @@ from helpers import fails
 from phone import Phone
 from june_server import brain, clock, gate
 from june_server.app import create_app
-from june_server.autonomy import BY_ID, GROUPS, Autonomy, AutonomyPatch, GroupChoice, group_of
+from june_server.autonomy import BY_ID, GROUPS, Autonomy, AutonomyPatch, AutonomyService, GroupChoice, group_of
 from june_server.config import ActionSettings
 from june_server.sentinel import KINDS, ORDER, Sentinel
 from test_browser import browsing, call as tool_call, tool  # noqa: F401 (fixture)
@@ -102,7 +102,7 @@ def test_the_groups_are_the_contracts_table():
 # Kinds that act and belong to no group, each on purpose. A new kind that acts must be put in a group or named here, so
 # a new way for June to act is never silently outside Autonomy.
 UNGROUPED = {
-    "command.workspace": "a safe line that changes her own workspace (local git); the file's, with command.safe",
+    "command.workspace": "a safe line that changes her own workspace (local git); the file's, with command.safe, and stopped by Never for Run commands",
     "job.cancel": "taking back something she scheduled",
     "draft.write": "a draft only the owner can send, kept on her own Today screen",
     "model.background": "a model call June starts herself; limited and paused, never asked about",
@@ -575,6 +575,24 @@ def test_forms_set_to_just_do_it_type_without_a_card_until_the_turn_has_read_a_p
     assert proposal is not None and fake.typed == [("e4", "hello", False)]  # Ask me: a card, as before
 
 
+def test_the_server_makes_its_one_autonomy_service_when_it_starts_and_no_request_makes_one(server, phone, monkeypatch):
+    """Two first requests at the same moment must not each make a service: each would hold a waiting request of its own, and a
+    later stricter choice would end only one of them."""
+    made: list[object] = []
+    real = AutonomyService.__init__
+
+    def counting(self, *args, **more):
+        made.append(self)
+        real(self, *args, **more)
+
+    monkeypatch.setattr(AutonomyService, "__init__", counting)
+    assert phone.get(URL).status_code == 200
+    done(patch(phone, {"groups": [{"id": "files", "choice": "ask"}]}))
+    assert patch(phone, {"groups": [{"id": "files", "choice": "allow"}]}).json()["proposal"]["title"]
+    assert made == []
+    assert isinstance(server.app.state.autonomy_service, AutonomyService)
+
+
 def test_an_approval_that_is_applying_cannot_overwrite_a_choice_made_since(server, phone):
     patch(phone, {"groups": [{"id": "forms", "choice": "deny"}]})
     proposal = patch(phone, {"groups": [{"id": "forms", "choice": "ask"}]}).json()["proposal"]
@@ -664,3 +682,30 @@ def test_never_for_new_connectors_skills_and_apps_refuses_an_app_install_and_ask
     door.autonomy.set({"trust": "deny"})
     stopped = door.check_now("app.install", "notes")
     assert (stopped.verdict, stopped.rule) == ("deny", "setting")
+
+
+def test_never_for_run_commands_stops_the_read_only_ones_too(tmp_path):
+    door = Sentinel(tmp_path)
+    door.autonomy = Autonomy(tmp_path / "autonomy.json")
+    assert door.check_now("command.safe", "ls").verdict == "allow"  # the default: a read-only line runs
+    door.autonomy.set({"commands": "deny"})
+    for kind in ("command.safe", "command.workspace", "command.run"):
+        stopped = door.check_now(kind, "ls")
+        assert (stopped.verdict, stopped.rule) == ("deny", "setting"), kind
+    door.autonomy.set({"commands": "ask"})
+    assert door.check_now("command.safe", "ls").verdict == "allow"  # Ask me asks for what writes, as before
+    assert door.check_now("command.run", "touch a").verdict == "ask"
+
+
+def test_never_for_run_commands_stops_a_local_git_line_and_each_caller_of_a_command(tmp_path):
+    """The reviewer's two extra cases for Never: a read-only local git line and one that changes the workspace, asked by
+    the owner's own chat, by a job on its schedule, by an app, and after outside text."""
+    door = Sentinel(tmp_path)
+    door.autonomy = Autonomy(tmp_path / "autonomy.json")
+    door.autonomy.set({"commands": "deny"})
+    for kind, line in (("command.safe", "git status"), ("command.workspace", "git commit -m tidy")):
+        for caller in ({}, {"trigger": "schedule", "source": "job_a"}, {"trigger": "app", "source": "app_a"}, {"tainted": True}):
+            stopped = door.check_now(kind, line, **caller)
+            assert (stopped.verdict, stopped.rule) == ("deny", "setting"), (kind, caller)
+    door.autonomy.set({"commands": "ask"})
+    assert door.check_now("command.safe", "git status").verdict == "allow"  # not Never: a read of the workspace runs, as before

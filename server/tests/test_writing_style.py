@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import PAIR_CODE
-from helpers import until
+from helpers import set_privacy, until
 from june_server import clock
 from june_server.app import create_app
 from june_server.config import BrainSettings, GpuSettings
@@ -349,7 +349,7 @@ def test_private_style_learning_matching_review_and_forget(settings, tmp_path, m
         raise AssertionError("style opened a network connection instead of using the stub local GPU")
 
     monkeypatch.setattr("socket.create_connection", unexpected_connection)
-    assert client.patch("/v1/settings/privacy", json={"cloud": "allowed"}).status_code == 200
+    set_privacy(client, {"cloud": "allowed"})
     assert client.get("/v1/setup/style-check").status_code == 204
     assert client.post("/v1/sources/mail/connect", json={}).json()["next"] == "open_url"
     assert client.post("/v1/sources/docs/connect", json={}).json() == {"next": "done"}

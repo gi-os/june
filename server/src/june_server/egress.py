@@ -264,6 +264,7 @@ class EgressProxy:
         ask_seconds: float = 120,
         stand_ins: StandIns | None = None,
         keep_open: Callable[[], bool] | None = None,
+        refused: Callable[[str, int, str, str | None, str | None, str], None] | None = None,
     ) -> None:
         self._policy = policy
         self._ask = ask
@@ -274,6 +275,9 @@ class EgressProxy:
         self._stand_ins = stand_ins
         # Asked while a connection carries bytes: False closes it (June was paused after it opened).
         self._keep_open = keep_open
+        # Told of a request turned away before the policy was asked (a private address, a host held for a stand-in):
+        # ``refused(host, port, method, path, who, reason)``. The gate's log keeps it, like every other request.
+        self._refused = refused
         self._server: asyncio.Server | None = None
         self._connections: set[asyncio.Task] = set()
         self._doors: dict[str, str] = {}  # password -> who
@@ -379,15 +383,26 @@ class EgressProxy:
             log.exception("egress ask failed for %s:%d", host, port)
             return Verdict.DENY, ""
 
+    def _turned_away(self, host: str, port: int, method: str, path: str | None, who: str | None, reason: str) -> None:
+        """Say so to ``refused``, if there is one. A line that can't be written never changes the answer."""
+        if self._refused is None:
+            return
+        try:
+            self._refused(host, port, method, path, who, reason)
+        except Exception:
+            log.exception("egress refusal of %s:%d could not be recorded", host, port)
+
     async def _open(self, host: str, port: int, method: str, path: str | None, who: str | None = None):
         """Vet, decide, log and connect. Returns the upstream streams, or raises ``_Refused``."""
         host = host.lower().rstrip(".")
         shown = f"{method} {_authority(host, port, 0)} {path or ''}".rstrip()
         if private_name(host):
             log.info("egress refused %s: not a public address", shown)
+            self._turned_away(host, port, method, path, who, "Not a public address")
             raise _Refused(403, "Not a public address")
         if self._stand_ins is not None and host in self._stand_ins.hosts():
             log.info("egress refused %s: a stand-in host", shown)
+            self._turned_away(host, port, method, path, who, "Tokens for this site can't be swapped in yet")
             raise _Refused(403, "Blocked by June: tokens for this site can't be swapped in yet")
         verdict, reason = await self._decide(host, port, method, path, who)
         if verdict is not Verdict.ALLOW:

@@ -59,9 +59,16 @@ def parse_stamp(text: str) -> dt.datetime:
     return dt.datetime.fromisoformat(text)
 
 
+def is_outlook(key: str) -> bool:
+    """A thread of the work account (``con_outlook``), kept in a store of its own."""
+    return key.startswith("mail:con_outlook:")
+
+
 def short_id(key: str) -> str:
-    """A short name for a thread, for a model to quote back (the thread's own key can be a long message id)."""
-    return ("mail_" if key.startswith("mail:") else "chat_") + hashlib.sha256(key.encode()).hexdigest()[:10]
+    """A short name for a thread, for a model to quote back (the thread's own key can be a long message id). The work
+    account's threads start ``work_``, so a tool can tell them apart before it opens one."""
+    head = "work_" if is_outlook(key) else "mail_" if key.startswith("mail:") else "chat_"
+    return head + hashlib.sha256(key.encode()).hexdigest()[:10]
 
 
 def _like(word: str) -> str:
@@ -202,6 +209,27 @@ class InboxStore:
                 "SELECT id, at, idate FROM messages WHERE source = ? AND account = ? AND folder = ?", (source, account, folder)
             ).fetchall()
         return {i: (at, idate) for i, at, idate in rows}
+
+    # Mail that could not be read (no one sender in its From header): the id of each, with its day, kept in the cursors table
+    # under ``mail:unread:<id>`` (so forgetting the mail forgets these too). They are not fetched again, and they are counted.
+
+    def note_unreadable(self, days: dict[str, str]) -> None:
+        with self._lock, self._db:
+            self._db.executemany("INSERT OR REPLACE INTO cursors VALUES (?, ?)", [(f"mail:unread:{i}", day) for i, day in days.items()])
+
+    def unreadable(self, account: str, folder: str) -> dict[str, str]:
+        """id -> day of the mail of one folder that could not be read."""
+        with self._lock:
+            rows = self._db.execute("SELECT key, value FROM cursors WHERE key LIKE ?", (f"mail:unread:mail:{account}:{folder}:%",)).fetchall()
+        return {key.removeprefix("mail:unread:"): day for key, day in rows}
+
+    def drop_unreadable(self, ids: list[str]) -> None:
+        with self._lock, self._db:
+            self._db.executemany("DELETE FROM cursors WHERE key = ?", [(f"mail:unread:{i}",) for i in ids])
+
+    def unreadable_count(self) -> int:
+        with self._lock:
+            return self._db.execute("SELECT COUNT(*) FROM cursors WHERE key LIKE 'mail:unread:%'").fetchone()[0]
 
     def add(self, entries: list[Entry]) -> set[str]:
         """Keep messages (ones already kept are left alone). Returns the threads that changed."""
@@ -379,6 +407,18 @@ class InboxStore:
         key = next((k for k in keys if short_id(k) == name), None)
         return self.thread(key) if key else None
 
+    def correspondents(self, key: str) -> list[tuple[str, str]]:
+        """The people on the other side of a thread, as (name, address), each once, the newest first: the senders of the
+        messages in it that are not yours. A name with no address (a sender whose address was not kept) is left out."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT sender, addr FROM messages WHERE thread = ? AND me = 0 AND addr != '' ORDER BY at DESC, id DESC", (key,)
+            ).fetchall()
+        found: dict[tuple[str, str], None] = {}
+        for name, addr in rows:
+            found.setdefault((name, addr.casefold()), None)
+        return [(name, addr) for name, addr in found]
+
     def messages_of(self, key: str) -> list[dict]:
         """Every message of a thread that is still kept, oldest first, with where it came from (for reading it again)."""
         with self._lock:
@@ -430,6 +470,14 @@ class InboxStore:
     def last_body(self, key: str) -> str:
         with self._lock:
             row = self._db.execute("SELECT body FROM messages WHERE thread = ? ORDER BY at DESC, id DESC LIMIT 1", (key,)).fetchone()
+        return row[0] if row else ""
+
+    def last_sender_address(self, key: str) -> str:
+        """The address the newest message of a thread that is not yours came from, or "" when there is none."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT addr FROM messages WHERE thread = ? AND me = 0 AND addr != '' ORDER BY at DESC, id DESC LIMIT 1", (key,)
+            ).fetchone()
         return row[0] if row else ""
 
     def mark_learned(self, key: str, version: str, verdict: dict) -> None:
