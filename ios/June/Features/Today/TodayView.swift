@@ -82,7 +82,7 @@ struct TodayView: View {
 
     private var greeting: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(live.greeting.isEmpty ? (store.today?.greeting ?? "Good morning.") : live.greeting)
+            Text(live.greeting.isEmpty ? (store.today?.greeting ?? Greeting.text()) : live.greeting)
                 .serif(46, relativeTo: .largeTitle)
                 .foregroundStyle(Color.cream)
                 .shadow(color: Color(hex: 0x0A0E16, opacity: 0.35), radius: 6, y: 1)
@@ -322,7 +322,7 @@ struct TodayCardView: View {
     }
 }
 
-/// What a stream card rests on, or that June couldn't check it, and whether you kept it (contract 0.11, The stream).
+/// What a stream card rests on, or that it was not checked against its sources, and whether you kept it (contract 0.11, The stream).
 struct StreamNote: View {
     let stream: StreamInfo
     let sources: [SourceRef]
@@ -339,12 +339,13 @@ struct StreamNote: View {
         .accessibilityIdentifier("streamNote")
     }
 
-    /// "Could not check this", or "Based on Mail and Calendar". A kept card says so, and a note from an app names the app.
+    /// "Not checked", or "Based on Mail and Calendar". A kept card says so, and a note from an app names the app. "Could not" is how
+    /// a failure is said in this app, and a card that was not checked is not one.
     static func text(_ stream: StreamInfo, sources: [SourceRef]) -> String {
         var parts: [String] = []
         if let app = stream.app { parts.append("From \(app.title)") }
         if !stream.isChecked {
-            parts.append("Could not check this")
+            parts.append("Not checked")
         } else if !sources.isEmpty {
             let names = sources.prefix(3).map(\.title)
             let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
