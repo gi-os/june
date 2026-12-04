@@ -380,3 +380,60 @@ def test_a_call_in_flight_ends_when_its_device_is_removed(client, remove, monkey
     assert took < CALL_ENDS_WITHIN
     assert after == []  # nothing was sent once the device was gone
     until(lambda: cancelled)  # and the answer was cancelled, not left to run
+
+
+# --- every stream sends through the one helper, and a removed device is sent nothing ---
+
+SSE_ROUTES = ["/v1/today/stream", "/v1/tasks/{task_id}/events", "/v1/chat/messages", "/v1/chat/messages/{message_id}/reply"]
+
+
+def test_every_streaming_route_sends_through_the_helper():
+    """A stream sends content only through ``streams.guarded`` (event streams) or ``streams.send_text`` (sockets), and each
+    socket also holds ``watch``. A route that sends in any other way fails here."""
+    import inspect
+
+    from june_server.routes import browser, call, chat, desk, today
+
+    source = lambda module: inspect.getsource(module)  # noqa: E731
+    for module in (today, desk, chat):
+        assert "guarded(" in source(module), module.__name__
+        assert "StreamingResponse(" not in source(module)  # the response is built by sse.response, around guarded()
+    for module in (call, browser):
+        text = source(module)
+        assert "send_text(" in text and "watch(" in text, module.__name__
+        assert ".send_text(" not in text.replace("await send_text(", "")  # no send of its own beside the helper
+
+
+@pytest.mark.parametrize("remove", REMOVALS)
+@pytest.mark.parametrize("path", SSE_ROUTES)
+def test_a_removed_device_is_sent_no_new_item(client, path, remove, monkeypatch):
+    """Items keep coming; the device is removed; at most the one item already on its way arrives, then the stream ends."""
+    import json as jsonlib
+    import time
+
+    sent = []
+
+    async def ticking(self, *args, **kwargs):
+        while True:
+            await asyncio.sleep(0.02)
+            sent.append(1)
+            yield ("delta" if path.startswith("/v1/chat") else "step", {"text": f"n{len(sent)}", "summary": f"n{len(sent)}"})
+
+    class Live:
+        events: list = []
+        follow = ticking
+
+    monkeypatch.setattr("june_server.threads.Reply.follow", ticking)
+    monkeypatch.setattr("june_server.threads.Chat.follow", lambda self, message_id: (Live(), []))
+    monkeypatch.setattr("june_server.tasks.TaskStore.follow", ticking)
+    monkeypatch.setattr("june_server.today.TodayCards.follow", ticking)
+    token, device_id = pair(client)
+    opened = ROUTES[path](client, token)
+    until(lambda: len(sent) >= 3 and opened.got)
+    remove(client, device_id, token)
+    sent_at_removal = len(sent)
+    began = time.monotonic()
+    assert opened.ended.wait(CALL_ENDS_WITHIN)
+    assert time.monotonic() - began < CALL_ENDS_WITHIN
+    numbers = [int(jsonlib.loads(line[6:]).get("text", "n0")[1:] or 0) for line in opened.got if line.startswith("data: ") and '"n' in line]
+    assert numbers and max(numbers) <= sent_at_removal + 1  # items did arrive, and nothing newer than the one already on its way

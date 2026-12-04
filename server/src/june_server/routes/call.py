@@ -26,8 +26,7 @@ from ..brain import ModelError
 from ..deps import bearer_token, token_is_known
 from ..errors import ApiError
 from ..models import Card, dump
-from ..deps_token import still_here
-from ..streams import watch
+from ..streams import send_text, watch
 from ..voice import chat_tidy
 
 log = logging.getLogger("june.call")
@@ -72,10 +71,8 @@ async def call(socket: WebSocket) -> None:
     warming = asyncio.create_task(_warm(state, list(history))) if state.real and state.fast_brain is not None else None
 
     async def send(message: dict) -> None:
-        if not still_here(socket, apps_only=True):  # a removed device hears nothing more, even before the socket is closed
-            return
-        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
-            await socket.send_text(json.dumps(message, ensure_ascii=False))
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):  # a removed device hears nothing more (send_text checks)
+            await send_text(socket, json.dumps(message, ensure_ascii=False))
 
     async def answer(turn: str, text: str, heard: float) -> None:
         spoken: list[str] = []
