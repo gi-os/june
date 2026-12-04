@@ -564,7 +564,7 @@ class Stream:
         }
         if replacing:
             old = self.items[item["id"]]
-            item.update(created_at=old.get("created_at", item["created_at"]), kept=old.get("kept"),
+            item.update(created_at=old.get("created_at", item["created_at"]), kept=old.get("kept"), kept_at=old.get("kept_at"),
                         stale_at=old.get("stale_at") if old.get("kept") else item["stale_at"])
             self.items[item["id"]] = item
             self._save()
@@ -625,6 +625,11 @@ class Stream:
 
     def waiting(self) -> int:
         return len(self.queue)
+
+    def kept_since(self, card_id: str) -> dt.datetime | None:
+        """When a card was kept, or None when that isn't known (kept before it was written down)."""
+        item = self.items.get(card_id)
+        return _when(str((item.get("kept_at") if item is not None else self.derived_kept.get(card_id)) or ""))
 
     # --- the low ones ---
 
@@ -729,6 +734,7 @@ class Stream:
         if action_id == KEEP:
             if not item.get("kept"):
                 item["kept"] = True
+                item["kept_at"] = now.isoformat()  # which kept cards hold the places on Today (``kept_since``)
                 item["stale_at"] = None
                 self._learn(item, "keep", now)
                 self._save_learned()
