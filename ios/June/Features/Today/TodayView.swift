@@ -82,7 +82,7 @@ struct TodayView: View {
 
     private var greeting: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(live.greeting.isEmpty ? (store.today?.greeting ?? "Good morning.") : live.greeting)
+            Text(live.greeting.isEmpty ? (store.today?.greeting ?? Greeting.text()) : live.greeting)
                 .serif(46, relativeTo: .largeTitle)
                 .foregroundStyle(Color.cream)
                 .shadow(color: Color(hex: 0x0A0E16, opacity: 0.35), radius: 6, y: 1)

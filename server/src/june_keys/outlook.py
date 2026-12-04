@@ -66,7 +66,7 @@ class OutlookTokens:
 
     @staticmethod
     def _write(path: Path, value: dict) -> None:
-        temporary = path.with_suffix(".tmp")
+        temporary = path.with_name(path.name + ".tmp")  # each file its own: outlook.json.tmp, outlook.floor.tmp
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as handle:
             json.dump(value, handle)
@@ -126,15 +126,19 @@ class OutlookTokens:
             self.path.unlink(missing_ok=True)
             return True
 
-    def token(self, fresh: bool = False) -> str:
+    def token(self, fresh: bool = False, turned_down: str | None = None) -> str:
         """A working access token for Graph, refreshed when it has less than five minutes left (or ``fresh``: Graph
-        turned the last one down). One refresh at a time; the rotated refresh token is saved before the access token is used."""
+        turned the last one down). One refresh at a time; the rotated refresh token is saved before the access token is used.
+        ``turned_down`` is the token Graph refused: if another read has replaced it meanwhile, that one is used and no
+        second refresh is asked for, so reads turned down at once make one refresh."""
         with self._lock:
             kept = self._load()
             if kept is None:
                 raise MicrosoftError("sign_in", "signed_out")
             if kept.get("dead"):
                 raise MicrosoftError("sign_in", "signed_out")  # Microsoft said so already: only a new sign-in helps
+            if fresh and turned_down is not None and kept.get("access_token") and kept["access_token"] != turned_down:
+                return str(kept["access_token"])  # refreshed by another read since Graph refused that one
             if not fresh and kept.get("access_token") and float(kept.get("expires_at") or 0) - self._now() > REFRESH_BEFORE:
                 return str(kept["access_token"])
             try:

@@ -107,7 +107,7 @@ caps, and no copy of what Keys holds is left in Core's folder.
 
 To move back, `--undo-zones --apply` takes the settings out (and puts back a `chat_db` you had), stops and
 removes the two services, moves the Claude key back to the file your settings name, and takes the read rules off. The accounts and folders stay until you remove them (the
-script prints how). Unlock Bitwarden for June again afterwards.
+script prints how). Unlock Bitwarden for June again afterwards. It also deletes Outlook's tokens from Keys' folder, since nothing can use them there once Keys is gone. Disconnect Outlook in Setup first; after the move, Outlook asks you to sign in again.
 
 With nothing in `[zones]` and no `.sock` in `chat_db`, June works as she always has, and `june doctor`
 says the split is off.
