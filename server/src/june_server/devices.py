@@ -109,6 +109,16 @@ def _refused(message: str) -> ApiError:
     return ApiError(401, "invalid_code", message)
 
 
+class RemovalNotSaved(ApiError):
+    """A device was removed in memory (its token is refused, what it held has ended) but the file could not be written."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            503, "unavailable",
+            "The device is removed for now, but that could not be saved, so it will come back after a restart until there is free space on the disk.",
+        )
+
+
 # --- the pairing window, written by `june pair` and read by the server -------------------------------------------
 
 
@@ -219,7 +229,11 @@ class Devices:
         self._devices: dict[str, dict] = {}
         # Called with a token when it is revoked, so what is kept for that device (its push token) goes too.
         self.on_revoke: Callable[[str], None] | None = None
+        # Called with a device's id once it is removed, however that happened (here, by id, or by `june devices revoke`
+        # while the server runs): what it held (streams, grants, sign-ins) ends there, in one place.
+        self.on_removed: Callable[[str, str], None] | None = None
         self._stamp: tuple[int, int] | None = None  # how devices.json looked when it was read
+        self._unsaved: set[str] = set()  # removed here, but the file still has them (it could not be written): never read back
         if self._path.is_file():
             try:
                 self._devices = self._read()
@@ -286,10 +300,23 @@ class Devices:
         if stamp == self._stamp and not force:
             return
         try:
-            self._devices = self._read() if stamp else {}
+            found = self._read() if stamp else {}
         except (OSError, ValueError):
             return  # keep what is known; the file is probably being replaced
-        self._stamp = stamp
+        found = {digest: record for digest, record in found.items() if digest not in self._unsaved}
+        gone = [record for digest, record in self._devices.items() if digest not in found and record.get("id")]
+        self._devices, self._stamp = found, stamp
+        for record in gone:  # removed by another process
+            self._gone(record)
+
+    def _gone(self, record: dict) -> None:
+        """A device was removed: tell whoever holds something for it. Never fails a removal."""
+        device_id = record.get("id", "")
+        if self.on_removed is not None and device_id:
+            try:
+                self.on_removed(device_id, clean_name(record.get("device_name")) or "a device")
+            except Exception:  # noqa: BLE001 - the device is already gone from the file; the rest is the second line's job
+                log.exception("Could not end everything a removed device held")
 
     def _save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -298,6 +325,18 @@ class Devices:
         os.chmod(scratch, 0o600)
         scratch.replace(self._path)
         self._stamp = self._stat()
+        self._unsaved.clear()  # what was written is what is in memory, the removed ones left out
+
+    def _save_removal(self, digest: str) -> bool:
+        """Save after a removal. If it can't be written the device stays removed in memory and is never read back from
+        the file. False then."""
+        try:
+            self._save()
+            return True
+        except OSError as problem:
+            self._unsaved.add(digest)
+            log.warning("Could not save a device's removal (%s)", problem.strerror or type(problem).__name__)
+            return False
 
     # -- the window --
 
@@ -416,10 +455,16 @@ class Devices:
     def revoke(self, token: str) -> None:
         """Forget a token. It stops working at once."""
         with self._changing():
-            if self._devices.pop(_digest(token), None) is not None:
-                self._save()
+            record = self._devices.pop(_digest(token), None)
+            saved = True
+            if record is not None:
+                saved = self._save_removal(_digest(token))
                 if self.on_revoke:
                     self.on_revoke(token)
+        if record is not None:
+            self._gone(record)
+            if not saved:
+                raise RemovalNotSaved()
 
     def while_known(self, token: str, work: Callable[[], None]) -> bool:
         """Run ``work`` only if this device is still paired, with revoking held off meanwhile (here and in other
@@ -700,8 +745,16 @@ class Devices:
             for digest, record in self._devices.items():
                 if record["id"] == device_id:
                     del self._devices[digest]
-                    self._save()
-                    return {**record, "device_name": clean_name(record.get("device_name"))}
+                    saved = self._save_removal(digest)
+                    removed = {**record, "device_name": clean_name(record.get("device_name"))}
+                    break
+            else:
+                removed = None
+        if removed is not None:
+            self._gone(removed)
+            if not saved:
+                raise RemovalNotSaved()
+            return removed
         app = next((item for item in self._sign_ins() if item["id"] == device_id), None)
         return app if app is not None and self._connections().revoke(device_id) else None
 

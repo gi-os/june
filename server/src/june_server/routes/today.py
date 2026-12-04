@@ -2,13 +2,14 @@
 
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 
 from .. import clock, sample, sse
 from ..deps import OUT, SSE, get_state
 from ..models import Card, FeedbackBody, Today
 from ..state import State
+from ..streams import guarded
 
 router = APIRouter(tags=["Today"])
 
@@ -29,7 +30,7 @@ def today(state: State = Depends(get_state)) -> Today:
 
 
 @router.get("/today/stream", response_class=StreamingResponse, responses=SSE)
-async def today_stream(state: State = Depends(get_state)) -> StreamingResponse:
+async def today_stream(request: Request, state: State = Depends(get_state)) -> StreamingResponse:
     # On a real server the first batch is Today as GET /today has it, "Waiting on you" cards and all.
     shown = [*state.today.cards.values(), *state.connectors.cards()]  # the sample server's own, and the connectors it suggests
     first = state.chat.with_threads(state.life.today().cards) if state.real else state.chat.with_threads(shown)
@@ -38,7 +39,7 @@ async def today_stream(state: State = Depends(get_state)) -> StreamingResponse:
         async for item in state.today.follow(first):
             yield sse.KEEP_ALIVE if item is None else sse.event(*item)
 
-    return sse.response(stream())
+    return sse.response(guarded(request, stream()))
 
 
 @router.post("/cards/{card_id}/actions/{action_id}", response_model=Card, **OUT)

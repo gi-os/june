@@ -91,6 +91,3 @@ def unpair(device_id: str, request: Request) -> None:
     """Unpair a device. It only takes power away, so any app device may unpair any other."""
     if request.app.state.devices.revoke_id(device_id) is None:
         raise not_found("Device")
-    sessions = getattr(request.app.state, "web_sessions", None)
-    if sessions is not None:
-        sessions.end_device(device_id)  # a browser's sign-ins end with it

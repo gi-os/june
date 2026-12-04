@@ -1,0 +1,331 @@
+"""Removing a device ends everything it holds: its open streams, its grants, its sign-ins and what it approved but
+that had not started. Every way of removing one, and every streaming route."""
+
+import asyncio
+import datetime as dt
+import threading
+
+import pytest
+from fastapi.routing import APIRoute, APIWebSocketRoute
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from conftest import PAIR_CODE
+from helpers import until
+from june_server import clock, streams
+from june_server.devices import Devices
+from june_server.models import Card
+from june_server.proposals import REMOVED
+from june_server.web import access as web
+from test_browser import browsing  # noqa: F401 - the fixture: a fake browser behind the live view
+
+# A stream that stays open would hang the run at teardown: the whole process is ended instead, with the stacks.
+pytestmark = pytest.mark.timeout(40, method="thread")
+
+NO_TOKEN = {"Authorization": ""}  # leaves the owner's token out, so a request stands on its cookie alone
+
+
+@pytest.fixture(autouse=True)
+def quick_ticks(monkeypatch):
+    monkeypatch.setattr(streams, "TOKEN_CHECK", 0.2)
+
+
+def pair(owner, name="Second phone", **extra):
+    client = owner
+    made = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": name, **extra}, headers=NO_TOKEN)
+    assert made.status_code == 200, made.text
+    device_id = next(d["id"] for d in client.get("/v1/devices").json() if d["name"] == name)
+    return made.json()["token"], device_id
+
+
+def grant_until():
+    return clock.now() + dt.timedelta(days=5)
+
+
+# --- the three ways a device is removed ---
+
+def by_id(client, device_id, token):
+    assert client.delete(f"/v1/devices/{device_id}").status_code == 204
+
+
+def forgetting(client, device_id, token):
+    assert client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"}).status_code == 204
+
+
+def from_the_terminal(client, device_id, token):
+    """`june devices revoke <id>` while the server runs: another process changes the file."""
+    removed = Devices(client.app.state.settings.server.data_dir).revoke_id(device_id)
+    assert removed is not None
+
+
+REMOVALS = [by_id, forgetting, from_the_terminal]
+
+
+# --- each streaming route, opened by a second device ---
+
+class Open:
+    """A stream or a socket opened in another thread, with what it delivered."""
+
+    def __init__(self, work):
+        self.got, self.ended, self.failed = [], threading.Event(), None
+        self.thread = threading.Thread(target=self._run, args=(work,), daemon=True)
+        self.thread.start()
+
+    def _run(self, work):
+        try:
+            work(self.got)
+        except (WebSocketDisconnect, OSError):
+            pass
+        except Exception as problem:  # noqa: BLE001
+            self.failed = problem
+        finally:
+            self.ended.set()
+
+
+def read_stream(client, method, path, token, **kw):
+    def work(got):
+        with client.stream(method, path, headers={"Authorization": f"Bearer {token}"}, **kw) as response:
+            assert response.status_code == 200
+            for line in response.iter_lines():
+                got.append(line)
+    return Open(work)
+
+
+def read_socket(client, path, token):
+    def work(got):
+        with client.websocket_connect(path, headers={"Authorization": f"Bearer {token}"}) as socket:
+            while True:
+                got.append(socket.receive_json())
+    return Open(work)
+
+
+def a_task(client):
+    return client.post("/v1/tasks", json={"title": "Look at the garden", "agent_id": "local", "prompt": "look"}).json()["id"]
+
+
+ROUTES = {
+    "/v1/today/stream": lambda client, token: read_stream(client, "GET", "/v1/today/stream", token),
+    "/v1/tasks/{task_id}/events": lambda client, token: read_stream(client, "GET", f"/v1/tasks/{a_task(client)}/events", token),
+    "/v1/chat/messages": lambda client, token: read_stream(client, "POST", "/v1/chat/messages", token, json={"text": "hello"}),
+    "/v1/chat/messages/{message_id}/reply": lambda client, token: read_stream(
+        client, "GET", f"/v1/chat/messages/{client.get('/v1/chat/messages').json()[-1]['id']}/reply", token),
+    "/v1/call": lambda client, token: read_socket(client, "/v1/call", token),
+    "/v1/browser/live": lambda client, token: read_socket(client, "/v1/browser/live", token),
+}
+
+
+def streaming_routes(app) -> set[str]:
+    """Every route that stays open: an event stream (it answers with a StreamingResponse) or a socket. The paths are
+    without the /v1 prefix, however the router was included."""
+    from fastapi.responses import StreamingResponse
+
+    found = set()
+
+    def walk(routes):
+        for route in routes:
+            inner = getattr(route, "original_router", None)
+            if inner is not None:
+                walk(inner.routes)
+            elif isinstance(route, APIWebSocketRoute):
+                found.add(route.path.removeprefix("/v1"))
+            elif isinstance(route, APIRoute) and isinstance(route.response_class, type) and issubclass(route.response_class, StreamingResponse):
+                found.add(route.path.removeprefix("/v1"))
+
+    walk(app.routes)
+    return found
+
+
+def test_every_streaming_route_is_in_this_list(client):
+    """A route added later that stays open has to be added to ROUTES, and so to the tests below."""
+    assert streaming_routes(client.app) == {path.removeprefix("/v1") for path in ROUTES}
+
+
+@pytest.mark.parametrize("remove", REMOVALS)
+@pytest.mark.parametrize("path", list(ROUTES))
+def test_removing_a_device_ends_each_stream_it_has_open(browsing, path, remove, monkeypatch):  # noqa: F811
+    client, june, fake = browsing
+
+    async def never_ends(self, start, closing):  # a reply that is still being written
+        while True:
+            await asyncio.sleep(0.05)
+            yield None
+
+    class Live:
+        events: list = []
+        follow = never_ends
+
+    monkeypatch.setattr("june_server.threads.Reply.follow", never_ends)
+    monkeypatch.setattr("june_server.threads.Chat.follow", lambda self, message_id: (Live(), []))
+    token, device_id = pair(client)
+    opened = ROUTES[path](client, token)
+    until(lambda: opened.got or opened.ended.is_set())
+    assert not opened.ended.is_set() and opened.failed is None
+    streams_open = client.app.state.streams.count(device_id)
+    assert streams_open == 1
+    remove(client, device_id, token)
+    before = len(opened.got)
+    june.today.put(Card(id="card_after", kind="other", tag="Test", pebble="clay", title="After", sources=[], actions=[], created_at=clock.now()))
+    assert opened.ended.wait(5), "the stream stayed open after its device was removed"
+    assert opened.failed is None
+    assert not any("card_after" in str(item) for item in opened.got[before:])  # nothing came after the removal
+    assert client.app.state.streams.count(device_id) == 0
+
+
+def test_a_streaming_route_that_misses_the_hook_still_ends_on_the_next_tick(client, monkeypatch):
+    """The second line: the token is looked at again on every tick, so a missed removal still ends the stream."""
+    token, device_id = pair(client)
+    client.app.state.devices.on_removed = None  # the first line misses it
+    opened = read_stream(client, "GET", "/v1/today/stream", token)
+    until(lambda: opened.got)
+    assert client.delete(f"/v1/devices/{device_id}").status_code == 204
+    assert opened.ended.wait(5)
+
+
+def test_a_browser_stream_ends_when_its_device_is_removed(client):
+    from june_server.web.sessions import Sessions  # noqa: F401
+
+    app = client.app
+    registry = app.state.devices
+    registry.pair(PAIR_CODE, "Work laptop", client="web")
+    device_id = next(d["id"] for d in client.get("/v1/devices").json() if d["name"] == "Work laptop")
+    cookie = app.state.web_sessions.start(device_id)
+    headers = {"Authorization": "", "Cookie": f"{web.COOKIE}={cookie}"}
+
+    def work(got):
+        with client.stream("GET", "/v1/today/stream", headers=headers) as response:
+            assert response.status_code == 200, response.read()
+            for line in response.iter_lines():
+                got.append(line)
+
+    opened = Open(work)
+    until(lambda: opened.got or opened.ended.is_set())
+    assert not opened.ended.is_set() and opened.failed is None
+    assert client.delete(f"/v1/devices/{device_id}").status_code == 204
+    assert opened.ended.wait(5)
+    assert app.state.web_sessions.device_of(cookie) is None  # and its sign-in is over
+
+
+# --- its grants ---
+
+def make_grant(client, device_id, mode="until"):
+    more = {"until": grant_until()} if mode == "until" else {"task_id": "task_0001"}
+    return client.app.state.june.grants.add(
+        kind="browser.type", target="shop.example", mode=mode, origin="https://shop.example",
+        approved_by={"device_id": device_id, "signed_with": "tap"}, **more,
+    )
+
+
+@pytest.mark.parametrize("mode", ["until", "task"])
+@pytest.mark.parametrize("remove", REMOVALS)
+def test_a_grant_the_device_signed_ends_when_the_device_is_removed(client, remove, mode):
+    token, device_id = pair(client)
+    grant = make_grant(client, device_id, mode)
+    other = make_grant(client, next(d["id"] for d in client.get("/v1/devices").json() if d["this_device"]), mode)
+    grants = client.app.state.june.grants
+    assert grants.get(grant.id).active
+    remove(client, device_id, token)
+    standing = {g.id for g in grants.active()}  # looking at them is what ends one whose device went from outside
+    assert grant.id not in standing and other.id in standing
+    entry = next(item for item in client.get("/v1/activity").json()["items"] if item["title"] == "Removed Second phone")
+    assert entry["detail"] == "1 standing OK it gave has ended."  # the owner is told why something will ask again
+
+
+def test_a_grant_of_a_device_removed_while_the_server_was_off_ends_at_the_next_start(settings, tmp_path):
+    from june_server.app import create_app
+    from test_proposals_durable import real_settings
+
+    real = real_settings(settings, tmp_path)
+    with TestClient(create_app(real), client=("127.0.0.1", 50000)) as first:
+        token = first.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"}).json()["token"]
+        first.headers["Authorization"] = f"Bearer {token}"
+        _, device_id = pair(first)
+        grant = make_grant(first, device_id)
+        keep = make_grant(first, next(d["id"] for d in first.get("/v1/devices").json() if d["this_device"]))
+    Devices(settings.server.data_dir).revoke_id(device_id)  # server off: only the file changes
+    with TestClient(create_app(real), client=("127.0.0.1", 50000)) as second:
+        second.headers["Authorization"] = f"Bearer {token}"
+        grants = second.app.state.june.grants
+        assert not grants.get(grant.id).active and grants.get(keep.id).active
+        titles = [item["title"] for item in second.get("/v1/activity").json()["items"]]
+        assert titles.count("Removed a device removed earlier") == 1
+
+
+# --- what it approved and that had not started ---
+
+def test_an_approval_from_a_removed_device_that_has_not_started_does_not_run(client):
+    from june_server.models import Proposal, ProposalDetail
+
+    token, device_id = pair(client)
+    june = client.app.state.june
+    ran = []
+
+    async def action():
+        ran.append(1)
+        return True, "Done"
+
+    june.proposals.add(Proposal(
+        id="prop_late", kind="other", title="Do a thing", summary="A thing", details=[ProposalDetail(id="a", label="A", value="b", editable=False)],
+        revision=1, can_undo=False, status="waiting",
+    ), action=action)
+    revision = client.get("/v1/proposals/prop_late").json()["revision"]
+    # The phone approves, then is removed before the action starts: the approval is held back for that moment.
+    june.proposals.device_here = lambda who: client.app.state.devices.digest_of(who) is not None
+    client.app.state.devices.revoke_id(device_id)
+    june.proposals.get("prop_late").approved_by = None
+    approver_device = device_id
+
+    async def approve_as_removed():
+        proposal = june.proposals.get("prop_late")
+        proposal.status = "approved"
+        from june_server.models import ApprovedBy
+        proposal.approved_by = ApprovedBy(device_id=approver_device, name="Second phone", signed_with="none", at=clock.now())
+        await june.proposals._do(proposal)
+
+    client.portal.call(approve_as_removed)
+    seen = client.get("/v1/proposals/prop_late").json()
+    assert seen["status"] == "failed" and seen["result"] == REMOVED and ran == []
+
+
+# --- a removal that cannot be written ---
+
+def full_disk(monkeypatch):
+    def refuse(self):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Devices, "_save", refuse)
+
+
+@pytest.mark.parametrize("how", ["by_id", "forgetting"])
+def test_a_removal_that_cannot_be_saved_is_a_503_and_the_phone_stays_gone(client, monkeypatch, how):
+    token, device_id = pair(client)
+    opened = read_stream(client, "GET", "/v1/today/stream", token)
+    until(lambda: opened.got)
+    grant = make_grant(client, device_id)
+    full_disk(monkeypatch)
+    if how == "by_id":
+        answer = client.delete(f"/v1/devices/{device_id}")
+    else:
+        answer = client.delete("/v1/pair", headers={"Authorization": f"Bearer {token}"})
+    assert answer.status_code == 503 and answer.json()["error"]["code"] == "unavailable"
+    assert "could not be saved" in answer.json()["error"]["message"] and "restart" in answer.json()["error"]["message"]
+    # In memory it is gone: the token is refused, what it held has ended.
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    assert opened.ended.wait(5)
+    assert not client.app.state.june.grants.get(grant.id).active
+    monkeypatch.undo()
+    # And it does not come back while the server runs, even when something else is saved later.
+    pair(client, "Third phone")
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    assert device_id not in {d["id"] for d in Devices(client.app.state.settings.server.data_dir).listing()}
+
+
+def test_the_command_line_says_so_and_leaves_the_phone_paired(tmp_path, monkeypatch):
+    from test_devices_command import command, setup_folder
+
+    config, registry = setup_folder(tmp_path)
+    phone = next(item for item in registry.listing() if item["device_name"] == "Sam's iPhone")
+    full_disk(monkeypatch)
+    code, out = command(config, "revoke", phone["id"])
+    assert code == 1 and "could not be saved" in out and "still paired" in out
+    monkeypatch.undo()
+    assert phone["id"] in {item["id"] for item in Devices(tmp_path / "data").listing()}

@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from .checks import Tools, healthy, playwright_present
 from .config import LOCAL_CONFIG
-from .devices import Devices, DevicesFileError, data_folder
+from .devices import Devices, DevicesFileError, RemovalNotSaved, data_folder
 from .home import DEFAULT_PORT, View, load_view, resolve_config
 from .wizard import Wizard, devices_in, real_tools
 
@@ -66,7 +66,11 @@ def devices_command(argv: list[str], tools: Tools) -> int:
         if not args.device:
             say("Say which one: june devices revoke <id>. The ids are in june devices.")
             return 2
-        removed = devices.revoke_id(args.device)
+        try:
+            removed = devices.revoke_id(args.device)
+        except RemovalNotSaved:  # a full disk: nothing was written, so it is still paired
+            say(f"Could not remove {args.device}: the change could not be saved. It is still paired. Free some space and run this again.")
+            return 1
         if removed is None:
             say(f"There is no paired device {args.device}. See june devices.")
             return 1

@@ -187,6 +187,7 @@ class Grants:
         self._just_do_it = just_do_it or (lambda: None)  # the most grants may spend in a day; None: not set
         self._note = note  # writes an ``admin`` line in the gate's log
         self._lock = threading.RLock()
+        self.device_here: Callable[[str], bool] | None = None  # whether a device is still paired: a grant of one that is not ends
         self._grants: dict[str, Grant] = {}
         self._holding: dict[str, list[Decimal]] = {}  # amounts being spent right now under each grant
         self._load()
@@ -345,8 +346,14 @@ class Grants:
         for grant in ended:
             self._admin("grant_end", grant, f"{grant.id} {why}")
 
-    def end_device(self, device_id: str) -> None:
-        """The device that signed them was unpaired: its grants end."""
+    def end_unless(self, here: Callable[[str], bool]) -> dict[str, int]:
+        """End the grants of devices that are not here (removed while the server was off). How many ended, by device."""
+        with self._lock:
+            ids = {grant.device_id for grant in self._grants.values() if grant.active and grant.device_id}
+        return {device_id: count for device_id in sorted(ids) if not here(device_id) and (count := self.end_device(device_id))}
+
+    def end_device(self, device_id: str) -> int:
+        """The device that signed them was unpaired: its grants end. How many."""
         ended = []
         with self._lock:
             for grant in self._grants.values():
@@ -357,6 +364,7 @@ class Grants:
                 self._save()
         for grant in ended:
             self._admin("grant_end", grant, f"{grant.id} device removed")
+        return len(ended)
 
     # --- looking ---
 
@@ -365,6 +373,11 @@ class Grants:
         for grant in self._grants.values():
             if grant.active and _when(grant.expires_at) <= now:
                 self._end(grant, "time up")
+                changed = True
+            elif grant.active and grant.device_id and self.device_here is not None and not self.device_here(grant.device_id):
+                # The device that signed it was removed (from the terminal, say, while the server ran): it stops covering at once.
+                self._end(grant, "device removed")
+                self._admin("grant_end", grant, f"{grant.id} device removed")
                 changed = True
         if changed:
             self._save()

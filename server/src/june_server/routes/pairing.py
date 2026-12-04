@@ -65,7 +65,6 @@ def unpair(request: Request) -> Response:
     device = web.web_device(request)
     if device is not None:
         request.app.state.devices.revoke_id(device["id"])
-        request.app.state.web_sessions.end_device(device["id"])
     web.clear_cookie(done)
     return done
 

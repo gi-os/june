@@ -26,6 +26,7 @@ from ..brain import ModelError
 from ..deps import bearer_token, token_is_known
 from ..errors import ApiError
 from ..models import Card, dump
+from ..streams import watch
 from ..voice import chat_tidy
 
 log = logging.getLogger("june.call")
@@ -51,6 +52,12 @@ async def call(socket: WebSocket) -> None:
         return
     await socket.accept()
     state = socket.app.state.june
+
+    async def signed_out() -> None:
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+            await socket.close(code=1008, reason="This device was signed out")
+
+    leaving = await watch(socket, signed_out, apps_only=True)  # a removed device's call ends
     pause = socket.app.state.settings.sample_delay
     current: dict[str, asyncio.Task | None] = {"answer": None}
     turns = 0
@@ -160,6 +167,7 @@ async def call(socket: WebSocket) -> None:
     except WebSocketDisconnect:
         return
     finally:
+        leaving.cancel()
         await stop()
         if warming is not None:
             warming.cancel()

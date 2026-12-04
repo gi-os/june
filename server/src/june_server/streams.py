@@ -1,0 +1,132 @@
+"""What a device holds open, and how it ends when the device is removed.
+
+Every streaming route (an event stream or a socket) is opened through ``guarded`` or ``watch``. Each one is held
+under its device here, so removing a device (``Devices.on_removed``, see ``State.device_gone``) ends them all through
+one call. As a second line each also checks its token again every ``TOKEN_CHECK`` seconds and before every event it
+sends, so a removal that was missed still ends it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import threading
+from collections.abc import AsyncIterator, Awaitable, Callable
+
+from starlette.requests import HTTPConnection
+
+from .deps_token import still_here
+
+TOKEN_CHECK = 10.0  # seconds between checks that a device behind an open stream is still paired
+
+
+class Hold:
+    """One open stream of a device. ``ended`` is set when the device is removed."""
+
+    def __init__(self, holds: Holds, device_id: str | None) -> None:
+        self._holds, self.device_id = holds, device_id
+        self._loop = asyncio.get_running_loop()
+        self.ended = asyncio.Event()
+
+    def end(self) -> None:
+        """Safe from any thread: a removal can be noticed in a worker thread."""
+        with contextlib.suppress(RuntimeError):  # the loop is already closed: nothing is open
+            self._loop.call_soon_threadsafe(self.ended.set)
+
+    def release(self) -> None:
+        self._holds._drop(self)
+
+
+class Holds:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._open: dict[str, set[Hold]] = {}
+
+    def hold(self, device_id: str | None) -> Hold:
+        held = Hold(self, device_id)
+        if device_id:
+            with self._lock:
+                self._open.setdefault(device_id, set()).add(held)
+        return held
+
+    def _drop(self, held: Hold) -> None:
+        with self._lock:
+            found = self._open.get(held.device_id or "")
+            if found is not None:
+                found.discard(held)
+                if not found:
+                    del self._open[held.device_id]
+
+    def end_device(self, device_id: str) -> int:
+        """End everything this device holds open. How many there were."""
+        with self._lock:
+            found = list(self._open.get(device_id, ()))
+        for held in found:
+            held.end()
+        return len(found)
+
+    def count(self, device_id: str) -> int:
+        with self._lock:
+            return len(self._open.get(device_id, ()))
+
+
+def _device_id(connection: HTTPConnection) -> str | None:
+    from .deps import calling_device  # late: deps imports the state
+
+    device = calling_device(connection)  # type: ignore[arg-type]
+    return device["id"] if device else None
+
+
+async def guarded(connection: HTTPConnection, stream: AsyncIterator[str], every: float | None = None) -> AsyncIterator[str]:
+    """The pieces of an event stream, for as long as the device that opened it is still paired. Before each piece, and
+    every ``every`` seconds (``TOKEN_CHECK``) while there is none, the device is checked; once it is gone the stream ends
+    and nothing more is sent."""
+    holds: Holds = connection.app.state.streams
+    held = holds.hold(_device_id(connection))
+    ended = asyncio.ensure_future(held.ended.wait())
+    following = asyncio.ensure_future(stream.__anext__())
+    try:
+        while True:
+            done, _ = await asyncio.wait({following, ended}, timeout=every or TOKEN_CHECK, return_when=asyncio.FIRST_COMPLETED)
+            if ended in done or not still_here(connection):
+                return
+            if following not in done:
+                continue
+            try:
+                piece = following.result()
+            except StopAsyncIteration:
+                return
+            following = None
+            if ended.done() or not still_here(connection):  # removed while it was being made: not sent
+                return
+            yield piece
+            following = asyncio.ensure_future(stream.__anext__())
+    finally:
+        held.release()
+        for job in (following, ended):
+            if job is not None:
+                job.cancel()
+        with contextlib.suppress(Exception):
+            await stream.aclose()  # type: ignore[attr-defined]
+
+
+async def watch(
+    connection: HTTPConnection, end: Callable[[], Awaitable[None]], *, apps_only: bool = False, every: float | None = None,
+) -> asyncio.Task:
+    """For a socket: a task that calls ``end`` (close the socket) once the device is removed, and returns. Cancel it when
+    the socket closes. Checks every ``every`` seconds (``TOKEN_CHECK``) as well as on the removal itself."""
+    holds: Holds = connection.app.state.streams
+    held = holds.hold(_device_id(connection))
+
+    async def run() -> None:
+        try:
+            while True:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(held.ended.wait(), every or TOKEN_CHECK)
+                if held.ended.is_set() or not still_here(connection, apps_only=apps_only):
+                    await end()
+                    return
+        finally:
+            held.release()
+
+    return asyncio.create_task(run())
