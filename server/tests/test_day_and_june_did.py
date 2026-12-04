@@ -12,8 +12,9 @@ import json
 from fake_anthropic import fake_claude, tool_call  # noqa: F401 (fixture)
 from helpers import set_privacy
 from june_server import clock
-from june_server.agent_tools import FROM_ACTIVITY, FROM_INVITES, HOME_ONLY
+from june_server.agent_tools import FROM_ACTIVITY, FROM_DAY, HOME_ONLY
 from june_server.gate import Gate
+from june_server.memory.pagefile import Source
 from june_server.sentinel import KINDS
 from june_server.gate import TOOL_KINDS, agent_kind
 from test_agent_tools import SECRET, home, on_cloud, on_claude, use, work_meeting  # noqa: F401 (fixtures)
@@ -66,7 +67,7 @@ def test_a_day_is_the_list_the_day_page_shows(home, frozen):
     state = june(home)
     seed_week(home)
     said = use(home, state, "day", **{"from": "2026-11-30"})
-    assert said.startswith(FROM_INVITES) and "Their day, 2026-11-30:" in said
+    assert said.startswith(FROM_DAY) and "Their day, 2026-11-30:" in said
     assert rows(said) == page_rows(home, "2026-11-30")  # nothing the page lacks, and nothing left out of it
     assert rows(said) == [
         "- 09:00 Standup with Dana Reyes",
@@ -109,7 +110,7 @@ def test_the_newest_times_at_a_place_come_first(home, frozen):
     send_items(home, "location", *[visit(n, "Fitness Gym", f"2026-11-{day:02d}") for n, day in enumerate(range(10, 31), 1)], visit(99, "Corner Clinic", "2026-11-29"))
     send_items(home, "photos", photo(1, "Fitness Gym Cafe", "2026-11-12"))
     said = use(home, state, "day", place="gym")
-    assert said.startswith("When they were at gym, newest first:")  # no FROM_INVITES: places and photos are theirs alone
+    assert said.startswith("When they were at gym, newest first:")  # no framing line: places and photos are theirs alone
     assert rows(said)[:2] == ["- Mon Nov 30 14:00 At Fitness Gym", "- Sun Nov 29 14:00 At Fitness Gym"] and len(rows(said)) == 6
     assert "Clinic" not in said
     assert rows(use(home, state, "day", place="gym cafe")) == ["- Thu Nov 12 15:00 Took photos at Fitness Gym Cafe"]  # every word must be in it
@@ -145,6 +146,23 @@ def test_an_event_title_is_masked_and_taints_the_turn_but_a_visit_alone_does_not
     assert "sunflower42" not in only_places and not Gate.tainted(clear)
 
 
+def test_a_note_kept_from_a_turn_that_read_outside_text_taints_the_turn_that_reads_it_back(home, frozen):
+    state = june(home)
+    store, chat = state.mine.store, Source(kind="chat", id="src_chat_1", title="Chat")
+    page = store.create("person", "Maya")
+    store.add_fact(page.id, "Maya moved to Lisbon", date=dt.date(2026, 12, 1), source=chat, origin="outside")  # saved in a turn that read a mail
+    store.add_fact(page.id, "Maya likes green tea", date=dt.date(2026, 11, 30), source=chat, origin="yours")
+    turn: dict = {}
+    said = use(home, state, "day", turn)
+    assert said.startswith(FROM_DAY) and "- 23:59 Noted on Maya: Maya moved to Lisbon" in said
+    assert Gate.tainted(turn) and "lookup" in turn["sources"] and Gate.read_now(turn)  # as when search_memory finds such a note
+    refused = use(home, state, "remind_me", turn, text="call Maya", when="tomorrow at 9")
+    assert refused.startswith("You read something from outside in this turn, so that waits")
+    own: dict = {}
+    said = use(home, state, "day", own, **{"from": "2026-11-30"})
+    assert "Noted on Maya: Maya likes green tea" in said and not said.startswith(FROM_DAY) and not Gate.tainted(own)  # their own words
+
+
 # --- only reads, and the same kept-home rules ----------------------------------------------------------------------
 
 
@@ -164,24 +182,32 @@ def test_both_tools_only_read(home, frozen):
 
 def test_claude_is_not_told_where_they_went_while_places_stay_home(on_claude, frozen):
     state = june(on_claude)
-    send_items(on_claude, "location", visit(1, f"Clinic {SECRET}", "2026-11-30"))
-    send_items(on_claude, "photos", photo(1, "Lakeside Park", "2026-11-30"))
+    send_items(on_claude, "location", visit(1, f"Clinic {SECRET}", "2026-11-30"), visit(2, "Fitness Gym", "2026-11-30", 18))
+    send_items(on_claude, "photos", photo(1, "Lakeside Park", "2026-11-30"), photo(2, "Fitness Gym", "2026-11-29"))
     send_items(on_claude, "calendar", event(1, "Standup", "2026-11-30", 9))
     assert "location" in on_cloud(state)["withheld"] and "photos" not in on_cloud(state)["withheld"]  # the defaults
     said = use(on_claude, state, "day", on_cloud(state), **{"from": "2026-11-30"})
-    assert SECRET not in said and "Standup" in said and "Took 1 photo at Lakeside Park" in said  # only what the owner keeps home is left out
+    assert SECRET not in said and "Fitness Gym" not in said and "Standup" in said and "Took 1 photo at Lakeside Park" in said
     assert said.endswith("(Where they went is kept at home, so left out.)")
-    assert SECRET not in use(on_claude, state, "day", on_cloud(state), place="clinic")
     empty = use(on_claude, state, "day", on_cloud(state), **{"from": "2026-11-15"})
     assert empty.endswith("(Where they went is kept at home, so left out.)")  # the same words whether or not something was left out
-    # Photos kept home too, as the owner may choose: said once, with the places.
+    # When they were at a place is where they were, from a visit or from a photo: with places kept home it is one answer, every time.
+    for place in ("clinic", "gym", "park", "zoo"):
+        assert use(on_claude, state, "day", on_cloud(state), place=place) == HOME_ONLY
+    # Places let out and photos kept home: visits come, photos don't, and it says so the same way when there are none.
+    set_privacy(on_claude, {"never_send": ["messages", "health", "money", "photos"]})
+    gym = use(on_claude, state, "day", on_cloud(state), place="gym")
+    assert rows(gym) == ["- Mon Nov 30 18:00 At Fitness Gym"] and gym.endswith("(Photos are kept at home, so left out.)")
+    assert use(on_claude, state, "day", on_cloud(state), place="park").startswith("Nothing about park")
+    assert "Lakeside Park" not in use(on_claude, state, "day", on_cloud(state), **{"from": "2026-11-30"})
+    # Both kept home, as the owner may choose: said once, with the places.
     set_privacy(on_claude, {"never_send": ["messages", "health", "money", "location", "photos"]})
     said = use(on_claude, state, "day", on_cloud(state), **{"from": "2026-11-30"})
     assert "Lakeside Park" not in said and "(Where they went and photos are kept at home, so left out.)" in said
-    assert use(on_claude, state, "day", on_cloud(state), place="park").startswith("Nothing about park")
     # At home, nothing is left out.
     at_home = use(on_claude, state, "day", {"withheld": frozenset()}, **{"from": "2026-11-30"})
     assert f"At Clinic {SECRET}" in at_home and "Took 1 photo at Lakeside Park" in at_home and "kept at home" not in at_home
+    assert len(rows(use(on_claude, state, "day", {"withheld": frozenset()}, place="gym"))) == 2  # a visit and a photo
 
 
 def test_claude_gets_nothing_of_a_day_when_all_of_it_stays_home(on_claude, frozen):
@@ -232,7 +258,7 @@ def test_where_was_i_on_monday_is_answered_from_the_day(home, fake_model, frozen
     assert events[-1][0] == "done" and events[-1][1]["text"].startswith("you did standup at nine")
     assert [data["summary"] for name, data in events if name == "tool"] == ["looked at their day, 2026-11-30"]
     given = tool_result(fake_model)
-    assert "14:00 At Fitness Gym" in given and "16:00 At Corner Clinic" in given and given.startswith(FROM_INVITES)
+    assert "14:00 At Fitness Gym" in given and "16:00 At Corner Clinic" in given and given.startswith(FROM_DAY)
     assert [(s["kind"], s["title"]) for s in events[-1][1]["sources"]] == [("calendar", "Their day, 2026-11-30")]
 
 
@@ -331,4 +357,4 @@ def test_what_did_you_do_for_me_on_wednesday_is_answered_from_what_june_did(home
     assert [data["summary"] for name, data in events if name == "tool"] == ["looked at what I did, 2026-11-25"]
     given = tool_result(fake_model)
     assert "Filed 12 emails" in given and "Made the Budget app, because They asked for a budget" in given
-    assert [(s["kind"], s["title"]) for s in events[-1][1]["sources"]] == [("activity", "What June did, 2026-11-25")]
+    assert not events[-1][1].get("sources")  # What June Did is not one item with an id to cite

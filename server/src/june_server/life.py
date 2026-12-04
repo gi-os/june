@@ -27,6 +27,7 @@ from .activity import RECAP_AT
 from .importer import PLACED
 from .places import MOST_PLACES, observe
 from .redact_text import redact_all
+from .taint import fact_outside
 from .voice import check
 from .notes_service import meeting_id
 from .models import (
@@ -475,8 +476,10 @@ class Life:
 
     # --- the day pages ---
 
-    def _entries(self, day: dt.date, withheld: frozenset[str] = frozenset()) -> list[DayEntry]:
-        """The day's entries. ``withheld`` leaves out the entries of those categories (for a cloud model)."""
+    def _entries(self, day: dt.date, withheld: frozenset[str] = frozenset(), outside: list[str] | None = None) -> list[DayEntry]:
+        """The day's entries. ``withheld`` leaves out the entries of those categories (for a cloud model). ``outside``, when
+        given, gets the words of each "Noted on" line made from a fact that is outside text (``taint.fact_outside``: one saved in
+        a turn that read something from outside), for a caller that hands the lines to a model."""
         entries = []
         for moment, item in [] if "calendar" in withheld else self._events_on(day):
             all_day = bool((item.get("data") or {}).get("all_day"))
@@ -513,6 +516,7 @@ class Life:
             entries.append(DayEntry(time=_hhmm(first), text=f"Talked with June ({len(chats)} message{'s' if len(chats) != 1 else ''})", ink="mist"))
         # A cloud model is told only of facts noted while Claude answered: one from a chat at home may hold anything.
         claude_chats = self.state.cloud_chat_sources() if withheld else None
+        alone = self.state._alone() if outside is not None else None
         for page in self.state.mine.store.pages():
             if "personal" in withheld and stays_personal(page.title, *page.aliases):
                 continue  # a page named in words that stay personal stays home whole, its name with it (#457)
@@ -522,6 +526,8 @@ class Life:
                         continue  # what stays personal never goes to a cloud model (#457)
                     if claude_chats is None or fact.source.id in claude_chats:
                         entries.append(DayEntry(time=self._noted_at(fact), text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
+                        if outside is not None and fact_outside(fact, alone):
+                            outside.append(fact.text)
         return sorted(entries, key=lambda entry: entry.time)
 
     def _noted_at(self, fact) -> str:
@@ -540,14 +546,15 @@ class Life:
     ) -> list[tuple[dt.datetime, str]]:
         """The newest days they were at a place whose name holds every word of ``wanted``, as (when, the day page's own words):
         a visit ("At the gym"), or photos taken there. One line a day for a place, from its first time that day. Only what the
-        day page shows (``_entries``), and what ``withheld`` keeps home is left out: places for ``location``, photos for ``photos``."""
+        day page shows (``_entries``), and what ``withheld`` keeps home is left out: places for ``location``, photos for ``photos`` and, with
+        ``location`` kept home, no photo's place either."""
         words = [word for word in re.findall(r"[\w'-]+", wanted.casefold()) if len(word) > 1]
         if not words:
             return []
         found: dict[tuple[dt.date, str, str], tuple[dt.datetime, str]] = {}
         for source, words_for in (("location", "At {}"), ("photos", "Took photos at {}")):
-            if source in withheld:
-                continue
+            if source in withheld or "location" in withheld:
+                continue  # the places of photos are where they were: with location kept home, they are looked up no more than visits are
             for moment, item in self._dated(source):
                 place = (item.get("place") or "").strip()
                 day = moment.date()

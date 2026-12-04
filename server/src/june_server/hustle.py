@@ -312,10 +312,9 @@ class Watch:
         elif name == "calendar":
             span = " to ".join(str(args.get(key)) for key in ("from", "to") if args.get(key))
             source = SourceRef(kind="calendar", id=_source_id("calendar", span), title=_title(f"Calendar, {span}" if span else "Calendar, this week", "Calendar"), at=now)
-        elif name in ("day", "june_did"):
+        elif name == "day":
             span = " ".join(str(args.get(key)) for key in ("place", "from", "to") if args.get(key))
-            kind, what = ("calendar", "Their day") if name == "day" else ("activity", "What June did")
-            source = SourceRef(kind=kind, id=_source_id(name, span), title=_title(f"{what}, {span}" if span else f"{what}, today", what), at=now)
+            source = SourceRef(kind="calendar", id=_source_id("day", span), title=_title(f"Their day, {span}" if span else "Their day, today", "Their day"), at=now)
         elif name.startswith("browser_") and name != "browser_ask_for_help":
             try:
                 status = self.state.browser.status()
