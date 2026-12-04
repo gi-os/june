@@ -98,6 +98,11 @@ struct TodayView: View {
             } else if let error = store.errorMessage {
                 Text(error).font(.subheadline.weight(.medium)).foregroundStyle(Color.cream)
             }
+            if live.hasLoaded, live.cards.isEmpty, store.today != nil {
+                Text("Nothing new right now. Cards from June show up here.")
+                    .font(.subheadline).foregroundStyle(Color.cream)
+                    .shadow(color: Color(hex: 0x0A0E16, opacity: 0.5), radius: 3, y: 1)
+            }
         }
         .padding(.top, 40)
     }

@@ -142,6 +142,10 @@ final class AppStore {
     var ratings: [String: Rating] = [:]
     var dayPages: [String: DayPage] = [:]
     var messages: [Message] = []
+    /// True once the chat history has come in, so an empty chat is a new one and not one still loading.
+    private(set) var chatLoaded = false
+    /// The same for the Map's boards.
+    private(set) var boardsLoaded = false
     /// Your messages that didn't get a reply. Chat shows "Not sent" and Try again under them.
     var failedMessageIDs: Set<String> = []
     /// How many sends are in flight. More than one only when the server lets messages wait (`chatQueueing`).
@@ -353,6 +357,9 @@ final class AppStore {
         return true
     }
 
+    /// The session pairing talks through. Tests replace it with one that answers by itself.
+    @ObservationIgnored var pairingSession: URLSession = HTTPJuneAPI.defaultSession
+
     /// Asks `server` for a token and saves it for that address only, with new signing keys when this phone can make them.
     /// Nothing else changes, so a code the server turns down leaves the current server and its pairing as they were.
     private func requestToken(server: String, code: String) async -> PairResponse? {
@@ -362,9 +369,9 @@ final class AppStore {
         pairingNote = nil
         defer { isPairing = false }
         do {
-            let unpaired = try HTTPJuneAPI(serverAddress: server, token: nil)
+            let unpaired = try HTTPJuneAPI(serverAddress: server, token: nil, session: pairingSession)
             let keys = await Self.keysForPairing()
-            let answer = try await unpaired.pair(code: trimmed, deviceName: "iPhone", keys: keys?.publicKeys)
+            let answer = try await unpaired.pair(code: trimmed, deviceName: DeviceName.current, keys: keys?.publicKeys)
             // `server` was captured before the request, so the token is saved for the server that issued it
             // even if the field changed meanwhile.
             Keychain.set(answer.token, for: Keys.token(for: server))
@@ -494,6 +501,7 @@ final class AppStore {
         // Clear first, so data from the previous source (sample data or another server) never lingers.
         today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; steerError = nil; queuedIDs = [:]; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
+        chatLoaded = false; boardsLoaded = false
         unsentPhotos = [:]
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
@@ -513,8 +521,9 @@ final class AppStore {
         do {
             let v = try await chatHistory(from: api); guard current() else { return }
             messages = v; chatSeenUpTo = v.last?.createdAt ?? .distantPast
+            chatLoaded = true
         } catch { if current() { fail(error) } }
-        do { let v = try await api.map().boards; guard current() else { return }; boards = v } catch { if current() { fail(error) } }
+        do { let v = try await api.map().boards; guard current() else { return }; boards = v; boardsLoaded = true } catch { if current() { fail(error) } }
         do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
         do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
         guard current() else { return }

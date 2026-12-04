@@ -1774,3 +1774,67 @@ def test_a_new_first_photo_also_replaces_the_older_reading(june, lm, when):
     steps(june)
     assert [t for t in facts_on(june, "Corner Clinic") if "during the visit" in t] == ["Took 3 photos during the visit"]
     assert len([k for k in june.worker.kept["seen"] if k.startswith("photos:")]) == 1  # one reading of the group, not two
+
+
+# --- taking back what was read from photos: said in What June Did, with an Undo ---
+
+
+def photo_lines(june):
+    return [c for n in june.recent_nights(60) for c in n.changes if c.id.startswith("chg_worker_facts_photos")]
+
+
+def cleanup_items(june):
+    return [item for item in june.activity.page().items if item.title.startswith("Took back what")]
+
+
+def two_days_read(june, lm, when):
+    when(18, 0)
+    june.importer.take("calendar", [event(1, "Dentist", 15, place="Corner Clinic"), event(2, "Dentist", 15, day=2, place="Corner Clinic")])
+    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic", day=2)])
+    both = json.dumps({"facts": [
+        {"item": 1, "about": "Corner Clinic", "kind": "place", "fact": "Took photos while at the dentist"},
+        {"item": 2, "about": "Corner Clinic", "kind": "place", "fact": "Took a photo at the dentist the next day"},
+    ], "links": []})
+    answering(lm, **{"New items from": both})
+    steps(june)
+    assert sorted(t for t in facts_on(june, "Corner Clinic") if "dentist" in t) == ["Took a photo at the dentist the next day", "Took photos while at the dentist"]
+    assert [line.text for line in photo_lines(june)] == ["Added 2 facts from your photos."]
+
+
+def event_gone_and_photos_again(june, *event_ids):
+    june.importer.take("calendar", [IngestItem(id=i, kind="event", deleted=True) for i in event_ids])
+    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic", day=2)])  # the phone sends them again
+    steps(june)
+
+
+def test_taking_back_what_photos_said_is_in_what_june_did_and_learned_follows(june, lm, when):
+    two_days_read(june, lm, when)
+    event_gone_and_photos_again(june, "e2")
+    (item,) = cleanup_items(june)
+    assert item.undo.label == "Undo" and item.on_her_own and "Nothing on your calendar" in item.why
+    assert item.title == "Took back what I'd read from 1 day of photos" and "1 note removed" in item.detail
+    assert [t for t in facts_on(june, "Corner Clinic") if "dentist" in t] == ["Took photos while at the dentist"]
+    assert [line.text for line in photo_lines(june)] == ["Added 1 fact from your photos."]  # it counts what is left
+    # The old line's Remove takes what is left, and does not answer 409.
+    june.undo(photo_lines(june)[0].id)
+    assert [t for t in facts_on(june, "Corner Clinic") if "dentist" in t] == []
+    assert photo_lines(june) == []
+
+
+def test_the_undo_puts_back_what_was_taken_back(june, lm, when):
+    two_days_read(june, lm, when)
+    event_gone_and_photos_again(june, "e1", "e2")
+    assert [t for t in facts_on(june, "Corner Clinic") if "dentist" in t] == []
+    assert photo_lines(june) == []  # nothing left for the old line to remove: it is not offered
+    (item,) = cleanup_items(june)
+    assert "2 notes removed" in item.detail
+    done = asyncio.run(june.activity.undo(item.id))
+    assert done.undone_at is not None
+    assert sorted(t for t in facts_on(june, "Corner Clinic") if "dentist" in t) == ["Took a photo at the dentist the next day", "Took photos while at the dentist"]
+    assert [line.text for line in photo_lines(june)] == ["Added 2 facts from your photos."]  # and the Learned line is back
+    asyncio.run(june.activity.undo(item.id))  # again: nothing changes
+    # The phone sends the photos once more: what came back stays, and it is not taken back a second time.
+    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic", day=2)])
+    steps(june)
+    assert len([t for t in facts_on(june, "Corner Clinic") if "dentist" in t]) == 2
+    assert len(cleanup_items(june)) == 1

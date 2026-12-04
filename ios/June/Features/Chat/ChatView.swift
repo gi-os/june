@@ -120,6 +120,12 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     let items = visible
+                    if items.isEmpty, store.chatLoaded, !searching {
+                        Text("Say hello, or ask about your day.")
+                            .serif(22, italic: true, relativeTo: .title3)
+                            .foregroundStyle(Color.ink2)
+                            .padding(.top, 8)
+                    }
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, message in
                         if index == 0 || DayKey.key(items[index - 1].createdAt) != DayKey.key(message.createdAt) {
                             DayDivider(label: dayLabel(message.createdAt))
@@ -303,11 +309,11 @@ struct ChatView: View {
             .onSubmit(sendDraft)
             .accessibilityLabel("Message June")
         let mic = Button { showCall = true } label: {
-            Image(systemName: "mic").font(.system(size: 16)).foregroundStyle(Color.ink2)
+            Image(systemName: "phone").font(.system(size: 16)).foregroundStyle(Color.ink2)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("Talk")
+        .accessibilityLabel("Call June")
         // While June works, a message waits its turn (on a server that has the queue), and a note can steer her.
         let canQueue = store.chatQueueing
         let send = PebbleButton(systemName: "arrow.up", label: store.isSending ? "Send and wait" : "Send", action: sendDraft)

@@ -8,7 +8,7 @@ struct SourcesList: View {
     @State private var showingMore = false
 
     private let groups: [(title: String, host: Source.Host)] = [
-        ("Phone", .phone), ("Home server", .server), ("Mac", .mac)
+        ("Phone", .phone), ("Server", .server), ("Mac", .mac)
     ]
 
     /// June is removing what it learned from a source you turned off.
@@ -35,7 +35,7 @@ struct SourcesList: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(phase.label).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink)
                         if let progress = setup.setup?.progress, let total = progress.itemsTotal, total > 0 {
-                            Text("\(progress.itemsRead.formatted(.number.locale(Locale(identifier: "en_US")))) of \(total.formatted(.number.locale(Locale(identifier: "en_US"))))")
+                            Text("\(CountText.number(progress.itemsRead)) of \(CountText.number(total))")
                                 .font(.footnote).foregroundStyle(Color.ink2)
                         }
                     }
@@ -122,7 +122,7 @@ private struct SourceRow: View {
         switch source.status {
         case .on: "Update"
         case .error: "Try again"
-        default: "Connect"
+        default: "Turn on"
         }
     }
 
@@ -196,7 +196,7 @@ private struct SourceRow: View {
     private var detailLine: String? {
         var parts: [String] = []
         if let detail = source.detail, !source.isNotBuiltYet { parts.append(detail) }
-        if let items = source.items { parts.append("\(items.formatted(.number.locale(Locale(identifier: "en_US")))) items") }
+        if let items = source.items { parts.append(CountText.items(items)) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -262,7 +262,7 @@ struct SourcesScreen: View {
                 await setup.loadSetup()
             }
         }
-        .alert("Could not finish", isPresented: Binding(get: { setup.errorMessage != nil },
+        .alert(setup.errorTitle ?? "Could not finish", isPresented: Binding(get: { setup.errorMessage != nil },
                                                         set: { if !$0 { setup.errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(setup.errorMessage ?? "") }
