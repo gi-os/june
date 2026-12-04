@@ -101,13 +101,16 @@ from .brain import (
 from .browser import (
     PRIVATE_PAGE,
     BrowserBusy,
+    BrowserMissing,
     JuneBrowser,
     PlaywrightBackend,
     describe_page,
     domain_of,
     origin_of,
+    page_totals,
     risky,
     shows_total,
+    spending_reasons,
     web_address,
     words_of,
 )
@@ -115,7 +118,7 @@ from .app_suggestions import AppSuggestions
 from .app_tools import use_app_tool
 from .apps import Apps, SandboxRunner, sample_root
 from .sample_apps import money_data as sample_money, sample_apps
-from .agent_tools import AgentTools
+from .agent_tools import MOST_DRAFT, AgentTools
 from . import capabilities
 from .hustle import Watch
 from .brain_watch import BrainWatch
@@ -133,7 +136,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .inbox.drafts_folder import Copy, ImapDrafts
 from .inbox.imap import MailError
-from .life import REMINDER_DONE, Life
+from .life import REMINDER_DONE, RESTART_SEEN, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
@@ -155,6 +158,7 @@ from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .taint import LinkFilter, Outside, pages_outside, said_by_owner
+from .saving import Saver
 from .threads import MAIN, Chat
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -169,6 +173,17 @@ MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she ca
 MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
 MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
+DISK_CARD = "card_disk_full"  # a change couldn't be saved, or there is no room left to save one (saving.py)
+DISK_TITLES = {"waiting": "June couldn't save a change", "full": "The disk is full", "nearly": "The disk is nearly full"}
+DISK_WORDS = {  # what June says in the chat each time what is wrong with saving changes (the card holds the full sentence)
+    "waiting": "I couldn't save a change. It is on now, but a restart would undo it. I'll save it as soon as I can.",
+    "full": "The disk is full. A change you make now may not be saved. Free some space on the server's disk.",
+    "nearly": "The disk is nearly full. Free some space on the server's disk, so changes keep saving.",
+    "saved": "Saved. What you changed is on the disk now, so a restart keeps it.",
+    "room": "There is room on the disk again.",
+}
+SAVE_LOOK_SECONDS = 2.0  # how often what couldn't be saved is tried again, while any of it waits: no request is needed
+SAVE_RESERVE_SECONDS = 30.0  # and, when nothing waits, how often the reserve is looked after
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
 
@@ -220,12 +235,42 @@ CONFIRMED = re.compile(
     r"confirmation number|we've received your order|we have received your order)\b",
     re.IGNORECASE,
 )
+# A page that says an order, a booking, a donation or a payment was just made: the look after a click nothing had held as a purchase.
+PLACED = re.compile(
+    r"\b(?:thank you for (?:your|the) (?:order|purchase|payment|donation|booking|reservation)|"
+    r"thanks for (?:your|the) (?:order|purchase|payment|donation|booking|reservation)|"
+    r"(?:order|booking|reservation|purchase|payment|donation|subscription) (?:is |was |has been )?"
+    r"(?:confirmed|placed|received|complete|completed|successful)|"
+    r"order confirmation|booking confirmation|we(?:'ve| have) received your (?:order|payment)|you(?:'re| are) (?:all )?booked)\b",
+    re.IGNORECASE,
+)
 PURCHASE = re.compile(
     r"\b(buy|purchase|pay|place (?:your |my )?order|order now|complete (?:your |my )?(?:order|purchase)|donate|subscribe)\b",
     re.IGNORECASE,
 )
 MOST_SEND = 1000  # longer than this can't be shown in full on an approval card
 ASK = "ask"  # a browser step the gate wants their OK for: it gets a card
+
+
+def too_far_to_show(goes_to: str) -> str:
+    """The refusal for a click or send that goes to an address too long for the card to show (whatever the card can't show could
+    be carrying data off the page), or an empty string when it fits."""
+    if len(goes_to) > MOST_SEND:
+        return f"That goes to an address too long to show them ({len(goes_to)} characters), so June won't do it."
+    return ""
+
+
+class HandOver(Exception):
+    """A click or form send June does not do herself: it could spend money, and there is no total she can show them. The
+    browser tool hands the page to them, and tells the model ``words``."""
+
+    def __init__(self, words: str) -> None:
+        super().__init__(words)
+        self.words = words
+
+
+class Halted(Exception):
+    """A Desk task is stopped from outside its own loop: a click placed an order that nothing had held as a purchase."""
 
 log = logging.getLogger("june.state")
 
@@ -304,6 +349,10 @@ class State:
         self.cards.on_extra = self._charged_more
         # A config file means a real home server: your data or nothing, never sample data.
         self.real = settings.source is not None
+        # One way to write a change that matters, for every store that does (saving.py): app.py hands it to them.
+        self.saver = Saver(settings.server.data_dir if self.real else None)
+        self.saver.on_news = self._disk_news
+        self._saver_job: asyncio.Task | None = None
         # Held while June runs, so `june places apply` and `undo` (they change the importer's notes on disk) can't run next to her.
         self._data_lock = hold_data_folder(settings.server.data_dir) if self.real else None
         for ref in sample.IMAGES.values():
@@ -543,6 +592,8 @@ class State:
         if self.real:
             self.suggestions.resume()
             self.inbox.start()
+        if self.real:
+            self._tell_restart()
         self.checkins.start()
         self.cards.start()  # one-time cards: their charges are looked at until each is closed
         self.schedule.start()
@@ -552,8 +603,73 @@ class State:
         self.worker.start()
         self.notifier.start()
         self.brain_watch.start()
+        self.outlook.start()  # a clear Keys owes from before is tried again
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
+        if self.real:
+            self.saver.start()  # the reserve
+            self._saver_job = asyncio.create_task(self._keep_trying())
+
+    _RESTART_WORDS = {
+        "failed": "I restarted before that finished. It may or may not have happened. Check before asking again.",
+        "expired": "I restarted before you answered that. Ask again if you still want it.",
+    }
+
+    def _tell_restart(self) -> None:
+        """Say in plain words what a restart ended: a line in the chat the card came from, an entry in What June Did.
+        Once each: the activity key and the message id are the same on every start, so a second start adds nothing."""
+        self._tell_tasks_cut_off()
+        ended, self.proposals.ended_by_restart = self.proposals.ended_by_restart, []
+        for proposal_id in ended:
+            proposal = self.proposals.get(proposal_id)
+            if proposal.status not in self._RESTART_WORDS:
+                continue
+            title = proposal.title[0].lower() + proposal.title[1:] if proposal.title else "a request"
+            try:
+                self.activity.record(
+                    "other", f"Did not finish: {title}" if proposal.status == "failed" else f"Did not run: {title}",
+                    detail=proposal.result, key=f"restart:{proposal_id}",
+                )
+                where = self._raised_in(proposal_id)
+                if where is None:  # not from a chat (or a Desk task, which says it itself)
+                    continue
+                message_id = f"msg_say_restart_{proposal_id}"
+                if message_id in {m.id for m in self.messages} | self.chat.message_ids():
+                    continue
+                self.keep(Message(
+                    id=message_id, role="june", text=self._RESTART_WORDS[proposal.status], created_at=clock.now(),
+                    where="local", memory=[], tools=[], skills=[], model="",
+                ), where)
+            except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
+                log.warning("Could not say that a restart ended %s (%s)", proposal_id, type(problem).__name__)
+
+    def _tell_tasks_cut_off(self) -> None:
+        """A Desk task a restart cut off: a line in the chat, an entry in What June Did and a push, once (the activity key and
+        the message id are the same on every start)."""
+        ended, self.tasks.ended_by_restart = self.tasks.ended_by_restart, []
+        for task_id in ended:
+            try:
+                task = self.tasks.get(task_id).task
+                title = task.title[:80]
+                self.activity.record("other", f"Did not finish: {title[0].lower() + title[1:] if title else 'a task'}",
+                                     detail="June restarted while it was running.", key=f"restart:{task_id}")
+                message_id = f"msg_say_restart_{task_id}"
+                if message_id not in {m.id for m in self.messages}:
+                    self.keep(Message(
+                        id=message_id, role="june", text=f"I restarted before “{title}” finished. Start it again if you still need it.",
+                        created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model="",
+                    ))
+                self.notifier.task_changed(task)
+            except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
+                log.warning("Could not say that a restart ended %s (%s)", task_id, type(problem).__name__)
+
+    def _raised_in(self, proposal_id: str) -> str | None:
+        """The thread of the chat message that raised this card, or None if no chat message did (or a Desk task did)."""
+        for thread, messages in [(MAIN, self.messages), *self.chat.messages.items()]:
+            for message in messages:
+                if any(p.id == proposal_id for p in message.proposals or []):
+                    return None if message.text.startswith("A Desk task needs") else thread
+        return None
 
     def close_streams(self) -> None:
         """Ask every open event stream to end. Safe to call from a signal handler."""
@@ -568,6 +684,12 @@ class State:
         if style_job is not None:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
+        saver_job, self._saver_job = self._saver_job, None
+        if saver_job is not None:
+            saver_job.cancel()
+            await asyncio.gather(saver_job, return_exceptions=True)
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.saver.retry)  # one last try: space freed just before a restart still saves what waited
         await self.notifier.stop()
         await self.brain_watch.stop()  # its late answers are chat turns: before the chat stops
         await self.chat.stop()
@@ -650,11 +772,20 @@ class State:
         autonomy = self.gate.sentinel.autonomy
         return autonomy is None or autonomy.send_mail
 
-    async def save_to_mail(self, draft_id: str, turn: dict | None = None, *, owner: bool = False, undo: bool = False) -> tuple[Draft, str]:
+    async def save_to_mail(
+        self, draft_id: str, turn: dict | None = None, *, owner: bool = False, undo: bool = False, approver=None,
+        cards: list[Proposal] | None = None,
+    ) -> tuple[Draft, str]:
         """Put an email draft in the owner's own Drafts folder, or (``undo``) take its copy out. Returns the draft and
         a word for the model or the log. Through the gate as ``mail.draft``: the owner's own tap is enough
-        (``owner``), and June on her own follows the Save drafts group and the taint rule. Raises ``ApiError``: 422 for
-        anything but an email, 409 when the gate holds it, 503 when the mailbox can't be reached."""
+        (``owner``), and June on her own follows the Save drafts group and the taint rule. A save the gate holds is
+        offered to the owner on a card (added to ``cards``, for the reply to show), or asked in a Desk task
+        (``approver``): nothing is filed until they say yes.
+
+        Every save and every removal is said in What June Did from here, where it is done (``_filed``, ``_taken_out``),
+        with the Undo that keeps the folder and the app in step. Raises ``ApiError``: 422 for anything but an email,
+        409 when the gate holds it, or when the copy was changed in their mail app and so was left there (the owner is
+        told), 503 when the mailbox can't be reached."""
         draft = self.drafts.get(draft_id)
         if draft.kind != "email":
             raise ApiError(422, "invalid_request", "Only an email can go in your Drafts folder")
@@ -673,25 +804,90 @@ class State:
         async def tap(decision) -> str | None:
             return "tap"  # the owner pressed Save: that is the approval
 
-
         try:
             acted = await self.gate.act("mail.draft", target, "undo" if undo else "", turn, hand, ask=tap if owner else None, says=[target, draft.subject or "", draft.text])
         except MailError as problem:
             raise ApiError(503, "unavailable", str(problem)) from None
         if acted.waiting:
-            return draft, "That needs their OK first, so it waits: tell them what you'd save, and do it when they ask."
+            return await self._offer_save(draft, hand, acted, target, turn if turn is not None else {}, approver, cards, replaced=copy is not None)
         if not acted.ran:
             code = "paused" if acted.decision.rule == "paused" else "conflict"
             raise ApiError(409, code, acted.why_not or "Saving drafts isn't allowed right now")
         if undo:
-            said = {
-                "removed": "Taken out of the Drafts folder.",
-                "gone": "It was already gone from the Drafts folder.",
-                "changed": "You changed it in your mail app, so June left it there. It's yours now.",
-            }.get(acted.value, "Taken out of the Drafts folder.")
-            return self.drafts.unsaved(draft_id), said
-        saved = self.drafts.saved(draft_id, dataclasses.asdict(acted.value))
-        return saved, "Saved in their Drafts folder, not sent."
+            return self._taken_out(draft, acted.value, owner)
+        return self._filed(draft, acted.value, by_owner=owner, replaced=copy is not None), "Saved in their Drafts folder, not sent."
+
+    @staticmethod
+    def _say(write, *args, **fields) -> None:
+        """Say something in What June Did. The log is a bonus: it never fails what was asked."""
+        try:
+            write(*args, **fields)
+        except Exception as problem:  # noqa: BLE001
+            log.warning("Couldn't say what June did (%s)", type(problem).__name__)
+
+    def _filed(self, draft: Draft, copy: Copy, *, by_owner: bool, replaced: bool, key: str | None = None) -> Draft:
+        """A copy of this draft is in the owner's Drafts folder. The draft keeps where it is, and What June Did says so,
+        with the Undo that takes the copy out again (and that is only offered while this is the copy that is there)."""
+        saved = self.drafts.saved(draft.id, dataclasses.asdict(copy))
+        self.drafts.settle_save(draft.id)  # saved, so a card that asked to is not needed
+        self._say(self.changes.draft_saved, saved, copy, by_owner=by_owner, replaced=replaced, key=key)
+        return saved
+
+    def _taken_out(self, draft: Draft, how: str, owner: bool) -> tuple[Draft, str]:
+        """The copy was taken out of the Drafts folder (``removed``), was gone already (``gone``), or was left there
+        because they changed it in their mail app (``changed``). The draft stops pointing at it in each case. A copy
+        that was left says so to the owner, as an error with the words: an answer that reads as done would have them
+        think it was removed."""
+        said = {
+            "removed": "Taken out of the Drafts folder.",
+            "gone": "It was already gone from the Drafts folder.",
+            "changed": "You changed it in your mail app, so June left it there. It's yours now.",
+        }.get(how, "Taken out of the Drafts folder.")
+        unsaved = self.drafts.unsaved(draft.id)
+        if how == "removed":
+            self._say(self.changes.draft_unsaved, draft)
+        if how == "changed" and owner:
+            raise ApiError(409, "conflict", said)
+        return unsaved, said
+
+    async def _offer_save(
+        self, draft: Draft, hand, acted, target: str, turn: dict, approver, cards: list[Proposal] | None, *, replaced: bool,
+    ) -> tuple[Draft, str]:
+        """June's own save, held by the gate (the Save drafts group says ask, or the turn read outside text). The owner is
+        offered it on a card in the chat (added to ``cards``), or asked in a Desk task. Nothing is filed until they say yes,
+        and what they say yes to is what is filed: an edit of the draft, a save by hand or taking the draft away withdraws the
+        card (``Drafts.offer_save``)."""
+        card_id = f"prop_keep_{secrets.token_hex(6)}"
+        to = draft.to or []  # what the card shows
+
+        def done(copy: Copy) -> tuple[bool, str]:
+            self._filed(self.drafts.get(draft.id), copy, by_owner=True, replaced=replaced, key=f"proposal:{card_id}")
+            return True, "Saved in your Drafts folder. Not sent."
+
+        details = [
+            ProposalDetail(id="to", label="To", value=", ".join(to) or "No one yet", editable=False),
+            ProposalDetail(id="subject", label="Subject", value=draft.subject or "No subject", editable=False),
+            ProposalDetail(id="text", label="Draft", value=draft.text, editable=False),
+        ]
+        said, _, _, card = await self._keep_after_ok(
+            acted, hand, target, "Save a draft in your Drafts folder", details, approver, turn, done,
+            kind="other", no="They said no. Don't save it.", skipped="skipped saving a draft", outcome="Saved", summary=f"A draft to {target or 'no one yet'}"[:200],
+            most=MOST_DRAFT + 400, proposal_id=card_id,
+        )
+        if card is None:  # asked in a Desk task, or too long to show: ``said`` is how that went
+            return draft, said
+        self.drafts.offer_save(draft.id, card.id)
+        if cards is not None:
+            cards.append(card)
+        source = turn.get("tainted")
+        held = (
+            f"{self._WAITS.get(source, 'You read something from outside in this turn')}, so saving"
+            if acted.decision.rule == "taint" and isinstance(source, str) else "Saving"
+        )
+        return draft, (
+            f"{held} it in their Drafts folder needs their OK first. A card with the draft is waiting for them in this chat. "
+            "Tell them in a few words that the draft is ready and the card saves it."
+        )
 
     # --- Reminders on the phone (contract 0.9) ---
 
@@ -809,6 +1005,9 @@ class State:
             if not acted.ran:
                 raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
             return acted.value
+        if action_id == RESTART_SEEN and card.proposal_id:
+            self.proposals.acknowledge(card.proposal_id)
+            return card.model_copy(update={"actions": []})
         raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
     # --- feedback ---
@@ -1259,16 +1458,23 @@ class State:
             # replaces it in `done` if the voice check changes anything.
             answer: dict = {}
             check()
+            held: list[str] | None = [] if watch.may_ask_again() else None  # words kept back until the facts check has passed
             async for kind, value in brain.turn(prompt, offered):
                 if kind == "text":
                     if self.gate.tainted(turn):
                         value = links.feed(value)  # after outside text, no address June put together reaches the phone
                     if value:
-                        yield "delta", value
+                        if held is None:
+                            yield "delta", value
+                        else:
+                            held.append(value)
                 else:
                     answer = value
             if self.gate.tainted(turn) and (rest := links.flush()):
-                yield "delta", rest
+                if held is None:
+                    yield "delta", rest
+                else:
+                    held.append(rest)
             calls = answer.get("tool_calls") or []
             self.trace.round(len(calls), answer.get("content"))
             if not calls:
@@ -1278,8 +1484,12 @@ class State:
                     draft = tidy((await brain.call(prompt, offered, choice="none")).get("content") or "")
                 if watch.unchecked(draft, prompt):  # a fact with nothing looked up: once, "look it up first"
                     draft = ""
-                    continue
+                    continue  # (what was held is dropped: the app never saw this first answer)
+                for piece in held or ():
+                    yield "delta", piece
                 break
+            for piece in held or ():  # it called tools: what it said first is not an answer to check
+                yield "delta", piece
             prompt.append(_assistant_turn(answer, calls))
             for call in calls:
                 check()
@@ -1454,7 +1664,9 @@ class State:
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
-                about, fact = str(args.get("about", "")).strip(), str(args.get("fact", "")).strip()
+                if not isinstance(args.get("about", ""), str) or not isinstance(args.get("fact", ""), str):
+                    return "Those arguments weren't JSON. Try again.", None, None, None  # a number, an id or a list is told, never saved as a page
+                about, fact = args.get("about", "").strip(), args.get("fact", "").strip()
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
@@ -1599,9 +1811,11 @@ class State:
                     return self._held(acted, turn)
                 said, line = acted.value
                 made = turn.pop("draft_id", None) if turn is not None else None  # taken out, so a later call can't reuse it
+                card = None
                 if name == "draft" and args.get("save_to_mail") and made:
-                    said += " " + await self._save_for_model(made, turn)
-                return said, line, None, None
+                    note, card = await self._save_for_model(made, turn, approver)
+                    said += " " + note
+                return said, line, None, card  # the card, when the save needs their OK, shows in the chat
             if self.packages.owns(name):
                 return await self._app_tool(name, args, approver, turn)
             if self.mcp.owns(name):
@@ -1621,13 +1835,15 @@ class State:
             return f"Not saved: {problem}", None, None, None
         return f"There's no tool called {name}.", None, None, None
 
-    async def _save_for_model(self, draft_id: str, turn: dict) -> str:
-        """June asked for her draft to go in the owner's Drafts folder: what to tell the model about how that went."""
+    async def _save_for_model(self, draft_id: str, turn: dict, approver=None) -> tuple[str, Proposal | None]:
+        """June asked for her draft to go in the owner's Drafts folder: what to tell the model about how that went, and
+        the card when the save needs their OK."""
+        cards: list[Proposal] = []
         try:
-            _, said = await self.save_to_mail(draft_id, turn)
+            _, said = await self.save_to_mail(draft_id, turn, approver=approver, cards=cards)
         except ApiError as problem:
-            return f"It was not saved in their Drafts folder: {problem.message}"
-        return said
+            return f"It was not saved in their Drafts folder: {problem.message}", None
+        return said, cards[0] if cards else None
 
     # What the model is told when the gate holds a write back because the turn read outside text.
     _WAITS = {
@@ -1651,6 +1867,7 @@ class State:
     async def _keep_after_ok(
         self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done, *,
         kind: str = "other", no: str = "They said no. Don't keep it.", skipped: str | None = None, outcome: str | None = None, summary: str | None = None, most: int | None = None,
+        proposal_id: str | None = None,
     ):
         """A note, a skill or a file the gate wants their OK for: an approval in a Desk task, a card in chat, showing
         all of it. ``done(value)`` says how it went once written: (ok, what to say)."""
@@ -1672,7 +1889,7 @@ class State:
                 return self._not_done(str(stop))
             return said, ToolLine(summary=title[:70]) if ok else None, None, None
         proposal = Proposal(
-            id=f"prop_keep_{secrets.token_hex(6)}",
+            id=proposal_id or f"prop_keep_{secrets.token_hex(6)}",  # given up front when ``done`` needs it (a key for What June Did)
             kind=kind,
             title=title,
             summary=(summary or why + " waits for your OK.")[:200],
@@ -2095,6 +2312,34 @@ class State:
         if (jobs := getattr(self, "jobs", None)) is not None:
             jobs.task_ended(task)  # a run of a job that failed after it started
 
+    async def _keep_trying(self) -> None:
+        """What couldn't be written is tried again every couple of seconds while any of it waits, so it is saved by itself once
+        there is room, with no request and no other save needed; and the reserve is looked after every half minute (saving.py)."""
+        quiet = 0.0
+        while True:
+            await asyncio.sleep(SAVE_LOOK_SECONDS)
+            quiet += SAVE_LOOK_SECONDS
+            if not self.saver.pending and quiet < SAVE_RESERVE_SECONDS:
+                continue
+            quiet = 0.0
+            try:
+                await asyncio.to_thread(self.saver.retry)
+            except Exception:
+                log.exception("Couldn't try to save again")
+
+    def _disk_news(self, kind: str, words: str) -> None:
+        """What is wrong with saving came, changed or went (saving.py): a card on Today while it lasts, and a line in the chat each time."""
+        if kind in DISK_TITLES:
+            self.today.put(
+                Card(id=DISK_CARD, kind="home_lab", tag="Home lab", pebble="clay", title=DISK_TITLES[kind], body=words, actions=[], sources=[], created_at=clock.now())
+            )
+        else:
+            self.today.remove(DISK_CARD)
+        self.keep(
+            Message(id=f"msg_checkin_disk_{uuid4().hex}", role="june", text=DISK_WORDS[kind], created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model=""),
+            MAIN,
+        )
+
     def _proposal_changed(self, proposal: Proposal) -> None:
         if getattr(self, "notifier", None) is not None:  # not yet, while the sample proposals are being added
             self.notifier.proposal_changed(proposal)
@@ -2229,6 +2474,8 @@ class State:
             if self.browser.state == "needs_you":
                 return "June asked them for help in the browser and they haven't handed it back. Don't use it yet.", None, None, None
             return "They have the browser right now. Don't use it until they hand it back.", None, None, None
+        except BrowserMissing:
+            return "June's browser isn't installed on the home server. Tell them it needs setting up (june install-browser).", None, None, None
         except Exception as problem:
             log.warning("The browser didn't start: %s", problem)
             if _in_a_container():
@@ -2250,6 +2497,14 @@ class State:
             log.warning("A browser step took too long; restarting the browser")
             await self.browser.close()
             return "That page stopped responding, so the browser was restarted. Open the page again if you need it.", None, None, None
+        except HandOver as hand:
+            # June won't do this click, and there's nothing she can show: the page is theirs, as a checkout she doesn't pay for is.
+            said, line, chip, proposal = await self._browser_tool(
+                "browser_ask_for_help", {"note": "Do this step yourself, then hand the browser back"}, approver, turn, read_before
+            )
+            if line is None:  # the gate held the hand-off back: nothing was handed over
+                return said, None, chip, proposal
+            return (hand.words if approver is None else said), ToolLine(summary="handed this click to them"), chip, proposal
         except Exception as problem:
             # Never the error's own words: a page can put text in them, and some quote what was typed.
             log.info("A browser step failed: %s", type(problem).__name__)
@@ -2356,9 +2611,17 @@ class State:
             if len(text) > MOST_SEND:
                 return f"That's too long to ask about ({len(text)} characters). Shorten it to {MOST_SEND} or less.", None, None, None
             kind = "browser.search" if info.get("search") else "browser.submit" if submit else "browser.type"
+            cost, site_card = None, False
+            if submit and not info.get("search"):  # a form send can place an order too
+                cost, site_card, refused = await self._check_spending(backend, info, label, args, False)
+                if refused:
+                    return refused, None, None, None
+                if cost is not None:
+                    kind = "browser.checkout"
             return await self._ask_first(
                 backend, ref, label, why, approver, text=text, submit=submit, goes_to=origin_of(info.get("sends_to") or "") if submit else "",
-                hold=hold, kind=kind, tainted=read_before,
+                hold=hold, kind=kind, tainted=read_before, cost=cost, page_total=cost is not None, site_card=site_card,
+                recheck=submit and not info.get("search") and cost is None,
             )
         # Only somewhere-to-go links and show-or-hide toggles go at once. Any other control can change
         # something, whatever the page calls it, so it waits for their OK.
@@ -2370,34 +2633,103 @@ class State:
         if href and not spends and not risky(label) and not risky(href):
             # A plain link: go to its address, so no click script on the page runs. It is on the page, not composed.
             return await go(href, composed=False)
-        free = info.get("toggle") and not risky(label)
+        free = info.get("toggle") and not info.get("submits") and not risky(label)  # a "toggle" that sends a form is a button
         searches = info.get("submits") and info.get("search")
         if spends:
             free = searches = False  # a cost always gets its card, its cap and Face ID
-        if not (free or searches):
-            cost = None
-            if spends:
-                amount = str(args.get("amount", "")).strip()
-                currency = str(args.get("currency", "")).strip().upper()
-                if not re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) or not re.fullmatch(r"[A-Z]{3}", currency):
-                    return (
-                        "This looks like it spends money. Read the total on the page, then call browser_click again "
-                        "with amount (like 42.50) and currency (like USD), so their card shows the cost.",
-                        None,
-                        None,
-                        None,
-                    )
-                cost = Money(amount=amount, currency=currency)
-            return await self._ask_first(
-                backend, ref, label, why, approver, cost=cost, goes_to=info.get("href") or origin_of(info.get("sends_to") or ""), hold=hold,
-                kind="browser.checkout" if cost else "browser.click", tainted=read_before,
-            )
+        if not free:
+            # A click spends unless the server can show that no money moves: it reads the page (the total too), and nothing
+            # the model passes can lower that, nor what a page calls a control. A search form sends a form like any other: it
+            # goes at once only when nothing on the page makes it a spending step.
+            cost, site_card, refused = await self._check_spending(backend, info, label, args, bool(spends))
+            if refused:
+                return refused, None, None, None
+            if cost is not None or not searches:
+                return await self._ask_first(
+                    backend, ref, label, why, approver, cost=cost, goes_to=info.get("href") or origin_of(info.get("sends_to") or ""), hold=hold,
+                    kind="browser.checkout" if cost else "browser.click", tainted=read_before, page_total=cost is not None, site_card=site_card,
+                    recheck=cost is None,
+                )
         why_not = await now("browser.click", backend.url, hands.click(backend, ref))
         if why_not == ASK:  # the strict profile, say: a card like any other click
             return await self._ask_first(backend, ref, label, why, approver, hold=hold, kind="browser.click", decision=asked_for[-1])
         if why_not:
             return self._not_done(why_not)
         return await page(f"clicked {label}")
+
+    @property
+    def _signed_in(self) -> set[str]:
+        """The sites June signed in to (or began to): a click on one of them can spend what the site holds for that account."""
+        return self.__dict__.setdefault("_signed_in_sites", set())
+
+    def _signed_in_here(self, url: str) -> bool:
+        host = domain_of(url)
+        return any(host == site or host.endswith("." + site) or site.endswith("." + host) for site in self._signed_in if host)
+
+    async def _check_spending(self, backend, info: dict, label: str, args: dict, said: bool) -> tuple[Money | None, bool, str]:
+        """Whether this click or form send is a spending step, and what it may do (issue 573, claim SPD-8). It is one unless the
+        server can show that no money moves: it reads the page (``browser.spending_reasons``), and nothing the model passes can
+        lower that. Returns ``(cost, site_card, "")`` for a spending step June may ask about, with the total the page shows and
+        whether the site would charge a card it already holds; ``(None, False, "")`` when it is not one; ``(None, False, why)``
+        when June doesn't do it and says why. Raises ``HandOver`` when there is nothing she can show: no total, or a card the
+        site holds and no switch for it."""
+        from decimal import Decimal
+
+        goes_to = info.get("href") or origin_of(info.get("sends_to") or "")
+        if refusal := too_far_to_show(goes_to):  # the card could not show where it goes, so there is nothing to ask about
+            return None, False, refusal
+        signals = await backend.page_signals()
+        text = await backend.all_text()
+        reasons = spending_reasons(
+            said=said, signals=signals, signed_in=self._signed_in_here(backend.url), address=backend.url,
+            goes_to=f"{info.get('sends_to') or ''} {info.get('target') or ''}", words=f"{label} {info.get('words') or ''}", text=text,
+        )
+        if not reasons:
+            return None, False, ""
+        card_field = bool(signals.get("card_field"))
+        totals = page_totals(text, self.settings.actions.currency)
+        amount, currency = str(args.get("amount", "")).strip(), str(args.get("currency", "")).strip().upper()
+        given = amount if re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) else ""
+        if given:  # the model's amount is only compared with what the page shows
+            total = next((t for t in totals if Decimal(t[0]) == Decimal(given) and (not currency or t[1] == currency)), None)
+            if total is not None and any(Decimal(other[0]) > Decimal(total[0]) for other in totals):
+                total = None  # the page shows a larger figure, and that is the one that may be approved
+            if total is None and totals:
+                shown = " or ".join(f"{found} {unit}" for found, unit in sorted(totals, key=lambda t: Decimal(t[0]), reverse=True)[:3])
+                return None, False, f"The page's total is {shown}, not {given}{' ' + currency if currency else ''}, so June did not click. Read the page again."
+        else:
+            total = totals[0] if len(set(totals)) == 1 else None
+        if total is None:
+            raise HandOver(
+                "June did not click that. It could spend money, and the page shows no total she can read. They have a card on Today "
+                "and can take over from the app. Tell them what you were doing in a few words, and do not use the browser until "
+                "they hand it back."
+            )
+        if not card_field and not (self.settings.actions.pay_with_saved_card and self.gate.sentinel.caps_set()):
+            raise HandOver(
+                "June did not click that. It could charge a card the site already holds, and she only does that when paying with a "
+                "saved card is switched on and both spending caps are set. They have a card on Today and can take over from the "
+                "app. Tell them what you were doing in a few words, and do not use the browser until they hand it back."
+            )
+        return Money(amount=total[0], currency=total[1]), not card_field, ""
+
+    def _order_slipped(self, domain: str, url: str, approval: str) -> str:
+        """An approved click that nothing had held as a purchase was followed by a page that reads as an order placed: spending of
+        an amount nobody knows. June stops, says which site at once, and the log says so. A miss should be loud."""
+        words = f"That click placed an order on {domain}, and June did not know it would spend money, so she stopped. Check the order on {domain}."
+        self.gate.sentinel.record(
+            "browser.checkout", url, "an order was placed by a click that was not held as a purchase, and an unknown amount was spent",
+            approval=approval if approval not in ("", "desk") else None,
+        )
+        self._june_says(words)
+        task = ACTING.get().task
+        try:
+            run = self.tasks.get(task) if task else None
+        except ApiError:
+            run = None
+        if run is not None:  # a Desk task stops at its next step
+            run.halted = f"a click on {domain} placed an order that June did not know would spend money"
+        return words
 
     async def _ask_first(
         self,
@@ -2414,12 +2746,15 @@ class State:
         kind: str = "browser.click",
         tainted: bool = False,
         decision=None,
+        page_total: bool = False,
+        site_card: bool = False,
+        recheck: bool = False,
     ):
         """A click or a send that waits for their OK. The OK is for this very element on this very page:
-        if the page changes or reloads in between, nothing happens. ``kind`` is what it passes the gate as."""
-        if len(goes_to) > MOST_SEND:
-            # Whatever the card can't show could be carrying data off the page.
-            return f"That goes to an address too long to show them ({len(goes_to)} characters), so June won't do it.", None, None, None
+        if the page changes or reloads in between, nothing happens. ``kind`` is what it passes the gate as. ``recheck``: the
+        page was no spending step when this was asked, and if it is one when the OK comes, nothing happens."""
+        if refusal := too_far_to_show(goes_to):
+            return refusal, None, None, None
         url, domain = backend.url, domain_of(backend.url)
         pin = await backend.mark(ref)
         if pin is None:
@@ -2440,6 +2775,8 @@ class State:
         if goes_to:
             # Where it really goes, which the page's own label can't change.
             details.append(ProposalDetail(id="goes_to", label="Goes to", value=goes_to, editable=False))
+        if page_total and cost is not None:  # the server read it from the page: say whose word it is
+            details.append(ProposalDetail(id="total", label="Total, as the page says", value=f"{cost.amount} {cost.currency}", editable=False))
 
         fingerprint = await backend.marked_print(pin)
         if fingerprint is None:
@@ -2460,7 +2797,15 @@ class State:
                 return False, "The page changed, so nothing happened. Ask June again."
             if cost is not None and not shows_total(await browser.all_text(), cost.amount, cost.currency):
                 return False, f"The total on the page isn't {cost.amount} {cost.currency} anymore, so nothing was bought. Ask June again."
+            before = await browser.all_text() if cost is None else ""  # to tell an order this click placed from one already there
+            if recheck and cost is None and spending_reasons(
+                said=False, signals=await browser.page_signals(), signed_in=self._signed_in_here(browser.url), address=browser.url,
+                goes_to=goes_to, words=label, text=before,
+            ):  # the page became one that could spend while the request waited: nothing happens, and June asks again
+                return False, "The page changed, so nothing happened. Ask June again."
             hand = hands.type_marked(browser, pin, text, submit) if typing else hands.click_marked(browser, pin)
+            if cost is not None and approval:  # right before the click that spends: a stop earlier than this moved nothing
+                hand = hands.marking(hand, lambda: self.proposals.spending(approval))
             try:
                 done = await self.gate.do(decision, hand, target=url, approval=approval, cost=amount)
             except Refused as stop:
@@ -2470,6 +2815,14 @@ class State:
                 return False, "It didn't go through. Look at the page in the browser before trying again."
             if not done:
                 return False, "The page changed, so nothing happened. Ask June again."
+            if cost is None and (submit or not typing):
+                try:
+                    await browser.settle()
+                    after = await browser.all_text()
+                except Exception:  # the page moved on while it was read: the click went through, and there is nothing to compare
+                    after = ""
+                if PLACED.search(after) and not PLACED.search(before):  # it was not held as a purchase, and an order was placed
+                    return False, self._order_slipped(domain, url, approval)
             if typing:
                 return True, "Sent." if submit else "Typed it."
             return True, "The click went through."
@@ -2492,6 +2845,7 @@ class State:
         proposal = self._browser_proposal(
             title, why or "June wants to do this", details, act, cost=cost, carry_on=not in_task,
             expires_in=BROWSER_HELP_WAIT if in_task else None, intent=(decision.kind, domain_of(url), origin_of(url)),
+            pays_from="A card the site already has on file. The total is what the page says." if site_card else None,
         )
         if in_task:
             # Spending goes through the card in chat, with the spending checks; the task waits for it.
@@ -2589,6 +2943,8 @@ class State:
                 # Checked again inside, right before the password goes in: the page can move meanwhile.
                 hand = hands.fill_login(browser, account.username, password, page_url)
                 outcome = await self.gate.do(decision, hand, target=site, approval=approval)
+                if outcome in ("signed_in", "filled", "username_first"):
+                    self._signed_in.add(domain_of(page_url))  # a click on this site can spend what it holds for the account
             except Refused as stop:
                 return False, str(stop)
             except Exception as problem:
@@ -2709,6 +3065,7 @@ class State:
                 details = await asyncio.to_thread(self.passwords.card, card.id, GateRecord(decision.id, approval, origin, amount))
             except PasswordsUnavailable as problem:
                 return False, str(problem)
+            self.proposals.spending(approval)  # the real card goes into the page next: from here no one can say that nothing was paid
             try:
                 hand = hands.fill_card(browser, details, origin)
                 outcome = await self.gate.do(decision, hand, target=url, approval=approval, cost=amount, spends=False)
@@ -2845,8 +3202,9 @@ class State:
                     why = f"The total changed after the card went in, so June didn't place the order. It's no longer {amount} {currency}."
                 else:
                     try:  # the step that spends: the gate checks the caps once more and holds the cost, then the card opens
-                        placed = bool(await self.gate.do(
-                            decision, hands.open_card_and_press(self.cards, card.id, browser, pin), target=url, approval=approval, cost=amount,
+                        placed = bool(await self.gate.do(  # once it is open, a failure may have paid: its cost stays counted from there
+                            decision, hands.open_card_and_press(self.cards, card.id, browser, pin, lambda: self.proposals.spending(approval)),
+                            target=url, approval=approval, cost=amount,
                         ))  # fmt: skip
                     except Refused as stop:
                         why = f"The card went in, but June didn't place the order: {str(stop).rstrip('.')}. Check the browser."
@@ -2963,9 +3321,17 @@ class State:
         who = ACTING.get()  # the reply it carries on, for grants
 
         async def run() -> tuple[bool, str]:
-            if self._tightened(answering, was):  # the OK came after your settings got stricter: it doesn't happen
-                return False, "Your privacy settings changed, so this didn't run."
-            ok, said = await action(proposal.id)  # the approval the gate records
+            ok = False
+            try:
+                if self._tightened(answering, was):  # the OK came after your settings got stricter: it doesn't happen
+                    return False, "Your privacy settings changed, so this didn't run."
+                ok, said = await action(proposal.id)  # the approval the gate records
+            finally:
+                # A purchase that ended before its order step moved no money: it stops counting toward the day. Each way to spend
+                # says ``spending`` right before its step (the click, the real card going in, the one-time card opening), and
+                # from there nothing is given back.
+                if cost and not ok:
+                    self.proposals.not_spent(proposal.id)
             if ok and carry_on:
                 self._carry_on(asked, brain=answering, was=was, who=who)
             return ok, said
@@ -3259,8 +3625,9 @@ class State:
                 if self._handback is asyncio.current_task():
                     self._handback = None  # this wait is over: a new ask for help from the turn below waits on its own
                 if not handed_back:
-                    if sign_in_handback is not None:
-                        self.browser.stop_waiting()
+                    self.browser.stop_waiting()  # nobody came: the browser is free again, whatever June asked for
+                    if sign_in_handback is None:  # a sign-in page that went stale is quiet, as it was; help they didn't give is said
+                        self._june_says("I stopped waiting for you in the browser, so it is free again. Tell me if you want me to try again.")
                     return
                 if self._tightened(brain or self.brain, was):
                     return
@@ -3573,6 +3940,8 @@ class State:
             trouble = self.gate.sentinel.trouble()  # her own: a policy file she can't read, a log she can't write
             if trouble or self.gate.paused:
                 raise JunePaused(trouble)  # no words for a pause the owner asked for
+            if why := getattr(run, "halted", ""):  # a run that nothing can stop from outside has none
+                raise Halted(why)
 
         draft = ""
         try:
@@ -3625,6 +3994,10 @@ class State:
                 run.emit("step", {"summary": why})
                 self.brain_watch.look_at_gate()
             run.emit("message", dump(self._task_message(run, f"{why}, so this stopped" if why else "June is paused, so this stopped", tools, brain.where)))
+            run.emit("status", {"status": "failed"})
+            return
+        except Halted as stop:
+            run.emit("message", dump(self._task_message(run, f"{stop}, so this stopped", tools, brain.where)))
             run.emit("status", {"status": "failed"})
             return
         except ModelError as problem:
