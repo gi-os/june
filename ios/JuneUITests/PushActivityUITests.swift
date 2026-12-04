@@ -45,6 +45,27 @@ final class PushActivityUITests: XCTestCase {
         XCTAssertTrue(target.exists && target.isHittable, "Could not scroll to \(target)", file: file, line: line)
     }
 
+    /// "Cancel" is what undoing a reminder is called, so the question closes with "Keep it": never two buttons named Cancel (issue 691).
+    @MainActor
+    func testUndoingAReminderDoesNotAskWithTwoCancels() {
+        let app = launch(["-JuneTab", "today"])
+        let recap = app.buttons["See what I did"]
+        XCTAssertTrue(app.buttons["Days"].firstMatch.waitForExistence(timeout: 15), "No tabs")
+        scrollTo(recap, in: app)
+        recap.tap()
+        XCTAssertTrue(app.navigationBars["What June Did"].waitForExistence(timeout: 10))
+
+        let cancelReminder = app.buttons["undo-atv_reminder"]
+        scrollTo(cancelReminder, in: app)
+        cancelReminder.tap()
+        let asking = app.alerts.firstMatch
+        XCTAssertTrue(asking.waitForExistence(timeout: 5), "Cancelling a reminder didn't ask first")
+        XCTAssertEqual(asking.buttons.matching(identifier: "Cancel").count, 1, "Two buttons are named Cancel")
+        XCTAssertTrue(asking.buttons["Keep it"].exists, "No way to keep the reminder")
+        asking.buttons["Keep it"].tap()
+        XCTAssertFalse(element(app, "undone-atv_reminder").exists, "Keeping it undid it")
+    }
+
     @MainActor
     func testRecapCardOpensWhatJuneDidAndUndoWorks() {
         let app = launch(["-JuneTab", "today"])
