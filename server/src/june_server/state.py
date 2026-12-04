@@ -3258,8 +3258,9 @@ class State:
                 if self._handback is asyncio.current_task():
                     self._handback = None  # this wait is over: a new ask for help from the turn below waits on its own
                 if not handed_back:
-                    if sign_in_handback is not None:
-                        self.browser.stop_waiting()
+                    self.browser.stop_waiting()  # nobody came: the browser is free again, whatever June asked for
+                    if sign_in_handback is None:  # a sign-in page that went stale is quiet, as it was; help they didn't give is said
+                        self._june_says("I stopped waiting for you in the browser, so it is free again. Tell me if you want me to try again.")
                     return
                 if self._tightened(brain or self.brain, was):
                     return
