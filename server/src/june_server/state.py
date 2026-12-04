@@ -562,6 +562,7 @@ class State:
     def _tell_restart(self) -> None:
         """Say in plain words what a restart ended: a line in the chat the card came from, an entry in What June Did.
         Once each: the activity key and the message id are the same on every start, so a second start adds nothing."""
+        self._tell_tasks_cut_off()
         ended, self.proposals.ended_by_restart = self.proposals.ended_by_restart, []
         for proposal_id in ended:
             proposal = self.proposals.get(proposal_id)
@@ -585,6 +586,26 @@ class State:
                 ), where)
             except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
                 log.warning("Could not say that a restart ended %s (%s)", proposal_id, type(problem).__name__)
+
+    def _tell_tasks_cut_off(self) -> None:
+        """A Desk task a restart cut off: a line in the chat, an entry in What June Did and a push, once (the activity key and
+        the message id are the same on every start)."""
+        ended, self.tasks.ended_by_restart = self.tasks.ended_by_restart, []
+        for task_id in ended:
+            try:
+                task = self.tasks.get(task_id).task
+                title = task.title[:80]
+                self.activity.record("other", f"Did not finish: {title[0].lower() + title[1:] if title else 'a task'}",
+                                     detail="June restarted while it was running.", key=f"restart:{task_id}")
+                message_id = f"msg_say_restart_{task_id}"
+                if message_id not in {m.id for m in self.messages}:
+                    self.keep(Message(
+                        id=message_id, role="june", text=f"I restarted before “{title}” finished. Start it again if you still need it.",
+                        created_at=clock.now(), where="local", memory=[], tools=[], skills=[], model="",
+                    ))
+                self.notifier.task_changed(task)
+            except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
+                log.warning("Could not say that a restart ended %s (%s)", task_id, type(problem).__name__)
 
     def _raised_in(self, proposal_id: str) -> str | None:
         """The thread of the chat message that raised this card, or None if no chat message did (or a Desk task did)."""

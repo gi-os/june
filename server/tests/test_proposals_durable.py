@@ -450,3 +450,26 @@ def test_the_restart_card_stays_until_it_is_closed(settings, tmp_path):
                 done = again.post(f"/v1/cards/{cards[0]['id']}/actions/{cards[0]['actions'][0]['id']}")
                 assert done.status_code == 200 and done.json()["actions"] == []
                 assert not [c for c in again.get("/v1/today").json()["cards"] if c["proposal_id"] == "prop_run"]
+
+
+def test_a_desk_task_a_restart_cut_off_is_told_once_in_the_chat_and_what_june_did(settings, tmp_path):
+    real = real_settings(settings, tmp_path)
+
+    async def hang(run):
+        await asyncio.sleep(60)
+
+    async def start(june):
+        return june.tasks.create_real("Sort the photos", "local", "m", hang).id
+
+    with TestClient(create_app(real), client=("127.0.0.1", 50000)) as first:
+        token = first.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"}).json()["token"]
+        first.headers["Authorization"] = f"Bearer {token}"
+        task_id = first.portal.call(start, first.app.state.june)
+    for _ in range(2):
+        with TestClient(create_app(real), client=("127.0.0.1", 50000)) as again:
+            again.headers["Authorization"] = f"Bearer {token}"
+            assert again.get("/v1/tasks").json()[-1]["status"] == "failed"
+            lines = [m["text"] for m in again.get("/v1/chat/messages?limit=100").json() if m["id"] == f"msg_say_restart_{task_id}"]
+            assert lines == ["I restarted before “Sort the photos” finished. Start it again if you still need it."]
+            titles = [item["title"] for item in again.get("/v1/activity").json()["items"]]
+            assert titles.count("Did not finish: sort the photos") == 1
