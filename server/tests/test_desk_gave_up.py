@@ -70,6 +70,7 @@ def test_a_task_you_handed_the_browser_back_to_still_ends_done_and_says_nothing(
 def parked_run(browsing, monkeypatch):
     """A Desk task for the tools below, with a card that waits only a moment."""
     client, june, fake = browsing
+    fake.card_field = True  # a page with a card field: the click is a spending step June may ask about, not one she hands over
     monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.3)
     run = june.tasks._new("Buy the lamps", "local", "test-model")
     turn = {"run": run, "task": run.task.id}
