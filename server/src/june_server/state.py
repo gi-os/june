@@ -3813,9 +3813,12 @@ class State:
         notes = "\n\n".join(describe(page, meaningful_words(text)) for page in pages)
         asked = f"(Your notes that may bear on this:\n{notes})\n\n{text}" if notes else text
         messages = [*head, {"role": "user", "content": asked}]
-        # As in a chat turn: when the prompt holds a reply June wrote after outside text, the turn counts as having read
-        # outside text, and no address June puts together is spoken, kept or shown (the link filter).
-        tainted = bool(self.outside.carried(list(self.messages if history is None else history)))
+        # Decided as a chat turn decides it (``_taint_from_prompt``, so a new source of taint there reaches calls too): a
+        # reply June wrote after outside text, or a note that came from outside, in the prompt. Then no address June puts
+        # together is spoken, kept or shown (the link filter). A call's head holds no skills, so there are none to count.
+        turn: dict = {"tainted": False}
+        self._taint_from_prompt(turn, list(self.messages if history is None else history), pages, [], [], text)
+        tainted = self.gate.tainted(turn)
         links = self._links_in(messages)
         if timing is not None:
             timing.update(asked=asyncio.get_running_loop().time(), chars=sum(len(m["content"]) for m in messages), tainted=tainted, links=links)

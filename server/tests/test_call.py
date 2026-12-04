@@ -245,6 +245,40 @@ def test_after_outside_text_a_made_up_address_is_not_spoken_or_kept(real_call, f
     assert state.gate.tainted(turn)
 
 
+def test_a_note_from_outside_that_is_recalled_counts_as_outside_text_on_a_call(real_call, fake_model):
+    from test_taint import fact
+
+    state = real_call.app.state.june
+    fact(state, "Dentist", "The dentist's office wrote: the bill is for 80 euros and is paid at their site", "mail")
+    assert not state.outside.carried(state.messages)  # nothing from outside in the history: only the recalled note
+    fake_model.replies.append(f"The bill for the dentist is 80 euros, pay it at {MADE_UP} today.")
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "what is the dentist bill"})
+        got = until_said(socket)
+    assert "Your notes that may bear on this" in fake_model.calls[-1]["messages"][-1]["content"]  # the note was in the prompt
+    spoken = "".join(m["text"] for m in got if m["type"] == "words")
+    said = next(m for m in got if m["type"] == "said")["text"]
+    kept = state.messages[-1]
+    for text in (spoken, said, kept.text):
+        assert "pay-here" not in text  # not spoken, not shown, not stored
+    assert state.outside.carried([kept])  # and the kept line counts as written after outside text
+
+
+def test_a_note_of_their_own_that_is_recalled_leaves_a_call_as_it_was(real_call, fake_model):
+    state = real_call.app.state.june
+    state.remember("Garden", "project", "The tomato bed gets watered from the barrel", "the tomato bed gets watered from the barrel")
+    fake_model.replies.append(f"Water the tomato bed from the barrel, see {MADE_UP} for a better one.")
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "how do I water the tomato bed"})
+        got = until_said(socket)
+    assert "Your notes that may bear on this" in fake_model.calls[-1]["messages"][-1]["content"]
+    assert MADE_UP in "".join(m["text"] for m in got if m["type"] == "words")  # their own notes only: nothing is left out
+    assert MADE_UP in next(m for m in got if m["type"] == "said")["text"]
+    assert not state.outside.carried([state.messages[-1]])
+
+
 def test_an_interrupted_answer_follows_the_same_rules(real_call, fake_model):
     state = plant_outside(real_call)
     fake_model.replies.append(f"Open {MADE_UP} first. " * 20)
