@@ -1,12 +1,14 @@
 """Setup: sources, items from the phone, first-run questions, profile review."""
 
+import logging
+
 from fastapi import APIRouter, Depends, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from ..importer import safe_take
 from ..pair_page import base_address
 from ..deps import OUT, bearer_token, get_state
-from ..errors import not_found
+from ..errors import ApiError, not_found
 from ..models import (
     AnswerBody,
     ConnectBody,
@@ -27,6 +29,8 @@ def _device(request: Request, state: State) -> str | None:
     """The key of the paired device that is asking."""
     return request.app.state.devices.key_of(bearer_token(request.headers.get("authorization")) or "")
 
+
+log = logging.getLogger("june.setup")
 
 router = APIRouter(tags=["Setup"])
 
@@ -76,15 +80,19 @@ def _disconnect(state: State, source_id: str, forget: bool) -> None:
 
 @router.post("/ingest", response_model=IngestResult, **OUT)
 def ingest(body: IngestBody, request: Request, state: State = Depends(get_state)) -> IngestResult:
-    accepted, refused, taken = state.onboarding.ingest(body)
-    if body.source == "reminders":
-        # A batch is the phone saying it was allowed to read Reminders (connecting alone says nothing: it may have said no).
-        key = _device(request, state)
-        state.phone.note_device(key)
-        state.phone.note_items(key, [i.id for i in taken if not i.deleted], [i.id for i in taken if i.deleted])
-    # What was kept goes into your wiki: people, places and dated facts.
-    safe_take(state.importer, body.source, taken)
-    state.onboarding.counted(body.source)  # what is kept now, not only what this run was sent
+    try:
+        accepted, refused, taken = state.onboarding.ingest(body)
+        if body.source == "reminders":
+            # A batch is the phone saying it was allowed to read Reminders (connecting alone says nothing: it may have said no).
+            key = _device(request, state)
+            state.phone.note_device(key)
+            state.phone.note_items(key, [i.id for i in taken if not i.deleted], [i.id for i in taken if i.deleted])
+        # What was kept goes into your wiki: people, places and dated facts.
+        safe_take(state.importer, body.source, taken)
+        state.onboarding.counted(body.source)  # what is kept now, not only what this run was sent
+    except OSError as problem:  # a full disk, or a folder that can't be written: the phone sends the same batch again later
+        log.warning("Couldn't save a batch of %s items: %s", body.source, problem.strerror)
+        raise ApiError(503, "unavailable", "June couldn't save that. Try again.") from None
     return IngestResult(accepted=accepted, refused=refused or None)
 
 
