@@ -15,7 +15,7 @@ final class LearnedUITests: XCTestCase {
 
         let score = app.staticTexts["nightDraftEditScore"]
         XCTAssertTrue(score.waitForExistence(timeout: 15))
-        XCTAssertEqual(score.label, "12% average edit · 3 approved drafts")
+        XCTAssertEqual(score.label, "You changed about 12% of each draft · 3 drafts approved")
         app.buttons["Night of Nov 28"].tap()
         XCTAssertFalse(score.exists)
         app.buttons["How you write"].tap()
@@ -49,7 +49,7 @@ final class LearnedUITests: XCTestCase {
         // The latest night with changes (Nov 29) opens first.
         let voice = app.staticTexts["nightVoice"]
         XCTAssertTrue(voice.waitForExistence(timeout: 15), "No bot check on Nov 29")
-        XCTAssertEqual(voice.label, "Sounded like a bot 3 of 120 times · 3 rewritten · 1 of 20 on the test set")
+        XCTAssertEqual(voice.label, "3 of 120 things June wrote sounded like a bot, and she rewrote 3 · 1 of 20 test answers did")
 
         app.buttons["Night of Nov 28"].tap()
         XCTAssertTrue(voice.waitForExistence(timeout: 5))
