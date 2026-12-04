@@ -808,6 +808,18 @@ class Rooms:
 
     # --- rooms ---
 
+    async def warm(self) -> None:
+        """Start what the workroom runs on (a Mac's VM) when the server starts, so the first approved command does not wait
+        about a minute for it. A failure is only logged: the command that needs it says what is wrong."""
+        if not self.on:
+            return
+        try:
+            await self.backend.prepare()
+        except asyncio.CancelledError:
+            raise
+        except Exception as problem:  # noqa: BLE001
+            log.warning("The workroom did not warm up (%s). It starts when something needs it.", type(problem).__name__)
+
     async def proxy(self) -> EgressProxy:
         """The one proxy every room goes out through, started once: callers that come at the same time all wait
         for it and get the same one."""

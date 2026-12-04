@@ -1118,3 +1118,46 @@ def test_the_hands_in_real_rooms_and_the_escape_check_with_each_hand_inside(rig,
         assert said[label].ok, report[label]
     details = {entry.get("detail") for entry in rig.audit() if entry["ev"] == "check"}
     assert {"June's browser", "the echo tool server"} <= details and any(str(d).startswith("a command: ") for d in details)
+
+
+def test_the_workroom_is_warmed_when_the_server_starts_so_the_first_command_does_not_wait(rig):
+    class Counting(Fake):
+        prepared = 0
+
+        async def prepare(self):
+            Counting.prepared += 1
+            await super().prepare()
+
+    warm = Rooms(rig.settings, rig.gate, backend=Counting())
+    asyncio.run(warm.warm())
+    assert Counting.prepared == 1
+    off = Rooms(rig.settings, rig.gate, backend=Counting(), mode="never")
+    asyncio.run(off.warm())
+    assert Counting.prepared == 1  # off: nothing is started
+
+
+def test_a_workroom_that_cannot_warm_up_only_logs_it(rig):
+    class Broken(Fake):
+        async def prepare(self):
+            raise OSError("no vm")
+
+    asyncio.run(Rooms(rig.settings, rig.gate, backend=Broken()).warm())  # does not raise
+
+
+def test_a_real_server_warms_the_workroom_when_it_starts(settings, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from june_server.app import create_app
+
+    warmed = []
+
+    async def warm(self):
+        warmed.append(1)
+
+    monkeypatch.setattr(rooms_module.Rooms, "warm", warm)
+    monkeypatch.setattr(rooms_module, "pick_backend", lambda prefer=None, sealed=False: Fake())
+    config = tmp_path / "june.local.toml"
+    config.write_text("")
+    with TestClient(create_app(dataclasses.replace(settings, source=config)), client=("127.0.0.1", 50000)):
+        pass
+    assert warmed == [1]

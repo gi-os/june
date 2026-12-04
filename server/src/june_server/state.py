@@ -543,6 +543,8 @@ class State:
         if self.real:
             self.suggestions.resume()
             self.inbox.start()
+        if self.real and self.rooms.on:
+            self._warming = asyncio.create_task(self.rooms.warm())  # the first approved command should not wait for the VM
         self.checkins.start()
         self.cards.start()  # one-time cards: their charges are looked at until each is closed
         self.schedule.start()
@@ -563,6 +565,10 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        warming, self._warming = getattr(self, "_warming", None), None
+        if warming is not None:
+            warming.cancel()
+            await asyncio.gather(warming, return_exceptions=True)
         style_job, self._style_job = self._style_job, None
         if style_job is not None:
             style_job.cancel()
