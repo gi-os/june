@@ -467,6 +467,8 @@ class Life:
         # A cloud model is told only of facts noted while Claude answered: one from a chat at home may hold anything.
         claude_chats = self.state.cloud_chat_sources() if withheld else None
         for page in self.state.mine.store.pages():
+            if "personal" in withheld and stays_personal(page.title, *page.aliases):
+                continue  # a page named in words that stay personal stays home whole, its name with it (#457)
             for fact in page.facts:
                 if fact.date == day and fact.source is not None and fact.source.kind == "chat":
                     if "personal" in withheld and stays_personal(fact.text):
