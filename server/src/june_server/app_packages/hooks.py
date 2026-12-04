@@ -63,3 +63,6 @@ class StateHooks(Hooks):
 
     def uncard(self, card_id: str) -> None:
         self.state.today.remove(card_id)
+
+    def keep_again(self, card_id: str) -> None:
+        self.state.stream.keep_again(card_id)
