@@ -123,7 +123,7 @@ SOURCE_CATEGORY = {
     "photo": "photos",
     "message": "messages",
     "task": "reminders",
-    "meeting": "recordings",
+    "meeting": "meetings",  # a meeting June recorded or one from a notes service: never_send ``meetings`` (issue 763)
 }
 ANSWERS = {"Family": "Family.", "Friend": "A friend.", "Coworker": "A coworker."}  # as a summary
 ANSWER_FACTS = {"Family": "Is family", "Friend": "Is a friend", "Coworker": "Is a coworker"}  # as a fact, when the summary is yours

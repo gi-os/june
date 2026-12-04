@@ -20,7 +20,7 @@ from typing import Any
 from . import intents
 from .errors import ApiError
 from .models import Privacy, PrivacyPatch, Proposal, ProposalDetail, Remembered, Space
-from .privacy import CLOUD_AGENT, PrivacyStore
+from .privacy import CLOUD_AGENT, LET_OUT_WORDS, PrivacyStore
 from .sentinel import Sentinel
 
 USE_WORDS = {"never": "never", "ask": "ask me first", "allowed": "allowed"}
@@ -109,7 +109,8 @@ class PrivacyService:
             if key == "cloud":
                 lines.append((key, "Cloud models", f"{USE_WORDS[now.cloud]} to {USE_WORDS[value]}"))
             elif key.startswith("never_send:"):
-                lines.append((key, self._label(key.split(":", 1)[1]), "no longer kept at home"))
+                category = key.split(":", 1)[1]
+                lines.append((key, self._label(category), LET_OUT_WORDS.get(category, "no longer kept at home")))
             elif key.startswith("remember:"):
                 lines.append((key, "Cloud models", "don't ask again"))
             else:
@@ -157,6 +158,15 @@ class PrivacyService:
         with self._lock:
             held = {"id": entry.id, "agent": entry.agent, "shares": list(entry.shares), "at": entry.at.isoformat(), "cloud": self.store.settings.cloud}
             self._wait_on({f"remember:{entry.id}": held}, set())
+
+    def ask_to_send(self, category: str) -> Proposal | None:
+        """Ask the owner's key to take ``category`` out of never_send, as that change made on the phone would, and leave
+        everything else that waits as it is: the way out on the card about meetings asks here (issue 763). Asked again,
+        it is the same request. None when the category isn't kept at home."""
+        with self._lock, self.store._lock:
+            if category not in self.store.settings.never_send:
+                return None
+            return self._wait_on({f"never_send:{category}": True}, set())
 
     def _answer(self, proposal: Proposal | None) -> Privacy:
         shown = self.store.settings.model_copy(deep=True)
