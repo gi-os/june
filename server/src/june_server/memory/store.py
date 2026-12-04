@@ -212,6 +212,7 @@ class WikiStore:
         self._lock = threading.RLock()
         self._batch: dict | None = None
         self._seen = ""  # the commit the pages in memory were read at
+        self._changes = 0
         self._open()
 
     # --- git ---
@@ -301,7 +302,15 @@ class WikiStore:
             if self._batch is None and self._ref() != self._seen:
                 self._scan()
 
+    @property
+    def version(self) -> int:
+        """A number that changes whenever the pages in memory do, also when another process committed. Anything kept
+        from reading the pages is out of date when it changes."""
+        self._fresh()
+        return self._changes
+
     def _scan(self) -> None:
+        self._changes += 1
         self._pages, self._paths, self._names, self.broken = {}, {}, {}, {}
         self._seen = self._ref()
         for folder in FOLDERS.values():
@@ -314,12 +323,14 @@ class WikiStore:
                 self._remember(page, path)
 
     def _remember(self, page: Page, path: Path) -> None:
+        self._changes += 1
         self._forget(page.id)
         self._pages[page.id], self._paths[page.id] = page, path
         for name in (page.title, *page.aliases):
             self._names[name.casefold()] = page.id
 
     def _forget(self, page_id: str) -> None:
+        self._changes += 1
         self._pages.pop(page_id, None)
         self._paths.pop(page_id, None)
         self._names = {name: owner for name, owner in self._names.items() if owner != page_id}

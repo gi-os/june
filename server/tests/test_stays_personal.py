@@ -29,7 +29,7 @@ from test_mail import add_account
 from test_mcp import claude_code, model_client, pages, pair, refused, said  # noqa: F401 (fixtures)
 from test_taint import chat
 from test_taint import june as chatting  # noqa: F401 (fixture: a real server's state with a scripted model)
-from test_worker import answering, event, facts_on, finds, june, lm, reminder, steps, when  # noqa: F401 (fixtures)
+from test_worker import answering, event, facts_on, finds, june, lm, photo, reminder, steps, visit, when  # noqa: F401 (fixtures)
 
 OUT = {  # one mild, clinical, made-up example of each kind that stays out
     "intimacy": "Robin sent a flirty message",
@@ -262,6 +262,19 @@ def test_calendar_and_reminder_titles_no_model_reads_are_filed_plainly(june):
     june.importer.take("reminders", [reminder(1, f"Pick up antidepressants {MARKER}"), reminder(2, "Buy milk")])
     assert sorted(facts_on(june, "Reminders")) == ["Buy milk", "Reminder"]
     assert {path for path in holding(june.settings.server.data_dir) if not path.startswith("import/")} == set()  # the items stay where they came
+
+
+def test_a_place_from_photos_or_visits_that_says_what_a_visit_is_for_is_left_out(june, caplog):
+    caplog.set_level(logging.INFO)
+    place = f"Riverside {MARKER} Fertility Clinic"
+    june.importer.take("photos", [photo(1, place), photo(2, "Harbor Cafe")])
+    june.importer.take("location", [visit(1, place)])
+    assert june.mine.store.find(place) is None and june.mine.store.find("Harbor Cafe") is not None
+    assert {path for path in holding(june.settings.server.data_dir) if not path.startswith("import/")} == set()
+    counted = lambda: [r for r in caplog.records if "Notes left out today because they stay personal" in r.getMessage()]  # noqa: E731
+    assert MARKER not in caplog.text.lower() and len(counted()) == 2  # one for the photo, one for the visit, named nowhere
+    june.importer.take("photos", [photo(1, place), photo(2, "Harbor Cafe")])  # the same photos again
+    assert len(counted()) == 2 and june.mine.store.find(place) is None  # counted once for each
 
 
 def test_a_summary_or_a_day_line_of_this_kind_is_not_kept(june, lm, caplog):
