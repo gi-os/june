@@ -381,9 +381,7 @@ def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
     devices.wait_on(device_id, added_id)  # before the request is kept, so a look in between never sees it unclaimed
 
     async def let_in() -> tuple[bool, str]:
-        approved = proposals.get(added_id).approved_by
-        by = f"{approved.name or 'a device'} ({approved.signed_with} key)" if approved and approved.signed_with != "none" else (approved.name if approved and approved.name else "")
-        if not devices.let_in(device_id, keys, by):  # the keys you saw, or none: never ones added after
+        if not devices.let_in(device_id, keys, _who(proposals.get(added_id).approved_by)):  # the keys you saw, or none: never ones added after
             return False, "That device isn't paired any more, its keys changed, or its hour ran out. It has to pair again."
         return True, "The device can be used now."
 
@@ -396,6 +394,13 @@ def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
         # change the content, so nothing runs.
         intent=intents.parts("device.add", device_id, lambda: let_in_content(devices.by_id(device_id) or record)),
     )
+
+
+def _who(approved) -> str:
+    """Who approved, for the gate's log: the device and the key it signed with (or the device alone, for an unsigned approval)."""
+    if approved is None or not approved.name:
+        return ""
+    return f"{approved.name} ({approved.signed_with} key)" if approved.signed_with != "none" else approved.name
 
 
 def device_event(sentinel, event: str, record: dict, by: str = "") -> None:
