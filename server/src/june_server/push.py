@@ -55,6 +55,7 @@ from .memory.personal import stays_personal
 log = logging.getLogger("june.push")
 
 KINDS = ("needs_you", "reminders", "done", "suggestions", "recap")
+BROWSER_REMINDER = "card_browser:again"  # the one reminder while a Desk task waits for you in the browser
 GENERIC_TITLE = "June has something for you"
 SET_REMINDER_CARD = "card_reminder_"  # the key prefix of a reminder June set herself (schedule.CARD_PREFIX, which imports this module)
 DESK_PROPOSAL = "prop_apr_"  # the ids of a Desk task's approvals (State._desk_proposal): the model worded them
@@ -140,6 +141,22 @@ class PushRegistration(Body):
         if not _HEX.match(value):
             raise ValueError("The push token is the device token as hex")
         return value.lower()
+
+
+def wait_ends(now: dt.datetime, seconds: float, quiet: Quiet | None) -> dt.datetime:
+    """When a Desk task waiting for you in the browser stops waiting: ``seconds`` from ``now``, or, when that falls inside
+    your quiet hours, an hour after they end, so the reminder held through them still gives you an hour."""
+    ends = now + dt.timedelta(seconds=seconds)
+    if quiet is None or quiet.from_ == quiet.to or not in_quiet_hours(NotificationSettings(quiet=quiet), ends):
+        return ends
+    here = f"{ends.hour:02d}:{ends.minute:02d}"
+    day = ends.date() + dt.timedelta(days=1) if quiet.from_ > quiet.to and here >= quiet.from_ else ends.date()
+    return clock.at(day, quiet.to) + dt.timedelta(hours=1)
+
+
+def remind_at(now: dt.datetime, ends: dt.datetime) -> dt.datetime:
+    """The one reminder: an hour before the wait ends, or halfway through a wait shorter than two hours."""
+    return ends - dt.timedelta(hours=1) if ends - now >= dt.timedelta(hours=2) else now + (ends - now) / 2
 
 
 def in_quiet_hours(settings: NotificationSettings, now: dt.datetime) -> bool:
@@ -612,6 +629,7 @@ class Notifier:
         self._jobs: list[asyncio.Task] = []
         self._tries: Counter[str] = Counter()
         self._suggested: set[str] = set()
+        self._reminder: dt.datetime | None = None  # when a Desk task waiting in the browser stops: its one reminder is due
         self._check_pushes: list[dt.datetime] = []  # when person-check pushes reached you, for PUSHED_CHECKS
         # Reminders (and "done" alerts) the gate held back, such as while June was paused: tried again at each sweep, sent
         # when she goes on, dropped when they are too old to be worth it.
@@ -733,12 +751,23 @@ class Notifier:
             self.notify(self.done_note(proposal))  # a Desk approval only lets its task go on: the task says when it is done
 
     def browser_changed(self, state: str, note: str | None) -> None:
+        if state != "needs_you":
+            self._reminder = None  # what it reminded you of is over
         if self.apns is None:
             return
         if state == "needs_you":
             self.wake()
         else:
             self._forget_later("card_browser")
+            self._forget_later(BROWSER_REMINDER)
+
+    def remind_browser(self, ends: dt.datetime) -> None:
+        """A Desk task still waits for you in the browser and stops waiting at ``ends``: one more push, now, or when your
+        quiet hours end (the sweep builds it again until it goes out or the wait is over)."""
+        if self.state.browser.state != "needs_you":
+            return
+        self._reminder = ends
+        self.wake()
 
     def task_changed(self, task) -> None:
         if self.apns is None:
@@ -881,6 +910,25 @@ class Notifier:
             check=(browser.help or {}).get("reason") == "person_check",
         )
 
+    def browser_reminder_note(self, ends: dt.datetime) -> Note:
+        """The one reminder for a Desk task waiting in the browser: the same words as the first, then when it stops."""
+        from .browser import help_title
+
+        title = help_title(self.state.browser.help)
+        at = f"{ends.hour % 12 or 12}:{ends.minute:02d} {'AM' if ends.hour < 12 else 'PM'}"
+        body = f"Still waiting. The task stops at {at}."
+        return Note(
+            kind="needs_you",
+            key=BROWSER_REMINDER,
+            title=title,
+            body=body,
+            link="june://browser",
+            card_id="card_browser",
+            expires=ends,
+            private=self.is_private(text=f"{title} {body}"),
+            check=(self.state.browser.help or {}).get("reason") == "person_check",  # under the same hourly ceiling
+        )
+
     def _approval_shown(self, task, shown: set[str]) -> bool:
         """Whether the task waits on an approval that is a proposal with its own note (so it isn't told twice)."""
         run = self.state.tasks.get(task.id)
@@ -945,6 +993,8 @@ class Notifier:
         notes += [self.waiting_note(proposal) for proposal in waiting]
         if self.state.browser.state == "needs_you":
             notes.append(self.browser_note())
+            if self._reminder is not None:
+                notes.append(self.browser_reminder_note(self._reminder))
         shown = {proposal.id for proposal in waiting}
         for task in self.state.tasks.all():
             # A task waiting for you in the browser is told by the browser's own push, never a second one.
