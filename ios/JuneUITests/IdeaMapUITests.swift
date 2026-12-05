@@ -37,6 +37,18 @@ final class IdeaMapUITests: XCTestCase {
         return map
     }
 
+    /// A toolbar button. On an iPad the tabs take the top bar's room and the screen's buttons sit behind More.
+    @MainActor
+    private func toolbar(_ app: XCUIApplication, _ label: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let button = app.buttons[label].firstMatch
+        if !button.waitForExistence(timeout: 3) {
+            let more = app.buttons["More"].firstMatch
+            if more.exists { more.tap() }
+        }
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "No \(label) button", file: file, line: line)
+        return button
+    }
+
     /// The card's text is one element: "Mac mini, Wi-Fi drops overnight, home lab · 3 links".
     @MainActor
     private func words(_ app: XCUIApplication, _ start: String) -> XCUIElement {
@@ -91,7 +103,7 @@ final class IdeaMapUITests: XCTestCase {
         keep("idea-map-1-groups")
 
         // Show everything brings the first view back.
-        app.buttons["Show everything"].firstMatch.tap()
+        toolbar(app, "Show everything").tap()
         Thread.sleep(forTimeInterval: 0.8)
         XCTAssertEqual(zoom(map), start)
     }
@@ -136,8 +148,8 @@ final class IdeaMapUITests: XCTestCase {
         map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(forDuration: 0.05, thenDragTo:
             map.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.2)))
         XCTAssertTrue(card.exists, "A drag put the card away")
-        // The corner is empty paper now.
-        map.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.03)).tap()
+        // The top left corner is empty paper (List and Show everything are in the right one).
+        map.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.02)).tap()
         XCTAssertTrue(card.waitForNonExistence(timeout: 5), "A tap on empty paper left the card")
     }
 
@@ -146,7 +158,7 @@ final class IdeaMapUITests: XCTestCase {
     func testTheListOpensAPage() {
         let app = launch()
         _ = ideaMap(app)
-        app.buttons["List"].firstMatch.tap()
+        toolbar(app, "List").tap()
         XCTAssertTrue(app.navigationBars["Pages"].waitForExistence(timeout: 10), "No list")
         XCTAssertTrue(app.staticTexts["home lab · 11 pages"].firstMatch.waitForExistence(timeout: 5), "No group heading")
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Router,'")).firstMatch

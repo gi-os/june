@@ -64,14 +64,11 @@ struct MapView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { store.openApps() } label: { Image(systemName: "square.grid.2x2") }
                     .accessibilityLabel("Apps")
-                if shownMode == .board, !ideas.graph.isEmpty {
-                    Button { showsIdeaList = true } label: { Image(systemName: "list.bullet") }
-                        .accessibilityLabel("List")
+                // The idea map has this button on its own panel, with List (see `ideaControls`).
+                if shownMode == .map {
+                    Button { fitToken += 1 } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                        .accessibilityLabel("Show everything")
                 }
-                Button {
-                    if shownMode == .map { fitToken += 1 } else { query = ""; ideaCommand = .fit }
-                } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                    .accessibilityLabel("Show everything")
                 Button { searchRoute = SearchRoute(query: query.trimmingCharacters(in: .whitespacesAndNewlines)) } label: {
                     Image(systemName: "magnifyingglass")
                 }
@@ -194,6 +191,7 @@ struct MapView: View {
             .background(Color.card.opacity(0.94))
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.line, lineWidth: 1))
+            .overlay(alignment: .topTrailing) { if !ideas.graph.isEmpty { ideaControls.padding(10) } }
             .padding(.horizontal, 16)
             .overlay(alignment: .bottom) {
                 if let node = selectedIdea {
@@ -205,6 +203,33 @@ struct MapView: View {
                         .padding(.horizontal, 28).padding(.bottom, 12)
                 }
             }
+    }
+}
+
+extension MapView {
+    /// List and Show everything, on the idea map's own panel. On a wide layout the tabs take the top bar's room and
+    /// toolbar buttons end up behind them, and these two are the way in for anyone who can't pinch or see the graph.
+    fileprivate var ideaControls: some View {
+        VStack(spacing: 8) {
+            ideaControl("list.bullet", "List") { showsIdeaList = true }
+            ideaControl("arrow.up.left.and.arrow.down.right", "Show everything") {
+                query = ""
+                ideaCommand = .fit
+            }
+        }
+    }
+
+    private func ideaControl(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Color.clayText)
+                .frame(width: 44, height: 44)
+                .background(Color.card, in: Circle())
+                .overlay(Circle().stroke(Color.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 

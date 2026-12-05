@@ -88,8 +88,8 @@ enum GraphZoom {
         }
     }
 
-    /// How far the user may zoom out: a little past the view that shows everything.
-    static func floor(fit: CGFloat) -> CGFloat { max(least, min(fit * 0.6, pagesFrom * 0.6)) }
+    /// How far the user may zoom out: a little past the view that shows everything, and always as far as the groups.
+    static func floor(fit: CGFloat) -> CGFloat { max(least, min(fit * 0.85, pagesFrom * 0.9)) }
 
     static func clamp(_ scale: CGFloat, fit: CGFloat) -> CGFloat { min(max(scale, floor(fit: fit)), most) }
 }

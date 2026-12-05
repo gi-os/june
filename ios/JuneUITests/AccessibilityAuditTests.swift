@@ -386,8 +386,11 @@ final class AccessibilityAuditTests: XCTestCase {
     /// The idea map's pages as a list.
     @MainActor func testMapIdeaList() throws {
         let app = launch(["-JuneTab", "map", "-JuneIdea", "pg_mac_mini"])
+        XCTAssertTrue(app.descendants(matching: .any)["idea-card"].waitForExistence(timeout: 15), "No idea map")
+        // On an iPad the tabs take the top bar's room and the screen's buttons sit behind More.
         let list = app.buttons["List"].firstMatch
-        XCTAssertTrue(list.waitForExistence(timeout: 15), "No List button")
+        if !list.waitForExistence(timeout: 3) { app.buttons["More"].firstMatch.tap() }
+        XCTAssertTrue(list.waitForExistence(timeout: 10), "No List button")
         list.tap()
         XCTAssertTrue(app.navigationBars["Pages"].waitForExistence(timeout: 10), "No list")
         ignoresHiddenScreen = true
