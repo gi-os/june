@@ -90,6 +90,11 @@ final class AccessibilityAuditTests: XCTestCase {
         // larger and compares the screen before and after, so its two lines no longer line up (the same text styles pass
         // everywhere else, and the card's own layout is checked at the largest size by a screenshot).
         ("Place card", "Market hall"), ("Place card", "11 items · seen yesterday"),
+        // The card over the idea map is the same card, at the same place, with one more line.
+        ("Idea card", "Mac mini"), ("Idea card", "Wi-Fi drops overnight"), ("Idea card", "home lab · 3 links"),
+        // On an iPad the list of the idea map's pages is a sheet in the middle of the screen. The audit also reads the row just
+        // under the sheet's bottom edge, which is not drawn yet, and calls its contrast bad (seen in the element screenshot).
+        ("Idea list", "Backup drive"), ("Idea list", "Weekly copy on Sunday"),
     ]
 
     /// Known false alarms of the Dynamic Type check only (contrast, hit area and clipping stay checked), by screen and a piece of
@@ -362,14 +367,37 @@ final class AccessibilityAuditTests: XCTestCase {
         ignoresHiddenScreen = true        // the message was sent in this run: a relaunch would lose it
         try audit(app, screen: "Chat waiting", stops: [.end], fadedTop: 56)
     }
-    /// The board, behind the switch (sample mode has places, so the map opens first).
+    /// The idea map, behind the switch (sample mode has places, so the map opens first). It is one canvas with no list to
+    /// scroll, so it is audited whole.
     @MainActor func testMap() throws {
         let app = launch(["-JuneTab", "map"])
         waitForTabs(app)
         let board = app.buttons["Board"].firstMatch
         XCTAssertTrue(board.waitForExistence(timeout: 15), "No Board switch")
         board.tap()
-        try audit(app, screen: "Map", stops: [.start, .end])
+        XCTAssertTrue(app.descendants(matching: .any)["idea-map"].waitForExistence(timeout: 15), "No idea map")
+        try audit(app, screen: "Map")
+    }
+
+    /// The idea map with a page's card over it.
+    @MainActor func testMapIdeaCard() throws {
+        let app = launch(["-JuneTab", "map", "-JuneIdea", "pg_mac_mini"])
+        XCTAssertTrue(app.descendants(matching: .any)["idea-card"].waitForExistence(timeout: 15), "No card")
+        try audit(app, screen: "Idea card")
+    }
+
+    /// The idea map's pages as a list.
+    @MainActor func testMapIdeaList() throws {
+        let app = launch(["-JuneTab", "map", "-JuneIdea", "pg_mac_mini"])
+        XCTAssertTrue(app.descendants(matching: .any)["idea-card"].waitForExistence(timeout: 15), "No idea map")
+        // On an iPad the tabs take the top bar's room and the screen's buttons sit behind More.
+        let list = app.buttons["List"].firstMatch
+        if !list.waitForExistence(timeout: 3) { app.buttons["More"].firstMatch.tap() }
+        XCTAssertTrue(list.waitForExistence(timeout: 10), "No List button")
+        list.tap()
+        XCTAssertTrue(app.navigationBars["Pages"].waitForExistence(timeout: 10), "No list")
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Idea list", stops: [.start])
     }
 
     /// The map of places: the header with its switch, and the map with its pins.

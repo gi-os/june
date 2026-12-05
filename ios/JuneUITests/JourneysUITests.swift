@@ -114,7 +114,7 @@ final class JourneysUITests: XCTestCase {
         noErrors(app)
     }
 
-    /// The map opens on its places (the header counts them), and the board is one switch away and back.
+    /// The map opens on its places (the header counts them), and the idea map is one switch away and back.
     @MainActor
     func testTheMapShowsItsPlacesAndABoardIsOneSwitchAway() {
         let app = launch(["-JuneTab", "map"])
@@ -124,8 +124,9 @@ final class JourneysUITests: XCTestCase {
         let board = app.segmentedControls.buttons["Board"].firstMatch
         XCTAssertTrue(board.waitForExistence(timeout: 10), "No Board switch")
         board.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Open board'")).firstMatch.waitForExistence(timeout: 10),
-                      "The board shows no boards")
+        XCTAssertTrue(element(app, "idea-map").waitForExistence(timeout: 10), "The switch didn't show the idea map")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '60 pages · 6 groups'")).firstMatch
+            .waitForExistence(timeout: 10), "The header doesn't count the pages")
         app.segmentedControls.buttons["Map"].firstMatch.tap()  // the switch, not the Map tab
         XCTAssertTrue(element(app, "places-map").waitForExistence(timeout: 10), "The switch didn't bring the map back")
         noErrors(app)

@@ -94,7 +94,10 @@ private final class MockWikiStore: @unchecked Sendable {
             links: [.init(id: "pg_gpu_box", title: "Model server"), .init(id: "pg_home_server", title: "Home server")],
             updatedAt: at("2026-11-24", 9, 5), images: [lilies])
 
-        return Dictionary(uniqueKeysWithValues: ([macMini, z13, server, setup] + MockJuneAPI.samplePlacePages).map { ($0.id, $0) })
+        let written = [macMini, z13, server, setup] + MockJuneAPI.samplePlacePages
+        // Every page of the sample idea map opens: the ones not written out above get a short page.
+        let rest = SampleIdeaMap.pages(except: Set(written.map(\.id)))
+        return Dictionary(uniqueKeysWithValues: (written + rest).map { ($0.id, $0) })
     }
 }
 
@@ -437,7 +440,7 @@ struct MockJuneAPI: JuneAPI {
 
     func wikiPage(id: String) async throws -> WikiPage {
         await pause()
-        guard let page = MockWikiStore.shared.get(id) else { throw Self.pageNotFound }
+        guard let page = MockWikiStore.shared.get(id) ?? SampleIdeaMap.generatedPage(id: id) else { throw Self.pageNotFound }
         return page
     }
 
@@ -476,21 +479,9 @@ struct MockJuneAPI: JuneAPI {
     func map() async throws -> MapResponse {
         try await checkOnline()
         await pause()
-        let homeLab = Board(
-            id: "board_home", title: "home lab", pebble: .sage, count: 3,
-            items: [
-                .init(pageId: "pg_gpu_box", title: "Model server", subtitle: "Runs the model · 128 GB", status: .ok, x: 0, y: 0),
-                .init(pageId: "pg_mac_mini", title: "Mac mini", subtitle: "Wi-Fi drops overnight", status: .warn, x: 1, y: 0.42),
-                .init(pageId: "pg_home_server", title: "Home server", subtitle: "Always on · runs June", status: .ok, x: 0.09, y: 0.95,
-                      image: Self.sampleRef("img_sample_sunrise", alt: "Morning light on the shelf"))
-            ],
-            links: [.init(from: "pg_gpu_box", to: "pg_mac_mini"), .init(from: "pg_home_server", to: "pg_gpu_box")],
-            notes: [.init(text: "needs Ethernet!", x: 0.48, y: 0.72)])
-        func empty(_ id: String, _ title: String, _ pebble: Pebble, _ count: Int) -> Board {
-            Board(id: id, title: title, pebble: pebble, count: count, items: [], links: [], notes: [])
-        }
-        return MapResponse(boards: [homeLab, empty("board_promises", "promises", .clay, 3),
-                                    empty("board_travel", "travel", .ochre, 4), empty("board_ideas", "ideas", .lilac, 9)])
+        // `-JuneIdeaCount 500` gives a large generated map, to try the idea map with many pages.
+        let count = LaunchFlags.string("JuneIdeaCount").flatMap { Int($0) } ?? 0
+        return MapResponse(boards: count > 0 ? SampleIdeaMap.generated(count: min(count, 5000)) : SampleIdeaMap.boards())
     }
 
     func board(id: String) async throws -> Board {
