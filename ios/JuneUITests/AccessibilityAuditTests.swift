@@ -92,6 +92,9 @@ final class AccessibilityAuditTests: XCTestCase {
         ("Place card", "Market hall"), ("Place card", "11 items · seen yesterday"),
         // The card over the idea map is the same card, at the same place, with one more line.
         ("Idea card", "Mac mini"), ("Idea card", "Wi-Fi drops overnight"), ("Idea card", "home lab · 3 links"),
+        // On an iPad the list of the idea map's pages is a sheet in the middle of the screen. The audit also reads the row just
+        // under the sheet's bottom edge, which is not drawn yet, and calls its contrast bad (seen in the element screenshot).
+        ("Idea list", "Backup drive"), ("Idea list", "Weekly copy on Sunday"),
     ]
 
     /// Known false alarms of the Dynamic Type check only (contrast, hit area and clipping stay checked), by screen and a piece of
