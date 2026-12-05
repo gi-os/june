@@ -37,11 +37,13 @@ final class PlacesStore {
     func choose(_ mode: MapMode) { chosen = mode }
 
     /// A link to a board was followed (`count` is how many have been, in all). A new one shows the board, whichever mode
-    /// was on; the same count again (the tab came back) leaves the switch alone.
-    func boardLinked(_ count: Int) {
-        guard count != handledBoardLinks else { return }
+    /// was on; the same count again (the tab came back) leaves the switch alone. True when the link is a new one.
+    @discardableResult
+    func boardLinked(_ count: Int) -> Bool {
+        guard count != handledBoardLinks else { return false }
         handledBoardLinks = count
         chosen = .board
+        return true
     }
 
     /// True when there is something to draw: a server with places, and at least one with a usable point.

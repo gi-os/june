@@ -6,7 +6,7 @@ Watercolor, clay, clean. Each screen sits on a Monet painting; paper cards float
 
 - **Paintings as places.** A public-domain Monet behind every screen. Paper cards on top.
 - **Clay, not chrome.** Matte pebbles show what June is doing. Nothing shines.
-- **One voice.** June speaks in serif. Everything else is plain sans. Handwriting only for notes on the map and the day page.
+- **One voice.** June speaks in serif. Everything else is plain sans. Handwriting only for the names of groups on the idea map and notes on the day page.
 
 ## Colors
 
@@ -44,7 +44,7 @@ Rounded blob (`border-radius: 56% 44% 52% 48% / 60% 55% 45% 40%`), radial gradie
 | Today | Impression, Sunrise | Greeting, 3 cards with thumbs up and down, ask bar |
 | Days | none (grid paper) | Week strip, time-stamped entries in colored "ink", taped postcard, mood pebble, June's closing line |
 | Chat | Water Lilies | One long conversation, memory chips, tool lines, skill chips, slash commands, model chip, call button |
-| Map | Japanese Footbridge | Boards with handwritten labels, item cards, ink links, featured card |
+| Map | Japanese Footbridge | Two views behind one switch: the places on a real map, and the idea map, a graph of pages (dots), links (ink lines) and groups (soft discs with handwritten names). See Idea map below |
 | Learned | Water Lilies, Setting Sun | One pebble per night, June's note, how often June sounded like a bot, changes with Undo or Roll back |
 | Call | Water Lilies, Setting Sun (dimmed) | Breathing pebble, captions, wiki card with an action, Mute, Audio, Captions, End |
 | Desk (wide layouts only) | Water Lilies | Tasks, agent picker, steps, approval, changes |
@@ -55,9 +55,25 @@ Rounded blob (`border-radius: 56% 44% 52% 48% / 60% 55% 45% 40%`), radial gradie
 Use the system's own bars and let iOS place them. No custom tab pill, sidebar or index tabs.
 
 - **Tabs:** a `TabView` with Today, Days, Chat, Map and Learned. Desk joins only on wide layouts. Every tab has an SF Symbol and its name.
-- **Toolbar:** buttons that act on a screen go in `.toolbar`: Settings on Today, previous and next day on Days, attach, call, search and the model menu on Chat, Apps, show everything and search on Map, New task on Desk. The navigation bar background is hidden so the painting shows; titles stay in the content, in serif.
+- **Toolbar:** buttons that act on a screen go in `.toolbar`: Settings on Today, previous and next day on Days, attach, call, search and the model menu on Chat, Apps, list (idea map only), show everything and search on Map, New task on Desk. The navigation bar background is hidden so the painting shows; titles stay in the content, in serif.
 - **Bottom bars:** the ask bar, Chat's composer and Map's search sit in `safeAreaBar(edge: .bottom)`, above the tab bar.
 - **Full screen:** a call covers everything, with no tab bar or toolbar.
+
+## Idea map
+
+The idea map shows the wiki as a graph, on a paper panel over the painting. It is one drawing, not a view for each page, so it stays smooth with hundreds of pages.
+
+- **Nodes:** a page is a dot in its group's pebble color. A page with more links is a larger dot. A page that needs attention has a thin clay ring.
+- **Links:** thin ink lines. Nothing is drawn by hand: where things go comes from the links.
+- **Groups:** linked pages pull together, every page pushes the others away, and the pages of one board lean toward each other, so groups form on their own. Each group sits on a soft disc of its color with its name in handwriting on a paper label. The same pages always give the same picture.
+- **Moving:** drag to move, pinch to zoom. Show everything (toolbar) brings the whole map back.
+- **Three zoom levels:** far out, *groups*: discs, dots and each group's name with its page count, no page names. In between, *pages*: page names appear, the pages with the most links first. Close, *close up*: every page in view is named. At every level a name is only drawn where it covers no other name, so the map stays readable as it grows. A map with a few dozen pages opens on *pages*; a large one opens on *groups*.
+- **Tap:** from far out, a tap on a group zooms into it. Otherwise a tap on a page chooses it: a clay ring, its links in clay, everything it isn't linked to faded, and a paper card at the bottom with the title, its one line, its group and link count, Open and Close. Open shows the page (`WikiPageView`: a sheet on the phone, the right page on wide layouts). A tap on empty paper puts the card away.
+- **Search:** the search bar goes to the page it finds, centers it and shows its card. While you type, pages that match stay bright and named and the rest fade. A search that finds nothing on the map opens the wiki search.
+- **Links from June:** `june://map/<board id>` opens the idea map zoomed into that group.
+- **Motion:** when the map opens the pages drift from a spiral to their places in under a second, and zooming into a group or to a found page glides. With Reduce Motion both happen at once, with no drift or glide.
+- **Without sight or a pinch:** the graph is one element for VoiceOver ("Idea map", with the page and group counts and the zoom level; swipe up or down to zoom). List in the toolbar shows every page under its group, the pages with the most links first, and a row opens the page. That list is also the way in for Switch Control and Voice Control.
+- **Empty:** a line under the title says there is nothing yet.
 
 ## Apps
 
