@@ -274,6 +274,7 @@ Your edits are marked `set_by: "you"` and June never overwrites them. In `histor
 | GET | `/map` | `{ "boards": [Board] }` |
 | GET | `/map/boards/{id}` | `Board` with its items (boards can hold boards) |
 | GET | `/map/places` | `{ "places": [Place] }` (new in 0.12) |
+| GET | `/map/graph` | `Graph`: every page and every link between pages, in one answer (next version) |
 
 ```jsonc
 Board { "id", "title", "pebble": Pebble, "count",
@@ -283,6 +284,25 @@ Board { "id", "title", "pebble": Pebble, "count",
 ```
 
 `x` and `y` are 0 to 1 within the board, so the app can scale. `/map` returns each board with its items, the same as `/map/boards/{id}`. How a board appears inside another board isn't defined yet.
+
+### The idea map as a graph (next version)
+
+`GET /map/graph` gives the app what it needs to draw the wiki as a graph: pages as nodes, links as lines. One call, so the app doesn't open every page to find its links.
+
+```jsonc
+Graph { "nodes": [ { "id": "pg_…", "title": "Mac mini", "kind": "device", "summary": "Sits on the shelf by the router."?,
+                     "link_count": 3, "updated_at": "2026-11-30T07:40:00-05:00", "on_map": true? } ],
+        "links": [ { "from": "pg_…", "to": "pg_…" } ],
+        "truncated": true? }
+```
+
+- **Nodes.** One for each wiki page. `id` is the page's id (`GET /wiki/pages/{id}`, or `open` it), and `title` its title. `kind` is the kind of page: `person`, `place`, `project` or `device` today. The app draws the pages of one kind as one group and must accept a kind it doesn't know. `summary` is the page's summary cut to one line of at most 120 characters, left out when there is none. `updated_at` is when the page last changed. `on_map` means what it means on a board item (see Places on a map).
+- **Links.** A link is in the list once, whichever page it was written on, and only when both its pages are in `nodes`. A page never links to itself. `from` and `to` say where the link was written; the app draws a line and may ignore the direction, as it does for `Board.links`.
+- **`link_count`** is how many entries of `links` the page is in. The app sizes a node by it and names the pages with the most links first, so it has to match the list.
+- **How many.** At most 2000 nodes come back, the most recently changed first. When pages were left out, `truncated` is `true` and `links` holds only links between the pages that are there.
+- **Order.** `nodes` are sorted by `updated_at`, newest first, then by `id`. `links` are sorted by `from`, then `to`. The same wiki gives the same answer, so the app can draw the same picture twice.
+- **Who may read it.** The same devices as `GET /map`. It has titles and summaries and no coordinates.
+- **`/map` stays.** `GET /map` and `GET /map/boards/{id}` don't change. An app on an older server gets `404` for `/map/graph` and draws its graph from the boards of `/map`: a group for each board, and the board's `links`.
 
 ### Places on a map (new in 0.12)
 
@@ -1589,6 +1609,12 @@ Notes from outside that come up by themselves.
 - **New: `from_note` on proposal details.** A value that came from such a note, and not from you, says so.
 - **New: `data.shared` on reminder items.** Whether the reminder's list is yours alone.
 - **Nothing else changes.** An older app shows such a card as before, and its notification only opens the app.
+
+The idea map in one call.
+
+- **New: `GET /map/graph`.** Every wiki page as a node (`id`, `title`, `kind`, `summary?`, `link_count`, `updated_at`, `on_map?`) and every link between two pages (`from`, `to`), at most 2000 nodes, with `truncated` when pages were left out. See The idea map as a graph.
+- **For the app:** draw the idea map from it, a group for each `kind`. On `404` (an older server) keep drawing it from `GET /map`.
+- **Nothing else changes.** `GET /map` and `GET /map/boards/{id}` answer as before.
 
 ### 0.12
 
