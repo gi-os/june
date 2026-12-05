@@ -618,7 +618,8 @@ An approval can cover more than one action, so June doesn't ask for every click 
 - `once`: this action only. The default, and the only choice for `device.add`, `policy.change`, `mcp.connect` and `skill.install`, and since 0.11 for `mail.send` (each send asks, see Drafts), `app.install`, `app.link`, `pinned.write` and `job.change`.
 - `task`: the same `kind` on the same `target`, until the task that asked is over (a Desk task until it's `done` or `failed`; in chat, until June's reply is finished; a scheduled run until it ends), and at most 24 hours.
 - `until`: the same `kind` on the same `target` until `grant_until`, at most 30 days ahead.
-- For money (`purchase`, `payment`, `browser.checkout`, and since 0.11 `app.spend`), `task` and `until` need `grant_cap`, a decimal string in the intent's currency: the most June may spend under the grant in all. The daily and per-purchase caps and the daily Just do it limit (see Autonomy) still apply.
+- `always` (new in the next contract version): the same `kind` on the same `target`, with no end date. It ends only when you end it, when the device that signed it is unpaired, or when a cap or `grant_uses` runs out. The server offers it for every kind that asks, the once-only kinds above included, and only for a signed approval of tier `auth`. `grant_until` is left out.
+- For money (`purchase`, `payment`, `browser.checkout`, and since 0.11 `app.spend`), `task` and `until` need `grant_cap`, a decimal string in the intent's currency: the most June may spend under the grant in all. The daily and per-purchase caps and the daily Just do it limit (see Autonomy) still apply. With `always`, money needs `grant_cap_each` instead, and `grant_cap` is optional.
 - A grant is a signed approval, made with the key the tier needs. It is in the signed bytes, so nobody can widen it on the way.
 - **Narrower grants (new in 0.11).** Three more fields, each in the signed bytes when set:
   - `grant_cap_each`: for money, the most for one payment, a decimal string in the intent's currency. `grant_cap` is still the most in all, over the grant's whole life.
@@ -632,7 +633,7 @@ An approval can cover more than one action, so June doesn't ask for every click 
 
 ```jsonc
 Grant { "id": "grt_…", "title": "Type on shop.example", "kind": "browser.type", "target": "shop.example",
-        "origin": "https://shop.example"?, "scope": "task|until", "task_id": "…"?, "until": "…"?,
+        "origin": "https://shop.example"?, "scope": "task|until|always", "task_id": "…"?, "until": "…"?,
         "trigger": "you|schedule|app", "source": "job_…"?,
         "cap": Money?, "spent": Money?, "uses": 3, "proposal_id": "prop_…", "device_id": "dev_…", "made_at",
         "cap_each": Money?, "uses_max": 10?, "open": ["loan_id"]?, "payee": "City Library"? }
@@ -1545,6 +1546,14 @@ Research is June looking something up on the open web, apart from everything els
 ## Changes
 
 ### Next version (the number is set when this merges)
+
+Always, for every approval.
+
+- **New: `always` in `grant_options`**, on every proposal, and `always` as a `Grant` `scope`. The same `kind` on the same `target` with no end date. See Grants.
+- **Changed: no kind is once-only for `always`.** `task` and `until` are offered as before. `once` is still the default.
+- **Money:** `always` needs `grant_cap_each`. `grant_cap` is optional. The daily and per-purchase caps and the daily Just do it limit still apply.
+- **Unchanged:** the tier is `auth`; a grant covers only what started the action that asked; the pause, limits and caps hold; after outside text a grant covers only the owner's own words; kinds June may never do don't ask and get no grant.
+- **For the app:** show Always under Approve when the server lists it, sign it like `until` without `grant_until`, and show these grants in the list with no end date. An older app drops the option it doesn't know and works as before.
 
 A "don't ask again" waits for your OK.
 
