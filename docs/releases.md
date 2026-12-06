@@ -36,12 +36,20 @@ So the release pull request for 0.6.0 does these small things:
 
 Between releases, a pull request that changes the contract (`docs/api.md`, labeled `contract`) adds an entry with its own title under "### Next version" in the list of changes at the end of that file, and leaves the number alone. So several of them can land in any order.
 
-When that list has entries, the release pull request gives them their number, the next one after the number at the top of `docs/api.md`. It changes four places, together:
+When that list has entries, the release pull request gives them their number, the next one after the number at the top of `docs/api.md`. It changes six places, together:
 
 1. The first line of `docs/api.md`: `**Version 0.NN**`.
-2. The heading "### Next version (...)" in the list of changes becomes `### 0.NN`.
-3. `CONTRACT_VERSION` in `server/src/june_server/__init__.py`.
-4. `VERSION` in `server/tests/contract.py`.
+2. The `/status` row in the table of routes in `docs/api.md`: `"contract": "0.NN"`.
+3. The heading "### Next version (...)" in the list of changes becomes `### 0.NN`. Put a new, empty "### Next version (the number is set at the release)" heading above it, for the entries that come next.
+4. `CONTRACT_VERSION` in `server/src/june_server/__init__.py`.
+5. `VERSION` in `server/tests/contract.py`.
+6. The number the upgrade test expects from `/status`, in `server/tests/e2e/test_upgrade.py`. A plain `uv run pytest` skips that folder, so only the `e2e` job would tell you.
+
+To find a place this list misses, search for the old number: `git grep -n -F '0.NN' -- docs/api.md server/src server/tests tools`.
+
+The text of `docs/api.md` also names the number without writing it: an entry written between releases says "new in the next contract version" (or "joined in", or "before"). Give each of those the number too ("new in 0.NN"), so that the words don't point at the release after this one. The comments in `server/tests/contract.py` say it too. Find them all with `git grep -n -i 'next contract version' -- docs/api.md server ios tools`. After the change, that search finds nothing.
+
+A contract pull request that was written before the release has its entry under the old heading. After the release it moves the entry under the new "Next version" heading when it merges `main`; a merge can leave it under `### 0.NN` without a clash, so look.
 
 Label that pull request `contract` too, and get the server side's approval: it touches `server/`. `tools/release-check` refuses a release where the number in `docs/api.md` and the server's differ. With no entries under "Next version", skip this.
 

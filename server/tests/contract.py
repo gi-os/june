@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.12"
+VERSION = "0.13"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -86,7 +86,7 @@ def clock(value, path):
 ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "expired", "unavailable",
                # Contract 0.10 (PR 124), served ahead of the doc.
                "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused", "switched_off",
-               # New in the next contract version: a device that waits for your approval, or was turned down.
+               # New in 0.13: a device that waits for your approval, or was turned down.
                "not_approved")
 
 
@@ -262,7 +262,7 @@ PROPOSAL = {
     "title": text,
     "summary": text,
     "details": [{"id": ident, "label": text, "value": text, "editable": boolean,
-                 "from_note": Opt(OneOf("mail", "messages", "calendar", "web", "claude", "reminders", "notes", "photos", "meetings", "files", "apps"))}],  # new in the next contract version
+                 "from_note": Opt(OneOf("mail", "messages", "calendar", "web", "claude", "reminders", "notes", "photos", "meetings", "files", "apps"))}],  # new in 0.13
     "revision": size,
     "cost": Opt(MONEY),
     "pays_from": Opt(text),
@@ -276,7 +276,7 @@ PROPOSAL = {
     "intent": Opt(INTENT),
     "grant_options": Opt([OneOf("once", "task", "until")]),
     "read_outside": Opt(boolean),
-    "outside_note": Opt(OneOf("mail", "messages", "calendar", "web", "claude", "reminders", "notes", "photos", "meetings", "files", "apps")),  # new in the next contract version
+    "outside_note": Opt(OneOf("mail", "messages", "calendar", "web", "claude", "reminders", "notes", "photos", "meetings", "files", "apps")),  # new in 0.13
     "approved_by": Opt({"device_id": Opt(ident), "name": Opt(text), "signed_with": OneOf("tap", "auth", "none"), "at": iso_time}),
 }
 
@@ -324,14 +324,14 @@ ERROR = {"error": {"code": code, "message": text, "field": Opt(ident)}}
 
 PAIR = {
     "token": ident, "device_id": prefixed("dev_"), "scope": OneOf("app", "mcp", "read"), "can_approve": boolean, "proposal_id": Opt(prefixed("prop_")),
-    "waiting": Opt(boolean),  # new in the next contract version
+    "waiting": Opt(boolean),  # new in 0.13
 }
-# GET /pair, the calling device's own status: four things and nothing else (new in the next contract version)
+# GET /pair, the calling device's own status: four things and nothing else (new in 0.13)
 PAIR_STATUS = {"state": OneOf("waiting", "approved", "denied", "expired"), "ends_at": iso_time, "name": text, "check_code": Opt(text)}
 DEVICE = {
     "id": prefixed("dev_"), "name": text, "scope": OneOf("app", "mcp", "read"), "paired_at": iso_time, "last_seen_at": Opt(iso_time),
     "signs": boolean, "can_approve": boolean, "this_device": Opt(boolean), "proposal_id": Opt(prefixed("prop_")),
-    "waiting": Opt(boolean),  # new in the next contract version
+    "waiting": Opt(boolean),  # new in 0.13
 }
 STATUS = {
     "version": text,
@@ -567,18 +567,18 @@ TASK_STATUS = OneOf("working", "needs_you", "done", "failed")
 AGENT = {"id": ident, "name": text, "model": text, "where": OneOf("local", "cloud"), "ready": boolean}
 TASK = {
     "id": ident, "title": text, "agent_id": ident, "status": TASK_STATUS, "updated_at": iso_time,
-    "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time),  # next contract version: a task waiting for you in the browser
+    "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time),  # 0.13: a task waiting for you in the browser
 }
 TASK_EVENTS = {
     "step": {"summary": text},
     "message": MESSAGE,
     "approval": {"id": ident, "title": text, "command": text, "explain": text, "proposal_id": Opt(prefixed("prop_"))},
     "change": {"label": text, "before": text, "after": text},
-    "status": {"status": TASK_STATUS, "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time)},  # next contract version: the two waiting fields
+    "status": {"status": TASK_STATUS, "waiting_for": Opt(OneOf("browser")), "until": Opt(iso_time)},  # 0.13: the two waiting fields
     "steer": STEER,  # 0.11
 }
 
-# --- browser (next contract version: site, host, help and pointer; the rest since 0.5) -
+# --- browser (0.13: site, host, help and pointer; the rest since 0.5) -
 
 
 def only_true(value, path):
