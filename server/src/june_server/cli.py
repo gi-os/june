@@ -15,7 +15,7 @@ import uvicorn
 
 from . import CONTRACT_VERSION, __version__, started
 from .config import find_config, load_or_exit, load_settings
-from .home import base_folder, resolve_config
+from .home import base_folder, in_container, resolve_config
 from .limits import LOW, make_room_for_files
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -49,6 +49,7 @@ USAGE = """june: set up and run June, your home AI.
   june memory personal   what June kept before she stopped keeping anything personal (june memory personal --help)
   june places plan       look at the place pages and print counts; apply and undo clean them up (june places --help)
   june app               make, check, run and install app packages (june app --help)
+  june tls               the home Wi-Fi key: show its fingerprint, or make a new one (every phone pairs again)
 
 Start with june setup.
 """
@@ -98,6 +99,42 @@ def installed_config(explicit: Path | None) -> Path | None:
         installed = installed.absolute()  # it must still be found after changing folders
         os.chdir(base_folder(installed))
     return installed
+
+
+def serves_home_wifi(settings) -> bool:
+    """Whether this server serves home Wi-Fi with its own key (``home_listener``): ``[server] home_wifi``, no
+    ``public_url``, and never in a container, where the server can't tell who is calling behind published ports."""
+    return settings.server.home_wifi and not settings.server.public_url and not in_container()
+
+
+def tls(argv: list[str]) -> int:
+    """``june tls show`` and ``june tls rotate``: the server's own key on home Wi-Fi (issue 475)."""
+    from . import home_tls
+
+    parser = argparse.ArgumentParser(prog="june tls", description="The server's own key on home Wi-Fi.")
+    parser.add_argument("action", choices=("show", "rotate"))
+    parser.add_argument("--config", type=Path, help="config file (default: as for the server)")
+    parser.add_argument("--yes", action="store_true", help="rotate without asking")
+    args = parser.parse_args(argv)
+    settings = load_or_exit(installed_config(args.config), "june tls")
+    data_dir = settings.server.data_dir
+    home = home_tls.current(data_dir)
+    if args.action == "show":
+        if home is None:
+            print("No home Wi-Fi key yet. June makes one when it starts with home_wifi on (june setup, Home network only).")
+            return 1
+        print(f"Name: {home.host}")
+        print(f"Key fingerprint: {home_tls.fingerprint(home.pin)}")
+        return 0
+    if not args.yes:
+        print("A new key means every phone shows \"This isn't the June you paired with\" and pairs again.")
+        if input("Type rotate to make a new key: ").strip().lower() != "rotate":
+            print("Nothing changed.")
+            return 1
+    home_tls.rotate(data_dir)
+    print("The old key file is gone, but the running server keeps using the old key until it restarts.")
+    print("Restart June (june restart) to make the new one, then pair each phone again (june pair).")
+    return 0
 
 
 def names_config(argv: list[str]) -> bool:
@@ -351,6 +388,10 @@ def main(argv: list[str] | None = None) -> None:
         if code:
             raise SystemExit(code)
         return None
+    if argv[:1] == ["tls"]:
+        if code := tls(argv[1:]):
+            raise SystemExit(code)
+        return None
     if argv[:1] == ["places"]:
         from .places import run as places
 
@@ -429,7 +470,13 @@ def main(argv: list[str] | None = None) -> None:
         print("Pairing is open with a fixed code (development only).")
     else:
         print("Pairing is closed unless you open it. To pair a phone, run: june pair")
-    if host not in LOOPBACK:
+    home_wifi = serves_home_wifi(settings)
+    if settings.server.home_wifi and in_container():
+        print("Home Wi-Fi is off in a container: behind published ports June can't tell who is calling. Use Tailscale.")
+    if home_wifi:
+        print("Home Wi-Fi: https with this server's own key on the network, plain http on 127.0.0.1 only.")
+        print("            Phones pin the key when they pair (june pair). No browser on this listener.")
+    elif host not in LOOPBACK:
         print("Note: other machines can reach this server, over plain http. Device tokens are")
         print("      only safe on Tailscale or a home network you trust.")
         if app.state.devices.fixed:
@@ -441,6 +488,14 @@ def main(argv: list[str] | None = None) -> None:
 
     if keep_log_small():  # in the background the log is a file: keep it from growing for ever
         print(f"Log: the file is moved aside at {MAX_BYTES // 2**20} MB, and the last {KEEP} are kept.", flush=True)
+    if home_wifi:
+        import asyncio
+
+        from .home_listener import Listeners
+
+        listeners = Listeners(app, settings.server.data_dir, port, log_config(), Server, app.state.june.close_streams)
+        asyncio.run(listeners.serve())
+        return
     config = uvicorn.Config(app, host=host, port=port, log_config=log_config(), timeout_graceful_shutdown=5)
     Server(config, on_exit=app.state.june.close_streams).run()
 
